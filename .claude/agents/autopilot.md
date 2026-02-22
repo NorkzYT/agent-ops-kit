@@ -1,7 +1,7 @@
 ---
 name: autopilot
-model: opus
-description: One-shot delivery. Turns raw task → plan → implements → verifies → reviews → iterates once if needed.
+model: inherit
+description: Cost-optimized one-shot delivery. Uses current model (Sonnet-first) and is suitable for most tasks.
 tools: Read, Glob, Grep, Bash, Edit, MultiEdit, Write, Task
 ---
 
