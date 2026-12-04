@@ -15,9 +15,17 @@ Safety properties:
   a failure for ``retry`` seconds, so at most one fetch per window reaches the
   proxy. A failed refresh keeps serving the last good snapshot only while it
   is younger than ``max(stale, ttl)`` seconds.
-* Fail-safe: any error (missing key, HTTP error, timeout, malformed body) is
-  "unavailable"; the router then falls back to the configured static list or
-  the static tier table, exactly as before this module existed.
+* Miss recheck: when a nonempty live set lacks the tier's eligible id the
+  router calls ``revalidate()`` once. It re-fetches the same endpoint at most
+  once per ``miss_cooldown`` seconds for the whole catalog (under the lock, so
+  concurrent misses share one fetch). A failed, malformed or empty recheck
+  never replaces the known set and never permits a bypass: the miss stands.
+* Fail-safe: any ``snapshot()`` error (missing key, HTTP error, timeout,
+  malformed body) is "unavailable"; the router then falls back to the
+  configured static list or the static tier table, exactly as before this
+  module existed. This fallback applies only to the initial snapshot: a miss
+  on a nonempty live set never falls back, and any recheck error (including
+  one raised while the router re-evaluates the result) refuses the request.
 * Quiet: logs carry an outcome label and id count only — never the key, the
   response body or model ids.
 * No environment proxy and no redirects: an ``http(s)_proxy`` in the gateway
@@ -40,6 +48,7 @@ logger = logging.getLogger("hermes.plugin.model_router")
 MAX_BYTES = 512 * 1024
 MAX_IDS = 2000
 FETCH_TIMEOUT = 3.0
+MISS_COOLDOWN = 15.0
 
 
 
@@ -80,10 +89,12 @@ def _parse(raw: bytes) -> Tuple[str, ...]:
 class GptModelCatalog:
     def __init__(self, base_url: str, key_env: str, *, ttl: float = 300.0, retry: float = 30.0,
                  stale: float = 900.0, timeout: float = FETCH_TIMEOUT, opener: Any = None,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 miss_cooldown: float = MISS_COOLDOWN) -> None:
         self.url = f"{(base_url or '').rstrip('/')}/models"
         self.key_env = key_env
         self.ttl, self.retry, self.stale = ttl, retry, stale
+        self.miss_cooldown = max(1.0, min(float(miss_cooldown), ttl))
         self.timeout = min(timeout, 5.0)
         self._opener = opener or _OPENER
         self._clock = clock
@@ -91,6 +102,7 @@ class GptModelCatalog:
         self._good: Optional[Tuple[str, ...]] = None
         self._good_at = 0.0
         self._next_fetch = 0.0
+        self._next_recheck = 0.0
         self.fetches = 0
 
     def _fetch(self) -> Tuple[str, ...]:
@@ -134,6 +146,42 @@ class GptModelCatalog:
             if self._good is not None and now - self._good_at <= max(self.stale, self.ttl):
                 return self._good
             return None
+
+
+    def revalidate(self, seen: Any) -> Tuple[Optional[Tuple[str, ...]], str]:
+        """Recheck after a miss: ``(ids, label)``.
+
+        ``seen`` is the set the caller routed on and found lacking. Labels:
+        ``refreshed`` (the cached set already changed since ``seen``: no fetch),
+        ``confirmed`` (a fresh fetch of the same endpoint), ``cooldown`` (a
+        recheck ran within ``miss_cooldown``: no fetch, ids None) and
+        ``unavailable`` (the recheck failed, was malformed or empty, or the
+        known set is too old: ids None). None never means "route anyway"."""
+        with self._lock:
+            now = self._clock()
+            fresh = self._good is not None and now - self._good_at <= max(self.stale, self.ttl)
+            try:
+                if fresh and self._good and tuple(seen) != self._good:
+                    return self._good, "refreshed"
+            except TypeError:
+                pass
+            if now < self._next_recheck:
+                return None, "cooldown"
+            self._next_recheck = now + self.miss_cooldown
+            try:
+                ids = self._fetch()
+                if not ids:
+                    raise _Unavailable("empty")
+            except _Unavailable as exc:
+                logger.warning("model_router: gpt catalog recheck unavailable:%s", exc.kind)
+                return None, "unavailable"
+            except Exception:  # never let the catalog break routing
+                logger.warning("model_router: gpt catalog recheck unavailable:error")
+                return None, "unavailable"
+            self._good, self._good_at = ids, now
+            self._next_fetch = now + self.ttl
+            logger.info("model_router: gpt catalog recheck ok ids=%d", len(ids))
+            return ids, "confirmed"
 
 
 def catalog_base_url(settings: Any) -> str:

@@ -200,6 +200,16 @@ def _usage_summary(response: Any) -> str:
     return ",".join(parts) or "unavailable"
 
 
+# Content-free wording for the no-eligible-model refusal (``catalog_miss``).
+_MISS_TEXT = {
+    "confirmed": "not advertised after a fresh recheck",
+    "cooldown": "not advertised; rechecked moments ago",
+    "recheck-unavailable": "not advertised; the recheck failed",
+    "unconfirmed": "not advertised",
+    "static": "not in the configured available_gpt_models",
+}
+
+
 class Router:
     def __init__(self, settings: RouterSettings, *, backend: Optional[LocalBackend] = None,
                  backend_factory: Optional[Callable[[str], Any]] = None,
@@ -375,11 +385,28 @@ class Router:
         try:
             sent = request.get("model") if isinstance(request, dict) else None
             model = str(sent or kwargs.get("model") or "")
-            reason = ""
+            reason, miss = "", ""
             if cx.gpt_below_floor(model):
                 reason = "model-below-floor"
             elif rid and self._decisions.get(rid, {}).get("floor_refuse"):
                 reason = "no-eligible-model"
+                miss = str(self._decisions[rid].get("catalog_miss") or "-")
+            if reason == "no-eligible-model":
+                logger.warning(
+                    "model_router: refuse rid=%s sid=%s reason=%s miss=%s",
+                    rid or "-", _hash8(session_id), reason, miss,
+                )
+                return refusal_response(
+                    model="model-router/model-floor",
+                    reason=reason,
+                    text=(
+                        "This request was not sent: no eligible GPT model for this "
+                        "tier (version 6.1 or newer, family Terra or higher) is "
+                        f"currently advertised (catalog: {_MISS_TEXT.get(miss, miss)}). "
+                        "No older, lower or other-tier model is substituted. Retry "
+                        "shortly, or check the CLIProxyAPI catalog with `make models`."
+                    ),
+                )
             if reason:
                 logger.warning(
                     "model_router: refuse rid=%s sid=%s reason=%s",
@@ -519,6 +546,38 @@ class Router:
         if not ids:  # None or an empty list: nothing trustworthy to route on
             return static, "unavailable"
         return ids, "live"
+
+    def _gpt_recheck(self, tier: str, seen: Any, authorized: bool) -> tuple:
+        """One bounded same-endpoint recheck after a live-catalog miss.
+
+        ``(chosen or None, catalog label, miss label)``. The tier and Astra
+        authorization are already decided; the recheck re-reads only the same
+        catalog endpoint and resolves within the same tier, so it can never
+        cross tier/provider or fall back to a static list. Miss labels
+        (content-free): ``confirmed`` (a fresh or just-refreshed live set still
+        lacks an eligible id), ``cooldown`` (a recheck ran moments ago),
+        ``recheck-unavailable`` (the recheck failed, returned an unusable
+        result, or re-evaluating it raised: the known miss stands),
+        ``unconfirmed`` (catalog has no recheck). Total: this never raises, so
+        a recheck error schedules the refusal instead of reaching the hook's
+        generic error path (which would dispatch the request unchanged)."""
+        try:
+            recheck = getattr(self._gpt_catalog, "revalidate", None)
+            if recheck is None:
+                return None, "live", "unconfirmed"
+            ids, label = recheck(tuple(seen or ()))
+            if isinstance(label, str) and label == "cooldown":
+                return None, "live", "cooldown"
+            live = [m for m in (ids or ()) if isinstance(m, str)]
+            if not live:
+                return None, "live", "recheck-unavailable"
+            chosen = cx.resolve_model(tier, family="gpt", available=live, allow_max=authorized)
+            if chosen is not None and not isinstance(chosen, str):
+                return None, "live", "recheck-unavailable"
+        except Exception:
+            logger.warning("model_router: gpt catalog recheck unavailable:error")
+            return None, "live", "recheck-unavailable"
+        return chosen, "live-recheck", "" if chosen else "confirmed"
 
     # --------------------------------------------------------- forced coding
     def _route_forced_coding(
@@ -662,6 +721,9 @@ class Router:
                 available, catalog = self._gpt_available(request)
             chosen = cx.resolve_model(tier, family=family, available=available,
                                       allow_max=authorized)
+            miss = ""
+            if not chosen and family == "gpt" and catalog == "live":
+                chosen, catalog, miss = self._gpt_recheck(tier, available, authorized)
             sid8, task8 = _hash8(session_id), (task.task_hash[:8] if task.task_hash else "-")
 
             if not chosen:
@@ -673,6 +735,7 @@ class Router:
                 entry = {"authorized": authorized, "task8": task8}
                 if family == "gpt":
                     entry["floor_refuse"] = "no-eligible-model"
+                    entry["catalog_miss"] = miss or ("static" if available is not None else "-")
                     outcome = "refuse-scheduled"
                 else:
                     outcome = "refuse-scheduled" if current_tier == "max" and not authorized else "no-candidate"

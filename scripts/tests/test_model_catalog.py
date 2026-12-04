@@ -470,6 +470,263 @@ class TestExecutionSeam(unittest.TestCase):
         self.assertEqual([c["model"] for c in calls], ["gpt-6.1-astra"])
 
 
+# ------------------------------------------------- transient catalog omission
+# A nonempty live catalog that transiently omits the tier's eligible id (here
+# the pinned Terra) used to pin a no-eligible-model refusal for the whole TTL.
+FULL19 = ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.1-astra",
+          "gpt-5.6-luna", "gpt-5.6-sol", "gpt-6-astra"] + [f"synthetic-model-{i}" for i in range(11)]
+OMIT_TERRA = [m for m in FULL19 if m != "gpt-6.1-terra"]
+OMIT_SOL = [m for m in FULL19 if not m.endswith("-sol") or m == "gpt-5.6-sol"]
+MEDIUM, ELEVATED = "review this function", "plan the migration"
+
+
+class SeqOpener:
+    """Replies to successive fetches from ``replies`` (last one repeats). A
+    reply is a model-id list, raw bytes, a dict body or an exception."""
+
+    def __init__(self, *replies, delay=0.0):
+        self.replies, self.delay, self.requests = list(replies), delay, []
+        self._lock = __import__("threading").Lock()
+
+    def open(self, req, timeout=None):
+        with self._lock:
+            self.requests.append((req, timeout))
+            reply = self.replies[min(len(self.requests), len(self.replies)) - 1]
+        if self.delay:
+            __import__("time").sleep(self.delay)
+        if isinstance(reply, BaseException):
+            raise reply
+        if isinstance(reply, list):
+            reply = _models(*reply)
+        return _Resp(reply if isinstance(reply, bytes) else json.dumps(reply).encode())
+
+
+class TestTransientCatalogOmission(unittest.TestCase):
+    def setUp(self):
+        env = mock.patch.dict(os.environ, {"TEST_CATALOG_KEY": FAKE_KEY})
+        env.start()
+        self.addCleanup(env.stop)
+        self.clock = Clock()
+
+    def _cat(self, opener, **kw):
+        return catalog_mod.GptModelCatalog("http://127.0.0.1:8317/v1", "TEST_CATALOG_KEY",
+                                           opener=opener, clock=self.clock, **kw)
+
+    def _turn(self, router, text, rid, sid="s1"):
+        """Real request seam, then real execution seam. Returns (response, sent models)."""
+        req = _user(text)
+        out = router.on_llm_request(request=req, base_url="http://127.0.0.1:8317/v1",
+                                    session_id=sid, api_request_id=rid)
+        req = (out or {}).get("request", req)
+        sent = []
+        resp = router.on_llm_execution(request=req, session_id=sid, api_request_id=rid,
+                                       base_url="http://127.0.0.1:8317/v1",
+                                       next_call=lambda r: sent.append(r["model"]) or {"model": r["model"]})
+        return resp, sent
+
+    def _refused(self, resp, sent):
+        self.assertEqual(sent, [])
+        self.assertEqual(getattr(resp, "_model_router_refusal_reason", None), "no-eligible-model")
+
+    def test_transient_terra_omission_rechecks_once_and_sends_exact_id(self):
+        for text in (MEDIUM, ELEVATED):
+            with self.subTest(text=text):
+                op = SeqOpener(OMIT_TERRA, FULL19)
+                r = _router(self._cat(op))
+                resp, sent = self._turn(r, text, rid="t1")
+                self.assertEqual(sent, ["gpt-6.1-terra"])
+                self.assertFalse(getattr(resp, "_model_router_refusal", False))
+                self.assertEqual(len(op.requests), 2)      # initial + one recheck
+                self.assertEqual(op.requests[1][0].full_url, "http://127.0.0.1:8317/v1/models")
+                self.assertEqual(op.requests[1][0].get_header("Authorization"), f"Bearer {FAKE_KEY}")
+                # The recovered set is cached: the next turn needs no fetch.
+                _resp, sent = self._turn(r, text, rid="t2")
+                self.assertEqual(sent, ["gpt-6.1-terra"])
+                self.assertEqual(len(op.requests), 2)
+
+    def test_persistent_omission_refuses_with_confirmed_absence_and_bounded_rechecks(self):
+        op = SeqOpener(OMIT_TERRA)
+        r = _router(self._cat(op, miss_cooldown=15))
+        with self.assertLogs(LOGGER, level="INFO") as logs:
+            resp, sent = self._turn(r, MEDIUM, rid="p1")
+        self._refused(resp, sent)
+        self.assertEqual(len(op.requests), 2)
+        text = "\n".join(logs.output)
+        self.assertIn("miss=confirmed", text)
+        self.assertNotIn("synthetic-model", text)
+        self.assertIn("not advertised", resp.choices[0].message.content)
+        # Within the cooldown a known miss refuses without another fetch.
+        with self.assertLogs(LOGGER, level="INFO") as logs:
+            resp, sent = self._turn(r, ELEVATED, rid="p2")
+        self._refused(resp, sent)
+        self.assertEqual(len(op.requests), 2)
+        self.assertIn("miss=cooldown", "\n".join(logs.output))
+        # After the short cooldown (well inside the 300 s TTL) one more recheck.
+        self.clock.t += 16
+        op.replies = [FULL19]
+        _resp, sent = self._turn(r, MEDIUM, rid="p3")
+        self.assertEqual(sent, ["gpt-6.1-terra"])
+        self.assertEqual(len(op.requests), 3)
+
+    def test_failed_malformed_or_empty_recheck_keeps_known_miss(self):
+        bad = {
+            "timeout": TimeoutError(),
+            "http": urllib.error.HTTPError("u", 503, "no", {}, None),
+            "connect": urllib.error.URLError(ConnectionRefusedError()),
+            "malformed": b"<html>",
+            "empty": [],
+            "oversized": b" " * (catalog_mod.MAX_BYTES + 1),
+        }
+        for kind, reply in bad.items():
+            with self.subTest(kind=kind):
+                op = SeqOpener(OMIT_TERRA, reply)
+                cat = self._cat(op)
+                # A configured static list that names Terra is no bypass either.
+                r = _router(cat, available_gpt_models=["gpt-6.1-terra"])
+                with self.assertLogs(LOGGER, level="INFO") as logs:
+                    resp, sent = self._turn(r, MEDIUM, rid="b1")
+                self._refused(resp, sent)
+                self.assertIn("miss=recheck-unavailable", "\n".join(logs.output))
+                self.assertEqual(len(op.requests), 2)
+                # The valid known snapshot is not replaced by the failed recheck.
+                self.assertEqual(cat.snapshot(), tuple(OMIT_TERRA))
+                self.assertEqual(len(op.requests), 2)
+
+    def test_concurrent_misses_share_one_recheck(self):
+        import threading
+        for confirm, expect in ((OMIT_TERRA, []), (FULL19, ["gpt-6.1-terra"])):
+            with self.subTest(recovered=bool(expect)):
+                op = SeqOpener(OMIT_TERRA, confirm, delay=0.05)
+                r = _router(self._cat(op))
+                results, start = [], threading.Barrier(8)
+
+                def worker(i):
+                    start.wait()
+                    results.append(self._turn(r, (MEDIUM, ELEVATED)[i % 2], rid=f"c{i}", sid=f"s{i}"))
+
+                threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join(10)
+                self.assertEqual(len(results), 8)
+                self.assertEqual(len(op.requests), 2)       # one fetch + one shared recheck
+                for resp, sent in results:
+                    if expect:
+                        self.assertEqual(sent, expect)
+                    else:
+                        self._refused(resp, sent)
+
+    def test_private_turn_never_fetches_or_rechecks(self):
+        op = SeqOpener(OMIT_TERRA, FULL19)
+        r = _router(self._cat(op))
+        r.on_llm_request(request=_user("#privacy\n" + MEDIUM), base_url="http://127.0.0.1:8317/v1",
+                         session_id="s1", api_request_id="v1")
+        self.assertEqual(op.requests, [])
+
+    def test_coding_seam_and_static_paths_never_recheck(self):
+        op = SeqOpener(OMIT_TERRA, FULL19)
+        r = _router(self._cat(op))
+        r.on_llm_request(request=dict(_user(MEDIUM), model="opus"), base_url="http://127.0.0.1:3456/v1",
+                         session_id="s1", api_request_id="k1")
+        self.assertEqual(op.requests, [])
+        # Static list (catalog off) miss: unchanged policy, refused, nothing fetched.
+        static = _router(None, available_gpt_models=["gpt-6.2-sol"])
+        resp, sent = self._turn(static, MEDIUM, rid="k2")
+        self._refused(resp, sent)
+
+    def test_sol_omission_rechecks_but_never_crosses_tier_or_floor(self):
+        op = SeqOpener(OMIT_SOL)            # only a below-floor gpt-5.6-sol left
+        r = _router(self._cat(op))
+        resp, sent = self._turn(r, "#sol\nreview", rid="f1")
+        self._refused(resp, sent)           # not Terra, not Astra, not gpt-5.6-sol
+        self.assertEqual(len(op.requests), 2)
+        op2 = SeqOpener(OMIT_SOL, FULL19)
+        r2 = _router(self._cat(op2))
+        _resp, sent = self._turn(r2, "#sol\nreview", rid="f2")
+        self.assertEqual(sent, ["gpt-6.2-sol"])  # newest eligible Sol after recheck
+
+    def test_below_floor_and_unauthorized_astra_controls_unchanged(self):
+        op = SeqOpener(OMIT_TERRA)
+        r = _router(self._cat(op))
+        sent = []
+        resp = r.on_llm_execution(request=dict(_user(MEDIUM), model="gpt-5.6-luna"), session_id="s1",
+                                  api_request_id="", base_url="http://127.0.0.1:8317/v1",
+                                  next_call=lambda q: sent.append(q))
+        self.assertEqual(sent, [])
+        self.assertEqual(resp._model_router_refusal_reason, "model-below-floor")
+        self.assertEqual(op.requests, [])
+        resp = r.on_llm_execution(request=dict(_user(MEDIUM), model="gpt-6.2-astra"), session_id="s1",
+                                  api_request_id="", base_url="http://127.0.0.1:8317/v1",
+                                  next_call=lambda q: sent.append(q))
+        self.assertEqual(sent, [])
+        self.assertEqual(resp._model_router_refusal_reason, "astra-unauthorized")
+
+    def test_recheck_internal_error_refuses_as_recheck_unavailable(self):
+        """An exception while re-evaluating the recheck result (resolve_model or
+        an unexpected revalidate() result) must schedule the refusal, never fall
+        through to the hook's generic error path and dispatch unchanged."""
+        real_resolve = router_mod.cx.resolve_model
+
+        class _BadEq(str):
+            def __eq__(self, other):
+                raise RuntimeError(FAKE_KEY)
+            __hash__ = str.__hash__
+
+        class _Stub:
+            def __init__(self, result=None, exc=None):
+                self.result, self.exc = result, exc
+
+            def snapshot(self):
+                return tuple(OMIT_TERRA)
+
+            def revalidate(self, seen):
+                if self.exc is not None:
+                    raise self.exc
+                return self.result
+
+        def raising_resolve_after_first(*a, **kw):
+            raising_resolve_after_first.n += 1
+            if raising_resolve_after_first.n > 1:   # the recheck re-evaluation
+                raise RuntimeError(f"boom Bearer {FAKE_KEY}")
+            return real_resolve(*a, **kw)
+
+        cases = {
+            "resolve-raises": (lambda: self._cat(SeqOpener(OMIT_TERRA, FULL19)), True),
+            "ids-not-iterable": (lambda: _Stub(result=(5, "confirmed")), False),
+            "label-compare-raises": (lambda: _Stub(result=(FULL19, _BadEq("x"))), False),
+            "result-not-a-pair": (lambda: _Stub(result="x"), False),
+            "revalidate-raises": (lambda: _Stub(exc=RuntimeError(FAKE_KEY)), False),
+        }
+        for kind, (make, patch_resolve) in cases.items():
+            with self.subTest(kind=kind):
+                raising_resolve_after_first.n = 0
+                r = _router(make(), available_gpt_models=["gpt-6.1-terra"])
+                patcher = (mock.patch.object(router_mod.cx, "resolve_model", raising_resolve_after_first)
+                           if patch_resolve else mock.patch.dict({}))
+                with patcher, self.assertLogs(LOGGER, level="DEBUG") as logs:
+                    resp, sent = self._turn(r, MEDIUM, rid="e1")
+                self._refused(resp, sent)
+                text = "\n".join(logs.output)
+                self.assertIn("outcome=refuse-scheduled", text)
+                self.assertIn("miss=recheck-unavailable", text)
+                self.assertNotIn("complexity routing skipped", text)
+                # Credential non-emission: the synthetic key (also planted in the
+                # exception messages) never reaches logs or the refusal text.
+                self.assertNotIn(FAKE_KEY, text)
+                self.assertNotIn(FAKE_KEY, resp.choices[0].message.content)
+                self.assertNotIn("synthetic-model", text)
+
+    def test_recheck_never_fetches_without_key_or_with_bad_url(self):
+        op = SeqOpener(FULL19)
+        os.environ.pop("TEST_CATALOG_KEY")
+        cat = self._cat(op)
+        self.assertEqual(cat.revalidate(OMIT_TERRA), (None, "unavailable"))
+        bad = catalog_mod.GptModelCatalog("file:///etc", "TEST_CATALOG_KEY", opener=op, clock=self.clock)
+        self.assertEqual(bad.revalidate(OMIT_TERRA), (None, "unavailable"))
+        self.assertEqual(op.requests, [])
+
+
 # -------------------------------------------------------------------- wiring
 class TestRegisterWiring(unittest.TestCase):
     def _register(self, env):

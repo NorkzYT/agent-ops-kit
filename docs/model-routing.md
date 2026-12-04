@@ -189,6 +189,22 @@ table (`gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra`) — the pre-catalog
 behaviour. Logs carry only
 `catalog=live|static|off|unavailable|private|error` and
 `gpt catalog ok ids=<n>` / `unavailable:<kind>`, never the key, body or ids.
+
+Miss recheck: when a nonempty live set lacks the decided tier's eligible id
+(pinned `gpt-6.1-terra`, or any eligible Sol/Astra), the router re-fetches the
+same endpoint once (same URL, bearer, proxy and redirect rules) before
+refusing, instead of pinning the miss for the whole TTL. Rechecks are global
+and serialized: at most one per 15 s, and concurrent misses share it. A
+recheck that fails, is malformed or is empty — or raises while the router
+re-evaluates its result — never replaces the known set and never falls back to
+`available_gpt_models` or the static table: the miss stands and the request is
+refused as `recheck-unavailable`, never dispatched unchanged. A recheck only re-reads availability: the tier, Astra authorization
+and floor are already decided, and `#privacy`, coding and static paths never
+recheck. Route logs show `catalog=live-recheck` when it recovered; refusals log
+`reason=no-eligible-model miss=confirmed|cooldown|recheck-unavailable|static|unconfirmed`
+(distinct from `model-below-floor` and `*-gate-error`). This shortens a
+transient catalog omission; it cannot make a provider-side outage or a model
+the account genuinely lacks available.
 Limitation: an advertised id is assumed usable; if CLIProxyAPI lists a model
 the account cannot run, the call fails through normal provider error handling.
 
@@ -203,8 +219,9 @@ router never upgrades a task to Astra on its own.
 - **No downgrade, no fallback.** When the live catalog (or a static
   `available_gpt_models`) has no eligible model for the decided tier, the
   request is not rewritten and the execution seam refuses it
-  (`reason=no-eligible-model`) — never an older version, Luna, another tier or
-  the configured model.
+  (`reason=no-eligible-model`, after one bounded live recheck — see
+  [Newest Sol/Astra](#newest-solastra-live-catalog)) — never an older version,
+  Luna, another tier or the configured model.
 - **Stale explicit overrides are refused, not rewritten.** A request whose model
   is a below-floor GPT id (an old `HERMES_MODEL`, a `/model` choice,
   `gpt-6-astra`) or an id that names a GPT model but is not a strict family id
