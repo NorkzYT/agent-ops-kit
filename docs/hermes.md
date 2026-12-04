@@ -103,6 +103,30 @@ a job first and quoting its id.
 `agent.verify_on_stop: true` makes Hermes re-check its own claim of "done"
 before replying. Keep it on for unattended work.
 
+## Goal continuation limit
+
+A `/goal` session keeps taking turns until the judge agrees the goal is done or
+the turn budget runs out. The budget comes from `goals.max_turns` and defaults
+to 20. To raise it to 100:
+
+```bash
+hermes config set goals.max_turns 100
+hermes config get goals.max_turns    # prints 100
+```
+
+Add `-p <profile>` to target a profile other than the active one; each profile
+has its own `config.yaml`.
+
+- The value is read when a new `/goal` is created in that profile; that goal
+  stores its own budget.
+- 100 is a ceiling, not a target. A goal still stops as soon as the judge
+  marks it done.
+- A goal that already exists keeps the budget it was created with. Changing
+  the setting does not alter it. `/goal resume` resets that goal's turn counter
+  to 0 but keeps its stored budget.
+- Kanban goal-mode workers do not read this setting. Their budget is set per
+  card with `--goal-max-turns N` alongside `--goal` (default 20).
+
 ## Useful commands
 
 ```bash
