@@ -100,7 +100,8 @@ class PlanStatesTest(tka.ApplyFixture):
         self.assert_nothing_written()
 
     def test_approve_all_preview_shows_what_changes_and_writes_nothing(self):
-        p = self.run_apply(self.unedited_plan(complete_spec()), "--dry-run", "--approve-all")
+        # asserts plain human text: colour pinned off (forced colour: test_knowledge_term_style)
+        p = self.run_apply(self.unedited_plan(complete_spec()), "--dry-run", "--approve-all", COLOR="0")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         out = p.stdout
         self.assertIn("ready 3", out)                        # strategy + beta proposal + new profile

@@ -986,6 +986,11 @@ print(json.dumps(res))
 """
 
 
+def _plain_environ():
+    """os.environ minus COLOR/NO_COLOR: an inherited COLOR=1 would restyle asserted human output."""
+    return {k: v for k, v in os.environ.items() if k not in ("COLOR", "NO_COLOR")}
+
+
 @unittest.skipUnless(VENV_PY.exists(), "Hermes venv not installed")
 class HermesNativeTest(_InstallerFixture):
     def native(self, config):
@@ -1084,7 +1089,7 @@ class HermesNativeTest(_InstallerFixture):
                                        "base_url": "http://127.0.0.1:8317/v1"})
         self.assertEqual((nat["auxiliary"]["title_generation"]["provider"],
                           nat["auxiliary"]["title_generation"]["base_url"]), ("auto", ""))
-        env = dict(os.environ, HERMES_HOME=str(self.home), HERMES_AGENT_DIR=str(AGENT_DIR),
+        env = dict(_plain_environ(), HERMES_HOME=str(self.home), HERMES_AGENT_DIR=str(AGENT_DIR),
                    ENV_FILE=str(self.tmp / "fixture.env"))
         ok = subprocess.run([sys.executable, "scripts/local-route.py", "readback"], cwd=REPO, env=env,
                             capture_output=True, text=True, timeout=300)
@@ -1094,7 +1099,7 @@ class HermesNativeTest(_InstallerFixture):
     def test_readback_matches_render_and_flags_drift(self):
         cfg = self.home / "config.yaml"
         self.install("AUX_BASE_URL=http://100.64.0.10:11434/v1\n", "--render-only", str(cfg))
-        env = dict(os.environ, HERMES_HOME=str(self.home), HERMES_AGENT_DIR=str(AGENT_DIR),
+        env = dict(_plain_environ(), HERMES_HOME=str(self.home), HERMES_AGENT_DIR=str(AGENT_DIR),
                    ENV_FILE=str(self.tmp / "fixture.env"))
         ok = subprocess.run([sys.executable, "scripts/local-route.py", "readback"], cwd=REPO, env=env,
                             capture_output=True, text=True, timeout=300)

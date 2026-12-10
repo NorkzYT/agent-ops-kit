@@ -33,14 +33,21 @@
 #      KNOWLEDGE_MATCH   0 skips the content check (all unlisted books count as
 #                        uncategorized)
 #
-# Exit 0 when every profile staged cleanly, 3 when a book is missing or could
-# not be converted, 1 on a usage or safety error. Uncategorized books do not
-# change the exit code.
+# Exit 0 when every profile staged cleanly; 1 on a usage or safety error or when
+# any profile's stage or sync fails; otherwise 3 when a book is missing or could
+# not be converted. 1 wins over 3 whatever the profile order. Uncategorized
+# books do not change the exit code.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib.sh
 . "$ROOT/scripts/lib.sh"
+# st_paint FD SGR TEXT: lib.sh ui_paint, but only when FD is a terminal (COLOR=0, NO_COLOR and
+# TERM=dumb still disable). COLOR=1 never puts escape codes into a pipe or file, so report
+# bytes read by tests and tools stay plain. Human report labels only, never the porcelain.
+st_paint() { if [[ -t "$1" ]]; then ui_paint "$@"; else printf '%s' "$3"; fi; }
+# count_head N TEXT: a report heading, yellow when N > 0 and green when N is 0.
+count_head() { if [[ "$1" -gt 0 ]]; then st_paint 1 33 "$2"; else st_paint 1 32 "$2"; fi; }
 
 inventory_only=0
 porcelain=0
@@ -185,7 +192,7 @@ match_content() {
   rm -f "$out"
 }
 
-declare -A status=() note=()
+declare -A status=() note=() stage_partial=()   # stage_partial[p]=1: staging exit 3 (some books missing/unconverted)
 learn=()
 worst=0
 logs=""
@@ -195,14 +202,17 @@ if [[ "$inventory_only" -eq 0 ]]; then
     log "refreshing '$p' (log: $logs/$p.log)"
     snap "$kroot/$p" "$logs/$p.k0"
     rc=0
-    BOOKS_ROOT="$books" KNOWLEDGE_ROOT="$kroot" PROFILES_DIR="$pdir_root" \
+    # COLOR=0 on both captured children: the log, the [error] note and the report
+    # stay plain text even when the operator forces COLOR=1.
+    COLOR=0 BOOKS_ROOT="$books" KNOWLEDGE_ROOT="$kroot" PROFILES_DIR="$pdir_root" \
       KNOWLEDGE_MANIFEST="$pdir_root/$p/knowledge-sources.txt" \
       bash "$ROOT/scripts/knowledge-stage.sh" "$p" > "$logs/$p.log" 2>&1 || rc=$?
     snap "$kroot/$p" "$logs/$p.k1"
     staged="$(changed "$logs/$p.k0" "$logs/$p.k1")"
     case "$rc" in
       0) : ;;
-      3) note[$p]="some books missing or not converted (see log)"; worst=3 ;;
+      3) note[$p]="some books missing or not converted (see log)"; stage_partial[$p]=1
+         (( worst == 1 )) || worst=3 ;;   # a hard failure (1) always wins, whatever the order
       *) status[$p]="error"; note[$p]="knowledge-stage.sh exit $rc: $(grep -m1 '\[error\]' "$logs/$p.log" || tail -n1 "$logs/$p.log")"
          worst=1; continue ;;
     esac
@@ -213,7 +223,7 @@ if [[ "$inventory_only" -eq 0 ]]; then
       continue
     fi
     snap "$pk" "$logs/$p.p0"
-    KNOWLEDGE_ROOT="$kroot" bash "$ROOT/scripts/knowledge-sync.sh" "$p" "$pk" >> "$logs/$p.log" 2>&1 \
+    COLOR=0 KNOWLEDGE_ROOT="$kroot" bash "$ROOT/scripts/knowledge-sync.sh" "$p" "$pk" >> "$logs/$p.log" 2>&1 \
       || { status[$p]="error"; note[$p]="knowledge-sync.sh failed (see log)"; worst=1; continue; }
     snap "$pk" "$logs/$p.p1"
     synced="$(changed "$logs/$p.p0" "$logs/$p.p1")"
@@ -229,32 +239,41 @@ fi
 # ---- report -----------------------------------------------------------------
 match_content
 echo
-echo "== knowledge refresh report =="
+st_paint 1 1 "== knowledge refresh report =="; echo
 echo "library: $books   staged: $kroot   hermes: $HERMES_HOME"
 if [[ "$inventory_only" -eq 0 ]]; then
   echo
   printf '%-28s %-14s %s\n' PROFILE STATUS NOTES
-  for p in "${names[@]}"; do printf '%-28s %-14s %s\n' "$p" "${status[$p]:-?}" "${note[$p]:-}"; done
+  for p in "${names[@]}"; do
+    st="${status[$p]:-?}"
+    case "$st" in updated) sgr='1;32' ;; current) sgr=32 ;; error) sgr='1;31' ;; *) sgr=33 ;; esac
+    # A partial stage is never shown green; red (error) is never masked.
+    if [[ -n "${stage_partial[$p]:-}" && "$st" != error ]]; then
+      case "$st" in updated) sgr='1;33' ;; *) sgr=33 ;; esac
+    fi
+    printf -v cell '%-14s' "$st"   # pad before painting so the columns stay aligned
+    printf '%-28s ' "$p"; st_paint 1 "$sgr" "$cell"; printf ' %s\n' "${note[$p]:-}"
+  done
 fi
 
 echo
 sel=" ${names[*]} "
 nm=0
 for m in "${missing[@]}"; do [[ "$sel" == *" ${m%%|*} "* ]] && nm=$((nm + 1)); done
-echo "Missing manifest sources ($nm): listed in a book list, not found under $books"
+count_head "$nm" "Missing manifest sources ($nm):"; echo " listed in a book list, not found under $books"
 for m in "${missing[@]}"; do
   [[ "$sel" == *" ${m%%|*} "* ]] && printf '  %-26s %s\n' "${m%%|*}" "${m#*|}"
 done
 no=0
 for m in "${orphans[@]}"; do [[ "$sel" == *" ${m%%|*} "* ]] && no=$((no + 1)); done
-echo "Staged without a manifest source ($no): files in $kroot/<profile> that no book-list line stages"
+count_head "$no" "Staged without a manifest source ($no):"; echo " files in $kroot/<profile> that no book-list line stages"
 for m in "${orphans[@]}"; do
   [[ "$sel" == *" ${m%%|*} "* ]] && printf '  %-26s %s\n' "${m%%|*}" "${m#*|}"
 done
 [[ "$no" -eq 0 ]] || echo "  Link a library source (proposal first, applied only on your approval): make knowledge-reconcile"
 
 echo
-echo "Already imported, source not linked (${#imported[@]}): library books no book list includes whose text is already staged under another path"
+count_head "${#imported[@]}" "Already imported, source not linked (${#imported[@]}):"; echo " library books no book list includes whose text is already staged under another path"
 if [[ ${#imported[@]} -gt 0 ]]; then
   echo "  Nothing to classify or re-ingest. Owners are reported, never chosen. Review: make knowledge-reconcile"
   for m in "${imported[@]}"; do
@@ -264,7 +283,7 @@ if [[ ${#imported[@]} -gt 0 ]]; then
 fi
 
 echo
-echo "Uncategorized (${#newbooks[@]}): books in the library that no book list includes and no profile has staged"
+count_head "${#newbooks[@]}" "Uncategorized (${#newbooks[@]}):"; echo " books in the library that no book list includes and no profile has staged"
 if [[ ${#newbooks[@]} -gt 0 ]]; then
   echo "  Pick the profile yourself (nothing is assigned automatically), append the line, rerun."
   echo "  For AI-assisted proposals (dry-run, nothing assigned): make knowledge-classify"
@@ -280,17 +299,17 @@ fi
 if [[ "$inventory_only" -eq 0 ]]; then
   echo
   if [[ ${#learn[@]} -gt 0 ]]; then
-    echo "Next: /learn is NOT run automatically. For each updated profile, run in its chat:"
+    st_paint 1 '1;36' "Next:"; echo " /learn is NOT run automatically. For each updated profile, run in its chat:"
     for p in "${learn[@]}"; do
       echo "  hermes -p $p chat      then:   /learn $HERMES_HOME/profiles/$p/knowledge"
     done
     echo "Or headless, one book per run and resumable: make knowledge-learn NAME=<profile> (progress: make knowledge-learn-status)"
   else
-    echo "Next: no profile knowledge changed; /learn is not needed."
+    st_paint 1 '1;36' "Next:"; echo " no profile knowledge changed; /learn is not needed."
   fi
   echo "Logs: $logs"
 else
   echo
-  echo "Inventory only: nothing was staged or synced. Run: make knowledge-refresh"
+  st_paint 1 '1;36' "Inventory only:"; echo " nothing was staged or synced. Run: make knowledge-refresh"
 fi
 exit "$worst"

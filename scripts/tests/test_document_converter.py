@@ -443,9 +443,13 @@ class SafetyTest(Base):
 
     def test_cli_entrypoint_text_report(self):
         make_epub(self.src / "a.epub")
+        # pin the plain table: an inherited COLOR=1 would force colour on the pipe
+        env = {k: v for k, v in os.environ.items() if k not in ("COLOR", "NO_COLOR", "TERM")}
+        env["COLOR"] = "0"
         proc = subprocess.run([sys.executable, str(SCRIPT), "--source", str(self.src), "--dest", str(self.dst)],
-                              capture_output=True, text=True, check=False)
+                              capture_output=True, text=True, check=False, env=env, timeout=120)
         self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("\x1b", proc.stdout + proc.stderr)
         self.assertIn("converted     a.epub", proc.stdout)
         self.assertIn("summary: converted=1", proc.stdout)
 

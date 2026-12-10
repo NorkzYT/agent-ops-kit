@@ -34,9 +34,13 @@ import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "knowledge-learn.py"
+# Tests that assert plain human text pin colour off; forced colour is covered in
+# test_knowledge_term_style against the real entry points.
+PLAIN = {"COLOR": "0"}
 
 
 def load_module():
@@ -184,7 +188,8 @@ class KnowledgeLearnTest(unittest.TestCase):
         self.assertEqual(kl.readiness("alpha")["status"], "needs-learn")
 
     def test_dry_run_writes_and_runs_nothing(self):
-        res, out = self.learn(dry_run=True)
+        with mock.patch.dict(os.environ, PLAIN):
+            res, out = self.learn(dry_run=True)
         self.assertEqual(res["outcome"], "dry-run")
         self.assertEqual(self.call_list(), [])
         self.assertFalse((self.profiles / "alpha" / "knowledge-learn").exists())
@@ -359,7 +364,7 @@ class KnowledgeLearnTest(unittest.TestCase):
 
     def test_cli_end_to_end_all(self):
         r = subprocess.run([sys.executable, str(SCRIPT), "alpha", "beta", "--timeout", "60", "--jobs", "2"],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, env=dict(os.environ, **PLAIN))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("alpha", r.stdout)
         self.assertRegex(r.stdout, r"alpha\s+ready")

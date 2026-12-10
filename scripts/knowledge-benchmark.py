@@ -66,6 +66,37 @@ class BenchmarkError(Exception):
     pass
 
 
+_TERM_STYLE_PATH = Path(__file__).resolve().parent / "term_style.py"
+_style_lock = threading.Lock()
+
+
+def _term_style():
+    """scripts/term_style.py, loaded by path (works under -I and when this file is itself loaded by path).
+
+    Publish only a fully executed module: a failed load must not leave a half-built "term_style" in
+    sys.modules, and worker threads must never see one mid-execution. setdefault keeps the first
+    published module if another loader got there first."""
+    with _style_lock:
+        mod = sys.modules.get("term_style")
+        if mod is None:
+            spec = importlib.util.spec_from_file_location("term_style", _TERM_STYLE_PATH)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)  # type: ignore[union-attr]
+            mod = sys.modules.setdefault("term_style", mod)
+        return mod
+
+
+def style(stream=None):
+    """Painter for human lines on ``stream`` (default stdout); never for results/scores/report files."""
+    return _term_style().Style(stream or sys.stdout)
+
+
+def log(msg: str, level: str = "") -> None:
+    s = style(sys.stderr)
+    tag = s.hint("[knowledge-benchmark]") + ({"warn": s.warn, "error": s.fail}[level](f"[{level}]") if level else "")
+    print(f"{tag} {msg}", file=sys.stderr)
+
+
 def load_classifier():
     """The production classifier module (prompt, evidence builders, parser, backend)."""
     path = ROOT / "scripts" / "knowledge-classify.py"
@@ -183,7 +214,7 @@ def build_catalog(rubric: Dict[str, object], kc) -> Dict[str, object]:
         if rel is None:
             raise BenchmarkError(f"rubric source {entry['source']!r} (id {sid}) is not an uncategorized library source "
                                  "with that content hash; the library changed or the book was assigned since the rubric")
-        print(f"[knowledge-benchmark] evidence {n}/{len(rubric['sources'])}: {entry['source']}", file=sys.stderr)
+        log(f"evidence {n}/{len(rubric['sources'])}: {entry['source']}")
         src = kc.safe_rel(s, rel)
         staged, meta, excerpt = kc.build_evidence(s, rel, src)
         meta = {k: v for k, v in meta.items() if k != "has_text"}
@@ -555,12 +586,18 @@ def default_out() -> Path:
     return staging / "benchmarks" / _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
 
 
+def _recommendation(c, scores: Dict[str, object]) -> str:
+    rec = scores["recommendation"]
+    cell = str(rec.get("cell"))
+    return f"{c.head('recommendation:')} {c.ok(cell) if rec.get('cell') else c.warn(cell)} — {rec.get('reason')}"
+
+
 def cmd_catalog(args) -> int:
     rubric = load_rubric(Path(args.rubric))
     kc = load_classifier()
     catalog = build_catalog(rubric, kc)
     write_json(Path(args.out), catalog)
-    print(f"catalog: {args.out} ({len(catalog['sources'])} sources, {len(catalog['profiles'])} profiles, "
+    print(f"{style().head('catalog:')} {args.out} ({len(catalog['sources'])} sources, {len(catalog['profiles'])} profiles, "
           f"digest {catalog_digest(catalog)})")
     return 0
 
@@ -579,8 +616,9 @@ def cmd_score(args) -> int:
     write_json(out / "scores.json", scores)
     meta = data.get("run", {}) if isinstance(data, dict) else {}
     (out / "report.md").write_text(render_report(scores, meta), encoding="utf-8")
-    print(f"scores: {out / 'scores.json'}\nreport: {out / 'report.md'}")
-    print(f"recommendation: {scores['recommendation'].get('cell')} — {scores['recommendation'].get('reason')}")
+    c = style()
+    print(f"{c.head('scores:')} {out / 'scores.json'}\n{c.head('report:')} {out / 'report.md'}")
+    print(_recommendation(c, scores))
     return 0
 
 
@@ -594,7 +632,7 @@ def cmd_run(args) -> int:
     out.mkdir(parents=True, exist_ok=True)
     catalog_path = Path(args.catalog) if args.catalog and args.catalog != "build" else out / "catalog.json"
     if args.catalog == "build" or not catalog_path.is_file():
-        print(f"[knowledge-benchmark] building the evidence catalog from the library into {catalog_path}", file=sys.stderr)
+        log(f"building the evidence catalog from the library into {catalog_path}")
         catalog = build_catalog(rubric, kc)
         write_json(catalog_path, catalog)
     else:
@@ -606,8 +644,8 @@ def cmd_run(args) -> int:
     key = kc.env_value("CLIPROXY_API_KEY")
     started = _dt.datetime.now().isoformat(timespec="seconds")
     total = len(sources) * len(cells) * args.repeats
-    print(f"[knowledge-benchmark] {len(sources)} sources x {len(cells)} cells x {args.repeats} repeats = {total} "
-          f"requests to {base_url} (concurrency {args.concurrency}, timeout {args.timeout}s); output {out}", file=sys.stderr)
+    log(f"{len(sources)} sources x {len(cells)} cells x {args.repeats} repeats = {total} "
+        f"requests to {base_url} (concurrency {args.concurrency}, timeout {args.timeout}s); output {out}")
     meta = {"run_id": out.name, "started": started, "rubric": str(args.rubric), "rubric_version": rubric.get("rubric_version"),
             "catalog": str(catalog_path), "catalog_digest": catalog_digest(catalog), "base_url": base_url,
             "cells": [f"{m}/{e}" for m, e in cells], "repeats": args.repeats, "concurrency": args.concurrency,
@@ -616,10 +654,12 @@ def cmd_run(args) -> int:
 
     def progress(n, total_n, row):
         partial.append(row)
-        tag = row["status"] if row["status"] != "error" else f"error: {row['error']}"
-        print(f"[knowledge-benchmark] {n}/{total_n} {row['model']}/{row['effort']} r{row['repeat']} "
-              f"{row['source'][:60]} -> {tag} {row.get('profile') or row.get('new_profile_name') or ''} "
-              f"{'' if row.get('latency_s') is None else str(row['latency_s']) + 's'}", file=sys.stderr)
+        e = style(sys.stderr)
+        tag = (e.ok if row["status"] == "classified" else e.warn)(row["status"]) if row["status"] != "error" \
+            else e.fail(f"error: {row['error']}")
+        log(f"{n}/{total_n} {row['model']}/{row['effort']} r{row['repeat']} "
+            f"{row['source'][:60]} -> {tag} {row.get('profile') or row.get('new_profile_name') or ''} "
+            f"{'' if row.get('latency_s') is None else str(row['latency_s']) + 's'}")
         if n % 10 == 0:
             write_json(out / "results.json", {"run": dict(meta, partial=True), "results": list(partial)})
 
@@ -629,11 +669,17 @@ def cmd_run(args) -> int:
     scores = score_results(rubric, results)
     write_json(out / "scores.json", scores)
     (out / "report.md").write_text(render_report(scores, meta), encoding="utf-8")
-    print(f"results: {out / 'results.json'}\nscores: {out / 'scores.json'}\nreport: {out / 'report.md'}")
+    c = style()
+    print(f"{c.head('results:')} {out / 'results.json'}\n{c.head('scores:')} {out / 'scores.json'}\n"
+          f"{c.head('report:')} {out / 'report.md'}")
+    best = scores["recommendation"].get("cell")
     for row in scores["summary_table"]:
-        print(f"  {row['cell']:<24} lenient {fmt(row['lenient'], 'pct'):>6}  exact {fmt(row['exact'], 'pct'):>6}  "
-              f"failures {row['failures']}  p50 {fmt(row['latency_p50'], 's')}")
-    print(f"recommendation: {scores['recommendation'].get('cell')} — {scores['recommendation'].get('reason')}")
+        cell = f"{row['cell']:<24}"
+        fails = f"failures {row['failures']}"
+        print(f"  {c.ok(cell) if row['cell'] == best else cell} lenient {fmt(row['lenient'], 'pct'):>6}  "
+              f"exact {fmt(row['exact'], 'pct'):>6}  {c.warn(fails) if row['failures'] else fails}  "
+              f"p50 {fmt(row['latency_p50'], 's')}")
+    print(_recommendation(c, scores))
     return 0
 
 
@@ -668,7 +714,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         return args.func(args)
     except BenchmarkError as exc:
-        print(f"[knowledge-benchmark][error] {exc}", file=sys.stderr)
+        log(str(exc), "error")
         return 1
 
 

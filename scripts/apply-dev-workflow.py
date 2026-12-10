@@ -232,6 +232,23 @@ def coder_parts(home: Path, coder_home: Path | None) -> tuple[str, ...] | None:
     return parts
 
 
+def _load_term_style():
+    """Display-only colour helper (scripts/lifecycle_term_style.py), loaded by path; writes no bytecode."""
+    import importlib.util
+    name = "lifecycle_term_style"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parent / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    prev, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = prev
+    sys.modules[name] = mod
+    return mod
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     mode = ap.add_mutually_exclusive_group()
@@ -243,6 +260,14 @@ def main(argv: list[str] | None = None) -> int:
                     help="coder profile dir below the Hermes home (default: <home>/profiles/coder if it exists)")
     args = ap.parse_args(argv)
     home = Path(os.path.abspath(args.hermes_home))
+    ts = _load_term_style()
+    out, err = ts.Style(sys.stdout), ts.Style(sys.stderr)
+    status_token = {"create": "change", "update": "change", "created": "ok", "updated": "ok",
+                    "unchanged": "hint"}
+
+    def refused(msg: str) -> int:
+        print(f"{err.fail('refused:')} {msg}", file=sys.stderr)
+        return 1
 
     try:
         items = source_items(REPO)
@@ -250,24 +275,21 @@ def main(argv: list[str] | None = None) -> int:
         if parts is not None:
             items.append(Item(REPO / CODER_SOUL_SRC, parts + ("SOUL.md",)))
         else:
-            print(f"skip {home / 'profiles' / 'coder' / 'SOUL.md'} (no coder profile)")
+            print(f"{out.hint('skip')} {home / 'profiles' / 'coder' / 'SOUL.md'} (no coder profile)")
         for item in items:
             read_source(item)
         dest = Dest(home)
     except FileNotFoundError as exc:
-        print(f"refused: {exc.filename} does not exist", file=sys.stderr)
-        return 1
+        return refused(f"{exc.filename} does not exist")
     except Refused as exc:
-        print(f"refused: {exc}", file=sys.stderr)
-        return 1
+        return refused(str(exc))
 
     try:
         try:
             for item in items:
                 inspect(dest, item)
         except Refused as exc:
-            print(f"refused: {exc}", file=sys.stderr)
-            return 1
+            return refused(str(exc))
         if args.apply:
             stamp = time.strftime("%Y%m%dT%H%M%S")
             try:
@@ -275,10 +297,10 @@ def main(argv: list[str] | None = None) -> int:
                     if item.status != "unchanged":
                         apply_item(dest, item, stamp)
             except Refused as exc:
-                print(f"refused: {exc}", file=sys.stderr)
-                return 1
+                return refused(str(exc))
         for item in items:
-            line = f"{item.status} {home.joinpath(*item.parts)} sha256={sha256(item.data)}"
+            status = out.paint(status_token.get(item.status, "head"), item.status)
+            line = f"{status} {home.joinpath(*item.parts)} sha256={sha256(item.data)}"
             if item.old_sha and item.status != "unchanged":
                 line += f" was={item.old_sha}"
             if item.backup:
@@ -286,7 +308,8 @@ def main(argv: list[str] | None = None) -> int:
             print(line)
         if not args.apply:
             changes = sum(i.status != "unchanged" for i in items)
-            print(f"plan: {changes} to write, {len(items) - changes} unchanged; nothing written (--apply to write)")
+            print(out.head(f"plan: {changes} to write, {len(items) - changes} unchanged; "
+                           "nothing written (--apply to write)"))
     finally:
         dest.close()
     return 0

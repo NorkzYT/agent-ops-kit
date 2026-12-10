@@ -28,7 +28,11 @@ export function minimalEnv(home, extra = {}) {
     XDG_STATE_HOME: path.join(home, '.local', 'state'),
     TMPDIR: shortTmpDir(),
     LANG: 'C.UTF-8',
+    // Captured tool output stays plain: the kit rule lets COLOR=1 override
+    // NO_COLOR, so COLOR=0 is pinned too, and FORCE_COLOR=0 for Node CLIs.
     NO_COLOR: '1',
+    COLOR: '0',
+    FORCE_COLOR: '0',
     DO_NOT_TRACK: '1',
     NO_UPDATE_NOTIFIER: '1',
     ...extra,

@@ -40,7 +40,14 @@ KEEP=(UPSTREAM node_modules dist .agent-ops-kit-built .env)
 EXCLUDE=(.git .github)
 
 TAG="sync-proxy"
-say() { echo "[$TAG] $*"; }
+# Status lines on stdout. Only the kit's own words are painted (lib.sh ui_paint
+# on fd 1: a terminal, or COLOR=1; plain in pipes, $(...) captures, COLOR=0,
+# NO_COLOR, TERM=dumb): the cyan prefix and, via say_mark, one outcome word.
+# URLs, hashes and the `make`/`git` commands stay plain and copyable; with
+# colour off the bytes are exactly the old `echo "[$TAG] ..."` lines.
+say() { ui_paint 1 36 "[$TAG]"; printf ' %s\n' "$*"; }
+# say_mark BEFORE SGR WORD AFTER -> "[$TAG] BEFORE" + painted WORD + "AFTER"
+say_mark() { ui_paint 1 36 "[$TAG]"; printf ' %s' "$1"; ui_paint 1 "$2" "$3"; printf '%s\n' "$4"; }
 pinned() { env_file_get "$1" "$PIN" 2>/dev/null || true; }
 
 # Never hang on a credential prompt (a deleted repo answers 404, a private
@@ -89,22 +96,22 @@ current="$(pinned commit)"
 short="${current:0:7}"
 
 if ! have git; then
-  say "git not found; using the vendored copy ($short)"
+  say_mark "" 33 "git not found" "; using the vendored copy ($short)"
   exit 0
 fi
 
 # --- is upstream still there, and does it have something newer?
 remote_head="$(net git ls-remote --heads "$REPO_URL" "$REF" 2>/dev/null | awk '{print $1; exit}' || true)"
 if [[ -z "$remote_head" ]]; then
-  say "upstream $REPO_URL unreachable or gone; using the vendored copy ($short)"
+  say_mark "upstream $REPO_URL " 33 "unreachable or gone" "; using the vendored copy ($short)"
   exit 0
 fi
 if [[ "$remote_head" == "$current" ]]; then
-  say "vendored copy is current with upstream '$REF' ($short)"
+  say_mark "vendored copy is " 32 "current" " with upstream '$REF' ($short)"
   exit 0
 fi
 if [[ "$MODE" == "--check" ]]; then
-  say "upstream '$REF' has moved on (vendored $short, upstream ${remote_head:0:7}). Update: make claude-proxy-update"
+  say_mark "upstream '$REF' " 33 "has moved on" " (vendored $short, upstream ${remote_head:0:7}). Update: make claude-proxy-update"
   exit 0
 fi
 
@@ -131,6 +138,6 @@ rm -rf "${EXCLUDE[@]/#/$PROXY_DIR/}"
 write_pin "$tmp/src"
 
 new="$(git -C "$tmp/src" log -1 --format='%h %s')"
-say "vendored copy updated: $short -> $new"
+say_mark "vendored copy " 32 "updated" ": $short -> $new"
 say "review:  git diff --stat -- vendor/"
 say "commit:  git add vendor && git commit -m 'chore(proxy): sync claude-max-api-proxy to ${new%% *}'"

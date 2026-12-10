@@ -184,6 +184,16 @@ manifest_get() {  # manifest_get KEY -> value; fails when the manifest or key is
 APPROVED_DOWN="scripts/browseros-neo.sh down --approve-down"
 [[ "$PROJECT" == browseros-neo ]] || APPROVED_DOWN="BROWSEROS_NEO_PROJECT=$PROJECT BROWSEROS_NEO_DATA=$DATA $APPROVED_DOWN"
 
+# log_state PREFIX SGR WORD REST -> log() with WORD painted on a terminal
+# (COLOR=1 forces), so the stripped bytes equal log "PREFIX""WORD""REST". Only
+# for status lines printed straight to stdout, never inside $(...). Red is
+# unsafe/unknown, yellow is closed-but-not-safe-yet or a warning, green is the
+# drained CLOSED state, cyan is the normal OPEN agent path.
+SGR_BAD='1;31' SGR_WARN='1;33' SGR_SAFE='1;32' SGR_OPEN='1;36'
+log_state() {
+  ui_paint 1 36 '[agent-ops-kit]'; printf ' %s' "$1"; ui_paint 1 "$2" "$3"; printf '%s\n' "$4"
+}
+
 # --- live state -------------------------------------------------------------
 # Every reader fails (non-zero) when Docker cannot answer; callers treat that
 # as "unknown", never as "closed" or "loopback".
@@ -392,7 +402,7 @@ open_gate() {  # start the gate and prove the path is open; on failure refuse wi
   for _ in $(seq 1 20); do
     if port_open "$MCP_PORT" && gate_running; then
       rm -f "$STATE_FILE"
-      log "agent path OPEN: http://127.0.0.1:$MCP_PORT/mcp"
+      log_state "agent path " "$SGR_OPEN" OPEN ": http://127.0.0.1:$MCP_PORT/mcp"
       return 0
     fi
     sleep 0.5
@@ -431,14 +441,14 @@ cmd_pause() {
     "$([[ -z "$drift" ]] && echo $(( $(date +%s) + w + 5 )) || echo unknown)" > "$STATE_FILE"
   stop_gate
   assert_gate_closed
-  log "agent MCP path CLOSED: 127.0.0.1:$MCP_PORT refuses connections, mcp-gate stopped"
+  log_state "agent MCP path " "$SGR_WARN" CLOSED ": 127.0.0.1:$MCP_PORT refuses connections, mcp-gate stopped"
   [[ -z "$drift" ]] || die "DRAINING with unknown budget: $drift. Do not type secrets. To pin it again (operator approval): $APPROVED_DOWN, then 'up'"
   if (( nowait )); then
-    log "DRAINING, not drained: a browser script already in flight may act for up to $((w + 5)) s more."
+    log_state "" "$SGR_WARN" "DRAINING, not drained" ": a browser script already in flight may act for up to $((w + 5)) s more."
     log "Do NOT type secrets yet. Run 'pause' again (without --no-wait) to finish the drain."
     return 0
   fi
-  log "DRAINING: waiting $((w + 5)) s (pinned run budget ${w} s + 5 s) for in-flight browser scripts..."
+  log_state "" "$SGR_WARN" DRAINING ": waiting $((w + 5)) s (pinned run budget ${w} s + 5 s) for in-flight browser scripts..."
   sleep "$((w + 5))"
   # Re-verify everything after the wait; state observed before it is stale.
   [[ "$(sha "$COMPOSE_DIR/neo.toml")" == "$(manifest_get neo_toml_sha)" ]] \
@@ -446,7 +456,7 @@ cmd_pause() {
   grep -qx 'state=DRAINING' "$STATE_FILE" 2>/dev/null || die "pause record changed during the drain; state unknown"
   assert_gate_closed "agent path reopened during the drain: "
   printf 'state=CLOSED\nclosed_at=%s\n' "$(date +%s)" > "$STATE_FILE"
-  log "CLOSED: the agent path has stayed closed for the pinned run budget."
+  log_state "" "$SGR_SAFE" CLOSED ": the agent path has stayed closed for the pinned run budget."
   log "This is not proof the browser is quiet: page timers, injected scripts, service workers, open tabs"
   log "or settings left by earlier tool calls can outlive the run budget, and looking at the page cannot"
   log "show them. Before signing in, run 'handoff' (docs/browseros-neo.md, 'Login status')."
@@ -571,41 +581,41 @@ cmd_resume() {
 }
 
 report_status() {  # read-only reconciliation; non-zero when unsafe or unknown
-  compose ps || { log "agent path: UNKNOWN (Docker did not answer)"; return 1; }
+  compose ps || { log_state "agent path: " "$SGR_BAD" UNKNOWN " (Docker did not answer)"; return 1; }
   local bad rc=0 grc=0 state open=0 foreign foreign_msg
   bad="$(binding_problems)" || rc=$?
-  (( rc == 0 )) || { log "agent path: UNKNOWN (cannot inspect live bindings)"; return 1; }
-  [[ -z "$bad" ]] || { log "EXPOSED: unexpected live binding: $(tr '\n' ' ' <<<"$bad")— remove the pilot now (operator approval): $APPROVED_DOWN"; return 1; }
-  foreign="$(foreign_gates)" || { log "agent path: UNKNOWN (cannot list pilot gates)"; return 1; }
+  (( rc == 0 )) || { log_state "agent path: " "$SGR_BAD" UNKNOWN " (cannot inspect live bindings)"; return 1; }
+  [[ -z "$bad" ]] || { log_state "" "$SGR_BAD" EXPOSED ": unexpected live binding: $(tr '\n' ' ' <<<"$bad")— remove the pilot now (operator approval): $APPROVED_DOWN"; return 1; }
+  foreign="$(foreign_gates)" || { log_state "agent path: " "$SGR_BAD" UNKNOWN " (cannot list pilot gates)"; return 1; }
   [[ -z "$foreign" ]] && foreign_msg="" || foreign_msg="another pilot gate is running: $foreign"
   gate_running || grc=$?
-  (( grc != 2 )) || { log "agent path: UNKNOWN (cannot query mcp-gate)"; return 1; }
+  (( grc != 2 )) || { log_state "agent path: " "$SGR_BAD" UNKNOWN " (cannot query mcp-gate)"; return 1; }
   if (( grc == 0 )) || port_open "$MCP_PORT"; then open=1; fi
   state="$(sed -n 's/^state=//p' "$STATE_FILE" 2>/dev/null || true)"
   if (( open )); then
     if [[ -e "$STATE_FILE" ]]; then
-      log "agent path: INCONSISTENT — pause recorded ($state) but the agent path is OPEN at 127.0.0.1:$MCP_PORT. Do NOT type secrets; run 'pause'."
+      log_state "agent path: " "$SGR_BAD" INCONSISTENT " — pause recorded ($state) but the agent path is OPEN at 127.0.0.1:$MCP_PORT. Do NOT type secrets; run 'pause'."
       return 1
     fi
-    log "agent path: OPEN at http://127.0.0.1:$MCP_PORT/mcp"
+    log_state "agent path: " "$SGR_OPEN" OPEN " at http://127.0.0.1:$MCP_PORT/mcp"
   elif [[ ! -e "$STATE_FILE" ]]; then
-    log "agent path: CLOSED but not drained (gate stopped, no pause recorded). Run 'pause' before typing secrets."
+    log_state "agent path: " "$SGR_WARN" "CLOSED but not drained" " (gate stopped, no pause recorded). Run 'pause' before typing secrets."
   elif [[ "$state" == OPENING ]]; then
-    log "agent path: CLOSED but not drained (an open attempt did not complete and may have opened it). Run 'pause' before typing secrets."
+    log_state "agent path: " "$SGR_WARN" "CLOSED but not drained" " (an open attempt did not complete and may have opened it). Run 'pause' before typing secrets."
   elif [[ "$state" == CLOSED ]]; then
-    log "agent path: CLOSED (gate stopped and pause drained the pinned run budget; page side effects can still outlive it)"
+    log_state "agent path: " "$SGR_SAFE" CLOSED " (gate stopped and pause drained the pinned run budget; page side effects can still outlive it)"
     log "CLOSED alone is not handoff success: status records no handoff or sign-in permission. Sign in only right"
     log "after a 'handoff' run in this pause printed HANDOFF-READY and exited 0; real-account login stays NO-GO."
   elif [[ "$state" == DRAINING ]]; then
     local dl; dl="$(sed -n 's/^deadline=//p' "$STATE_FILE")"
-    log "agent path: DRAINING (closed, drain not completed; deadline $dl). Do NOT type secrets; run 'pause' to finish."
+    log_state "agent path: " "$SGR_WARN" DRAINING " (closed, drain not completed; deadline $dl). Do NOT type secrets; run 'pause' to finish."
   else
-    log "agent path: UNKNOWN pause record in $STATE_FILE"; return 1
+    log_state "agent path: " "$SGR_BAD" UNKNOWN " pause record in $STATE_FILE"; return 1
   fi
-  [[ -z "$foreign_msg" ]] || { log "WARNING: $foreign_msg"; return 1; }
+  [[ -z "$foreign_msg" ]] || { log_state "" "$SGR_BAD" WARNING ": $foreign_msg"; return 1; }
 }
 
-cmd_access() {
+cmd_access() {  # human text on stdout only; nothing reads or captures it
   cat <<EOF
 The viewer has no password; it is published on this host's 127.0.0.1 only.
 From your own machine, tunnel it over SSH (SSH is the authentication):
@@ -616,7 +626,13 @@ then open http://127.0.0.1:${VNC_PORT}/ locally: the same local port, and
 127.0.0.1, not localhost. The viewer accepts a WebSocket only with Origin
 http://127.0.0.1:${VNC_PORT}; any other local port or host name is refused.
 
-LOGIN: real accounts are NO-GO (docs/browseros-neo.md, "Login status"). Host
+EOF
+  # The sign-in safety warning: the LOGIN: label yellow (a warning) and NO-GO red
+  # (unsafe), with the Make status rule like the status words; the SSH command,
+  # URLs and every other byte stay plain, so stripped output is the old text.
+  ui_paint 1 "$SGR_WARN" 'LOGIN:'; printf ' real accounts are '; ui_paint 1 "$SGR_BAD" 'NO-GO'
+  printf ' (docs/browseros-neo.md, "Login status"). Host\n'
+  cat <<EOF
 processes, including an agent's terminal, can reach Neo's MCP port on its
 bridge address and drive this viewer with a forged Origin, paused or not.
 Disposable test accounts only, after 'pause' (full drain) and 'handoff'

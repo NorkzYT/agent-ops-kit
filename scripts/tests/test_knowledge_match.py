@@ -17,6 +17,7 @@ import importlib.util
 import json
 import os
 import random
+import re
 import shutil
 import stat
 import subprocess
@@ -168,6 +169,9 @@ class ContentAwareE2E(unittest.TestCase):
                   "LIMIT", "KNOWLEDGE_CLASSIFIER",
                   "MAKEFLAGS", "MFLAGS"):
             self.env.pop(k, None)
+        # Plain-text assertions below need plain children: an operator's COLOR=1 must not leak in.
+        # Forced colour is exercised explicitly (test_forced_colour_reconcile_strips_to_the_plain_output).
+        self.env["COLOR"] = "0"
         self.lib0, self.k0, self.m0 = tree_hash(self.books), tree_hash(self.kroot), self.manifests()
         self._chmod(self.books, writable=False)
 
@@ -392,6 +396,29 @@ class ContentAwareE2E(unittest.TestCase):
         self.assertIn("one canonical profile per book", p.stdout)
         self.assertEqual(rep["multi_owner"], [{"source": "books-in-text/alex/B.txt",
                                                "profiles": ["marketing", "offers"]}])
+        self.assert_untouched()
+
+    def test_forced_colour_reconcile_strips_to_the_plain_output(self):
+        plain, plain_rep = self.run_py(RECONCILE)
+        forced, forced_rep = self.run_py(RECONCILE, COLOR="1")
+        self.assertEqual((plain.returncode, forced.returncode), (0, 0), forced.stdout + forced.stderr)
+        self.assertNotIn("\x1b", plain.stdout + plain.stderr)
+        self.assertIn("\x1b[", forced.stdout)                       # COLOR=1 still colours human output
+        strip = lambda t: re.sub(r"\x1b\[[0-9;]*m", "", t)
+        same = lambda t: re.sub(r"report-\d+\.", "report-N.", t)    # each run writes its own report files
+        self.assertEqual(same(strip(forced.stdout)), same(plain.stdout))
+        self.assertEqual(same(strip(forced.stderr)), same(plain.stderr))
+        self.assertIn("PROPOSAL (nothing was changed)", strip(forced.stdout))
+        self.assertIn("- books-in-text/alex/B.txt: marketing, offers", strip(forced.stdout))
+        self.assertNotIn("\x1b", json.dumps(forced_rep))             # reports are never coloured
+        self.assertEqual(forced_rep["multi_owner"], plain_rep["multi_owner"])
+        p, _ = self.run_py(RECONCILE, "--apply", COLOR="1")          # approval still required
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("explicit approvals", strip(p.stderr))
+        p, rep = self.run_py(RECONCILE, "--apply", "--approve", "strategy=edu/Series Vol 2", COLOR="1")
+        self.assertEqual(p.returncode, 3, p.stdout + p.stderr)      # no evidence: still refused
+        self.assertEqual(rep["decisions"][0]["action"], "refused")
+        self.assertEqual(self.cloud.requests, [])
         self.assert_untouched()
 
     def test_reconcile_link_into_a_second_book_list_needs_secondary_approval(self):

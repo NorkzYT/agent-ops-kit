@@ -23,6 +23,8 @@ import { run } from './lib/proc.mjs';
 import { startServer } from './lib/server.mjs';
 import { PROJECT_OPTIONS, projectArgs, projectTarget } from './lib/project.mjs';
 import { assertLoopbackTarget } from './lib/target.mjs';
+import { lhciPageLine, scanErrorLine } from './lib/status.mjs';
+import { style } from './lib/term-style.mjs';
 
 const require = createRequire(import.meta.url);
 const LHCI = path.join(path.dirname(require.resolve('@lhci/cli/package.json')), 'src', 'cli.js');
@@ -90,6 +92,7 @@ export async function lhciPage(name, rawUrl, { outRoot, allowed } = {}) {
 
 async function main() {
   const { values } = parseArgs({ options: { page: { type: 'string', multiple: true }, url: { type: 'string' }, out: { type: 'string' }, ...PROJECT_OPTIONS } });
+  const out = style(process.stdout);
   const project = projectArgs(values);
   const fixedUrl = values.url ? assertLoopbackTarget(values.url) : null;
   const pages = fixedUrl ? ['url'] : values.page?.length ? values.page : ['clean', 'regression'];
@@ -106,8 +109,8 @@ async function main() {
       if (project) r.project = project.root;
       summary.push(r);
       writeNew(path.join(r.dir, 'pilot-summary.json'), JSON.stringify(r, null, 2));
-      const failed = (r.failedAssertions || []).map((a) => `${a.level}:${a.auditId}`).join(', ');
-      console.log(`lhci ${name}: ${r.status} (collect=${r.steps.collect.code} assert=${r.steps.assert?.code} upload=${r.steps.upload?.code})${failed ? ` failed [${failed}]` : ''} -> ${path.relative(process.cwd(), r.dir)}/upload`);
+      console.log(lhciPageLine(out, name, r));
+      // Pass-through of LHCI's own stderr: raw bytes, never painted.
       if (r.status === 'error') for (const s of Object.values(r.steps)) if (s.code !== 0) console.error(s.stderr.slice(-3000));
     }
   } finally {
@@ -118,5 +121,5 @@ async function main() {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  main().then((c) => { process.exitCode = c; }, (err) => { console.error(`lhci SCAN ERROR: ${err.message}`); process.exitCode = 1; });
+  main().then((c) => { process.exitCode = c; }, (e) => { console.error(scanErrorLine(style(process.stderr), 'lhci', e.message)); process.exitCode = 1; });
 }

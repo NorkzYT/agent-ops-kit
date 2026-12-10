@@ -56,12 +56,14 @@ import argparse
 import datetime as _dt
 import filecmp
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
@@ -79,12 +81,44 @@ class StepError(Exception):
     pass
 
 
+_style_lock = threading.Lock()
+
+
+def _term_style():
+    # Publish only a fully executed module: knowledge-learn's --jobs threads may share this
+    # sys.modules entry, and a failed load must not leave a half-built "term_style" behind.
+    with _style_lock:
+        mod = sys.modules.get("term_style")
+        if mod is None:
+            spec = importlib.util.spec_from_file_location("term_style", ROOT / "scripts" / "term_style.py")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)  # type: ignore[union-attr]
+            mod = sys.modules.setdefault("term_style", mod)
+        return mod
+
+
+def style(stream=None):
+    """Painter for human lines on ``stream`` (default stdout), by the scripts/term_style.py rule.
+    Never used for report.json, checkpoint.json, approval.json or anything a child's output feeds."""
+    return _term_style().Style(stream or sys.stdout)
+
+
+def quiet_env(base=None) -> Dict[str, str]:
+    """Environment for a child whose output is captured (parsed or kept in report/error text): colour off."""
+    env = dict(os.environ if base is None else base)
+    env["COLOR"] = "0"
+    return env
+
+
+LEARN_TOKEN = {"ready": "ok", "partial": "warn", "needs-learn": "warn", "no-knowledge": "warn"}
+
+
 def log(msg: str) -> None:
-    print(f"[knowledge-apply] {msg}", flush=True)
+    print(f"{style().step('[knowledge-apply]')} {msg}", flush=True)
 
 
 def err(msg: str) -> None:
-    print(f"[knowledge-apply][error] {msg}", file=sys.stderr, flush=True)
+    print(f"{style(sys.stderr).fail('[knowledge-apply][error]')} {msg}", file=sys.stderr, flush=True)
 
 
 class Settings:
@@ -320,7 +354,7 @@ def canonicalize(s: Settings, ident: kp.SourceIdentity) -> Dict[str, object]:
             try:
                 proc = subprocess.run([sys.executable, str(s.doc2md), "--source", str(s.books.resolve() / collection),
                                        "--dest", str(tmp), "--json", "--", rest],
-                                      capture_output=True, text=True, check=False, timeout=7200)
+                                      capture_output=True, text=True, check=False, timeout=7200, env=quiet_env())
                 try:
                     results = json.loads(proc.stdout).get("results", [])
                 except ValueError:
@@ -404,8 +438,8 @@ def install_profiles(s: Settings, profiles: Sequence[str]) -> Dict[str, str]:
     out: Dict[str, str] = {}
     for p in profiles:
         pdir = s.hermes_home / "profiles" / p
-        env = dict(os.environ, KNOWLEDGE_ROOT=str(s.kroot), PROFILES_DIR=str(s.profiles_dir),
-                   HERMES_HOME=str(s.hermes_home))
+        env = quiet_env(dict(os.environ, KNOWLEDGE_ROOT=str(s.kroot), PROFILES_DIR=str(s.profiles_dir),
+                             HERMES_HOME=str(s.hermes_home)))
         if pdir.is_dir():
             cmd = ["bash", str(ROOT / "scripts" / "knowledge-sync.sh"), p, str(pdir / "knowledge")]
             what = "synced"
@@ -428,9 +462,9 @@ def run_learn(s: Settings, profiles: Sequence[str]) -> Dict[str, object]:
     env = dict(os.environ, HERMES_HOME=str(s.hermes_home), KNOWLEDGE_CANONICAL=str(s.canon))
     env["PATH"] = f"{Path.home() / '.local' / 'bin'}:{env.get('PATH', '')}"
     log("learn: " + " ".join(cmd[1:]))
-    proc = subprocess.run(cmd, env=env, check=False)
+    proc = subprocess.run(cmd, env=env, check=False)  # inherits our streams: its own colour rule applies
     status = subprocess.run([sys.executable, str(ROOT / "scripts" / "knowledge-learn.py"), "--status", "--json", *profiles],
-                            capture_output=True, text=True, env=env, check=False)
+                            capture_output=True, text=True, env=quiet_env(env), check=False)
     try:
         rows = json.loads(status.stdout)
     except ValueError:
@@ -500,20 +534,25 @@ def print_summary(s: Settings, res: kp.Resolution, v: Optional[kp.Validated], dr
     """Concise, actionable: counts, what will be written, what is pending and the exact next command.
     Pending items are one line each; their fields only with --verbose."""
     c = res.counts
+    st = style()
     print()
-    print("== knowledge plan summary" + (" (DRY-RUN: nothing written) ==" if dry else " =="))
+    print(st.head("== knowledge plan summary" + (" (DRY-RUN: nothing written) ==" if dry else " ==")))
     pol = f"APPROVE_ALL={'on' if res.policy['approve_all'] else 'off'} SKIP_ERRORS={'on' if res.policy['skip_errors'] else 'off'}"
     print(f"plan: {s.plan_path} (id {s.plan_id})   policy: {pol}")
     print(f"library: {s.books} (read-only)   canonical: {s.canon}   knowledge root: {s.kroot}")
-    print(f"ready {c[kp.READY]}   existing {c['existing']}   skip {c['skip']}   pending review {c[kp.PENDING_REVIEW]}"
-          f"   pending profile approval {c[kp.PENDING_PROFILE]}   pending error {c[kp.PENDING_ERROR]}"
-          + (f"   pending stale {c[kp.PENDING_STALE]}" if c.get(kp.PENDING_STALE) else ""))
+    def count(label: str, n: int, token: str) -> str:
+        return getattr(st, token if n else "hint")(f"{label} {n}")
+    print(f"{count('ready', c[kp.READY], 'ok')}   {count('existing', c['existing'], 'ok')}   "
+          f"{count('skip', c['skip'], 'hint')}   {count('pending review', c[kp.PENDING_REVIEW], 'warn')}"
+          f"   {count('pending profile approval', c[kp.PENDING_PROFILE], 'warn')}"
+          f"   {count('pending error', c[kp.PENDING_ERROR], 'fail')}"
+          + (f"   {count('pending stale', c[kp.PENDING_STALE], 'warn')}" if c.get(kp.PENDING_STALE) else ""))
     if res.changes:
         print(f"APPROVE_ALL changes {len(res.changes)} decision(s) on a copy of the plan (the file is not edited):")
     for spec in res.specs:
         if spec["state"] in ("approved", "approved-by-approve-all"):
             how = "approved in the plan" if spec["state"] == "approved" else "approved by APPROVE_ALL"
-            print(f"- create profile {spec['name']} ({how}; {spec['items']} source(s)): {spec['purpose']}")
+            print(f"- {st.ok('create profile')} {spec['name']} ({how}; {spec['items']} source(s)): {spec['purpose']}")
     if v is not None:
         unique = {v.identities[i['source']].source_id: i['source'] for i in v.assign}
         for it in v.assign:
@@ -521,22 +560,22 @@ def print_summary(s: Settings, res: kp.Resolution, v: Optional[kp.Validated], dr
             change = next((r["change"] for r in res.items if r["source"] == it["source"] and r["profile"] == it["profile"]), "")
             tag = "   (approved proposal)" if change else ""
             sec = "   (secondary)" if it.get("secondary_reason") else ""
-            print(f"- assign {it['profile']} <- {it['source']}   canonical {ident.source_id}{sec}{tag}")
+            print(f"- {st.ok('assign')} {it['profile']} <- {it['source']}   canonical {ident.source_id}{sec}{tag}")
         if s.verbose:
             for it in v.skipped:
-                print(f"- skip   {it['source']}")
+                print(f"- {st.hint('skip  ')} {it['source']}")
             for it in v.existing:
-                print(f"- keep   {it['source']} (existing: {', '.join(it.get('owners') or []) or 'already owned'})")
+                print(f"- {st.hint('keep  ')} {it['source']} (existing: {', '.join(it.get('owners') or []) or 'already owned'})")
         print(f"canonical copies to make or verify: {len(unique)}   profiles affected: {', '.join(v.affected) or '-'}")
     pend_review = [r for r in res.items if r["state"] == kp.PENDING_REVIEW]
     if pend_review:
-        print(f"pending review ({len(pend_review)}; APPROVE_ALL=1 accepts the proposed existing profile, or edit the plan):")
+        print(f"{st.warn('pending review')} ({len(pend_review)}; APPROVE_ALL=1 accepts the proposed existing profile, or edit the plan):")
         for r in pend_review:
             extra = f"   [{', '.join(r['reasons'])}]" if s.verbose else ""
             print(f"- {r['source']} -> {r['profile']}{extra}")
     pend_spec = [sp for sp in res.specs if sp["state"].startswith("pending")]
     if pend_spec:
-        print(f"pending profile approval ({len(pend_spec)} proposal(s), {c[kp.PENDING_PROFILE]} item(s)):")
+        print(f"{st.warn('pending profile approval')} ({len(pend_spec)} proposal(s), {c[kp.PENDING_PROFILE]} item(s)):")
         legacy = False
         for sp in pend_spec:
             if sp["state"] == "pending-incomplete":
@@ -550,21 +589,21 @@ def print_summary(s: Settings, res: kp.Resolution, v: Optional[kp.Validated], dr
                 for src in sp["sources"]:
                     print(f"    {src}")
         if legacy:
-            print("  note: this plan predates complete specs (the classifier wrote purpose only); regenerate it "
+            print("  " + st.hint("note:") + " this plan predates complete specs (the classifier wrote purpose only); regenerate it "
                   "with make knowledge-classify to get complete, editable proposals, or fill the fields in by hand.")
     pend_stale = [r for r in res.items if r["state"] == kp.PENDING_STALE]
     if pend_stale:
-        print(f"pending stale ({len(pend_stale)}; written by an older classifier with a review reason that no longer "
+        print(f"{st.warn('pending stale')} ({len(pend_stale)}; written by an older classifier with a review reason that no longer "
               "exists (a risk label, or suspicious-text: book text is data, not a review gate); APPROVE_ALL and "
               "SKIP_ERRORS leave these alone):")
         for r in pend_stale:
             shown = r["reasons"] if s.verbose else kp.retired_reasons(r["reasons"])
             print(f"- {r['source']}   [{', '.join(shown)}]")
-        print("  next: regenerate the plan with make knowledge-classify (the current classifier writes neither), "
+        print("  " + st.hint("next:") + " regenerate the plan with make knowledge-classify (the current classifier writes neither), "
               "or set each item's decision by hand (assign with a profile, skip or existing).")
     pend_err = [r for r in res.items if r["state"] == kp.PENDING_ERROR]
     if pend_err:
-        print(f"pending error ({len(pend_err)}; no target to approve: SKIP_ERRORS=1 skips them this run, or edit the plan):")
+        print(f"{st.fail('pending error')} ({len(pend_err)}; no target to approve: SKIP_ERRORS=1 skips them this run, or edit the plan):")
         for r in pend_err:
             extra = f"   [{', '.join(r['reasons']) or r['status']}]" if s.verbose else ""
             print(f"- {r['source']}{extra}")
@@ -573,9 +612,9 @@ def print_summary(s: Settings, res: kp.Resolution, v: Optional[kp.Validated], dr
         steps = steps.replace(" -> install -> learn", " (install and learn skipped: --no-install)")
     elif not s.learn:
         steps = steps.replace(" -> learn", " (learn skipped: --no-learn)")
-    print(f"steps: {steps}")
+    print(f"{st.head('steps:')} {steps}")
     if not s.verbose and (pend_review or pend_spec or pend_err or pend_stale):
-        print("(VERBOSE=1 shows review reasons, missing spec fields and sources)")
+        print(st.hint("(VERBOSE=1 shows review reasons, missing spec fields and sources)"))
 
 
 def next_command(s: Settings, res: kp.Resolution) -> str:
@@ -627,10 +666,11 @@ def run(argv: Optional[Sequence[str]] = None) -> int:
         if args.legacy_report:
             names = sorted(kp.existing_profiles(s.profiles_dir))
             dups = legacy_duplicates(s, names)
-            print(f"== legacy duplicates (read-only) ==\ncanonical: {s.canon}   knowledge root: {s.kroot}")
+            st = style()
+            print(f"{st.head('== legacy duplicates (read-only) ==')}\ncanonical: {s.canon}   knowledge root: {s.kroot}")
             for d in dups:
                 print(f"- {d['staged']}  ==  {d['canonical_rel']}  (library: {d['sources']})")
-            print(f"{len(dups)} profile-local copy/copies of canonical books. {LEGACY_NOTE}")
+            print(f"{(st.warn if dups else st.ok)(f'{len(dups)} profile-local copy/copies')} of canonical books. {LEGACY_NOTE}")
             return 0
         if s.approve_all_id and s.approve_all_id != s.plan_id:
             raise kp.PlanError(f"APPROVE_ALL={s.approve_all_id} does not match this file's plan id {s.plan_id}: "
@@ -643,13 +683,14 @@ def run(argv: Optional[Sequence[str]] = None) -> int:
         err(str(exc))
         return 1
     print_summary(s, res, v, args.dry_run)
+    st = style()
     if args.dry_run:
-        print("\nDRY-RUN: validated; nothing was written.")
+        print("\n" + st.ok("DRY-RUN: validated;") + " nothing was written.")
         if res.pending:
-            print(f"pending: {len(res.pending)} item(s) are not executable yet; an apply would refuse. Next: "
-                  + next_command(s, res))
+            print(f"{st.warn('pending:')} {len(res.pending)} item(s) are not executable yet; an apply would refuse. "
+                  + st.head("Next:") + " " + next_command(s, res))
         else:
-            print("Apply with: " + s.resume_cmd())
+            print(st.head("Apply with:") + " " + s.resume_cmd())
         return 0
     if res.pending:
         shown = ", ".join(f"{r['source']} ({r['state']})" for r in res.pending[:8])
@@ -719,25 +760,25 @@ def run(argv: Optional[Sequence[str]] = None) -> int:
         (s.run_dir / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         err(f"step {step} failed: {exc}")
         print(f"Finished steps are kept; the library and existing knowledge are untouched.\n"
-              f"Resume: {s.resume_cmd()}   (same plan; verified work is skipped)\n"
+              f"{st.warn('Resume:')} {s.resume_cmd()}   (same plan; verified work is skipped)\n"
               f"checkpoint: {ck.path}\nreport: {s.run_dir / 'report.json'}")
         return 3
 
     print()
-    print("== knowledge apply report ==")
-    print(f"outcome: complete   profiles: {', '.join(v.affected) or '-'}   new: {', '.join(report['profiles_created']) or '-'}")
+    print(st.head("== knowledge apply report =="))
+    print(f"outcome: {st.ok('complete')}   profiles: {', '.join(v.affected) or '-'}   new: {', '.join(report['profiles_created']) or '-'}")
     print(f"assigned: {len(report['assigned'])}   canonical: {len(report['canonical'])}   references: {len(report['references'])}")
     if report["legacy_duplicates"]:
-        print(f"legacy duplicates ({len(report['legacy_duplicates'])}; not migrated, not deleted):")
+        print(f"{st.warn('legacy duplicates')} ({len(report['legacy_duplicates'])}; not migrated, not deleted):")
         for d in report["legacy_duplicates"]:
             print(f"  - {d['staged']}  ==  {d['canonical_rel']}")
     if s.learn:
         for row in report["learn"].get("status", []):
-            print(f"learn {row['profile']}: {row['status']} (learned {row['learned']}, todo {row['pending'] + row['changed']}, "
+            print(f"learn {row['profile']}: {getattr(st, LEARN_TOKEN.get(row['status'], 'fail'))(row['status'])} (learned {row['learned']}, todo {row['pending'] + row['changed']}, "
                   f"blocked {row['blocked']})")
     print(f"report: {s.run_dir / 'report.json'}")
     print(f"checkpoint: {ck.path}")
-    print("Next: make knowledge-learn-status   (git diff hermes/profiles shows the new book lists and assignments)")
+    print(st.head("Next:") + " make knowledge-learn-status   (git diff hermes/profiles shows the new book lists and assignments)")
     return 0
 
 

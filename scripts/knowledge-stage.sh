@@ -109,6 +109,25 @@ while IFS= read -r entry || [[ -n "$entry" ]]; do
   esac
 done < "$manifest"
 
-log "staged '$profile' from $entries book entries: $copied text copied, $current up to date, $pending EPUB/PDF waiting for conversion, $failed with problems, $shared canonical (referenced, not copied)"
-log "next: make hermes-profile NAME=$profile   then /learn in that profile's chat"
+# Summary: same words as before. The [agent-ops-kit] tags follow lib.sh ui_paint
+# (a terminal, or COLOR=1 even into a pipe or file). The counts and the "next:"
+# label are painted only when stdout is a terminal (then ui_paint rules, so
+# COLOR=0, NO_COLOR and TERM=dumb still keep them plain), never into a pipe or
+# file, even with COLOR=1. Non-zero counts are painted; zero counts stay plain
+# except "0 with problems", which is green. Each painted span is a whole phrase
+# ("2 text copied"), so stripping escapes gives the plain line, and the copyable
+# command after "next:" is never painted.
+st_paint() { if [[ -t "$1" ]]; then ui_paint "$@"; else printf '%s' "$3"; fi; }
+# n_paint N SGR_WHEN_NONZERO TEXT: TEXT painted when N > 0, plain otherwise.
+n_paint() { if [[ "$1" -gt 0 ]]; then st_paint 1 "$2" "$3"; else printf '%s' "$3"; fi; }
+ui_paint 1 36 '[agent-ops-kit]'
+printf " staged '%s' from %s book entries: " "$profile" "$entries"
+n_paint "$copied" '1;32' "$copied text copied"; printf ', '
+n_paint "$current" 32 "$current up to date"; printf ', '
+n_paint "$pending" 33 "$pending EPUB/PDF waiting for conversion"; printf ', '
+if [[ "$failed" -gt 0 ]]; then st_paint 1 '1;31' "$failed with problems"; else st_paint 1 32 "$failed with problems"; fi
+printf ', '
+n_paint "$shared" 36 "$shared canonical (referenced, not copied)"; printf '\n'
+ui_paint 1 36 '[agent-ops-kit]'; printf ' '
+st_paint 1 '1;36' 'next:'; printf ' %s\n' "make hermes-profile NAME=$profile   then /learn in that profile's chat"
 [[ "$failed" -eq 0 ]] || exit 3

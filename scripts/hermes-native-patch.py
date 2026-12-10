@@ -177,6 +177,23 @@ def verify(pdir: str) -> tuple[dict, list[str], bytes]:
     return m, check_patch(m, entries, patch), patch
 
 
+def _load_term_style():
+    """Display-only colour helper (scripts/lifecycle_term_style.py), loaded by path; writes no bytecode."""
+    import importlib.util
+    name = "lifecycle_term_style"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parent / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    prev, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = prev
+    sys.modules[name] = mod
+    return mod
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("command", choices=["verify"])
@@ -185,15 +202,18 @@ def main(argv: list[str] | None = None) -> int:
                     help="on success write the verified patch bytes to stdout (report to stderr)")
     args = ap.parse_args(argv)
     report = sys.stderr if args.emit_patch else sys.stdout
+    ts = _load_term_style()  # human report lines only; the emitted patch bytes are never styled
     try:
         m, files, patch = verify(args.dir)
     except Fail as exc:
-        print(f"failed: {exc}", file=sys.stderr)
+        print(f"{ts.Style(sys.stderr).fail('failed:')} {exc}", file=sys.stderr)
         return 1
-    print(f"verified (offline, read-only): {m['name']} {m['patch']['file']} sha256 {m['patch']['sha256']}\n"
+    rs = ts.Style(report)
+    print(f"{rs.ok('verified')} (offline, read-only): {m['name']} {m['patch']['file']} sha256 {m['patch']['sha256']}\n"
           f"  reviewed commit {m['reviewed_source']['commit']} on base {m['upstream']['base']}; "
           f"{len(files)} files; enabled=false auto_apply=false deployment_approved=false\n"
-          f"  not re-derived here: base + patch = tree {m['patch']['result_tree']} (recorded in manifest.verification)",
+          + rs.hint(f"  not re-derived here: base + patch = tree {m['patch']['result_tree']} "
+                    "(recorded in manifest.verification)"),
           file=report, flush=True)
     if args.emit_patch:
         sys.stdout.buffer.write(patch)

@@ -11,7 +11,8 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$here/lib.sh"
 dir="$(cd "$here/.." && pwd)/tools/ui-audit-pilot"
 
-[[ -n "${PROJECT:-}" ]] || { printf '[agent-ops-kit][error] PROJECT=/absolute/path/to/static/site is required\n' >&2; exit 2; }
+# Usage error: the lib.sh `die` prefix and stream, but exit 2.
+[[ -n "${PROJECT:-}" ]] || { { ui_paint 2 '1;31' '[agent-ops-kit][error]'; printf ' %s\n' 'PROJECT=/absolute/path/to/static/site is required'; } >&2; exit 2; }
 [[ -d "$dir/node_modules" ]] || die "UI-audit deps not installed: TOOL_PILOTS_ALLOW_DOWNLOADS=1 TOOLS=ui-audit make tool-pilots-install"
 args=(--project "$PROJECT")
 if [[ -n "${PAGES:-}" ]]; then
@@ -32,5 +33,5 @@ for s in axe lhci impeccable; do
   node "scripts/run-$s.mjs" "${args[@]}" && r=0 || r=$?
   if (( r == 1 || (r != 0 && r != 2) )); then rc=1; elif (( r == 2 && rc == 0 )); then rc=2; fi
 done
-printf '[agent-ops-kit] run id %s (reports in <OUT>/%s/)\n' "$run_id" "$run_id"
+log "run id $run_id (reports in <OUT>/$run_id/)"
 exit "$rc"

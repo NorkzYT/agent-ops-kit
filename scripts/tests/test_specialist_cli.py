@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -20,7 +21,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(__file__))
-from _loader import REPO  # noqa: E402
+from _loader import REPO, submodule  # noqa: E402
 
 CLI = REPO / "scripts" / "specialist-route.py"
 MAKE = ["make", "-C", str(REPO), "--no-print-directory"]
@@ -77,7 +78,9 @@ class SpecialistRouteCliTest(unittest.TestCase):
         self.assert_usage(proc)
 
     def test_summary_lists_profiles_readiness_reasons_and_flags(self):
-        proc = self.run_cli("Run a Zorblax security review of the login flow and write a marketing campaign.")
+        # Plain-output fixture: COLOR=0 pins the summary text even under a caller's COLOR=1.
+        proc = self.run_cli("Run a Zorblax security review of the login flow and write a marketing campaign.",
+                            COLOR="0")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertNotIn("Zorblax", proc.stdout)
         trace, end = json.JSONDecoder().raw_decode(proc.stdout)
@@ -89,7 +92,8 @@ class SpecialistRouteCliTest(unittest.TestCase):
         installed = Path(self.root)
         for name in ("security-reviewer", "marketing"):
             (installed / name / "knowledge").mkdir(parents=True)
-        proc = self.run_cli("Run a security review of the login flow and write a marketing campaign.")
+        proc = self.run_cli("Run a security review of the login flow and write a marketing campaign.",
+                            COLOR="0")
         trace, end = json.JSONDecoder().raw_decode(proc.stdout)
         summary = proc.stdout[end:]
         self.assertEqual({r["profile"] for r in trace["routes"]}, {"marketing", "security-reviewer"})
@@ -102,6 +106,33 @@ class SpecialistRouteCliTest(unittest.TestCase):
         self.assertIn("advisory", mk)
         # Same tier, same execution mode: no risk-based override for security-reviewer.
         self.assertEqual(line.split()[1], mk.split()[1])
+
+    def test_forced_colour_summary_keeps_json_trace_and_plan_payload(self):
+        # Forced-colour twin of the plain fixture: real entrypoint, offline keyword mode.
+        for name in ("security-reviewer", "marketing"):
+            (Path(self.root) / name / "knowledge").mkdir(parents=True)
+        task = "Run a security review of the login flow and write a marketing campaign."
+        plain = self.run_cli(task, "--plan", COLOR="0", NO_COLOR="")
+        forced = self.run_cli(task, "--plan", COLOR="1", NO_COLOR="")
+        self.assertEqual((plain.returncode, forced.returncode), (0, 0), forced.stderr)
+        self.assertNotIn("\x1b", plain.stdout)
+        trace, end = json.JSONDecoder().raw_decode(forced.stdout)
+        p_trace, p_end = json.JSONDecoder().raw_decode(plain.stdout)
+        self.assertEqual(forced.stdout[:end], plain.stdout[:p_end])  # JSON prefix bytes unchanged
+        self.assertEqual(trace, p_trace)
+        self.assertEqual({r["profile"] for r in trace["routes"]}, {"marketing", "security-reviewer"})
+        payload = submodule("specialists").render_plan(trace) + "\n"
+        self.assertTrue(payload.startswith("<specialist-routing>"))
+        self.assertNotIn("\x1b", payload)
+        self.assertTrue(plain.stdout.endswith(payload))
+        self.assertTrue(forced.stdout.endswith(payload))  # exact payload bytes, never painted
+        summary = forced.stdout[end:-len(payload)]
+        self.assertIn("\x1b[", summary)
+        self.assertEqual(re.sub(r"\x1b\[[0-9;]*m", "", forced.stdout), plain.stdout)
+        line = next(ln for ln in re.sub(r"\x1b\[[0-9;]*m", "", summary).splitlines()
+                    if "security-reviewer" in ln)
+        for want in ("knowledge no-knowledge", "kw:review", "advisory"):
+            self.assertIn(want, line)
 
     def test_summary_explains_no_route(self):
         proc = self.run_cli("Rename the doc to final please.")

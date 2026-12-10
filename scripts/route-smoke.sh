@@ -39,7 +39,11 @@ printf '%s\n' "$GPT_IDS"  | sed 's/^/  gpt:  /'
 printf '%s\n' "$CODE_IDS" | sed 's/^/  code: /'
 
 log "resolving every complexity tier against the LIVE model set (GPT floor: 6.1+, Terra or higher)"
-GPT_IDS="$GPT_IDS" CODE_IDS="$CODE_IDS" python3 - <<'PY'
+# The tier table goes to this script's stdout, so decide colour for fd 1 here
+# (lib.sh ui_color) and hand the answer to Python; only the [ok]/[MISSING] and
+# degraded result labels are painted, never the tier/model columns.
+smoke_color=0; ui_color 1 && smoke_color=1
+GPT_IDS="$GPT_IDS" CODE_IDS="$CODE_IDS" ROUTE_SMOKE_COLOR="$smoke_color" python3 - <<'PY'
 import os, sys
 sys.path.insert(0, os.path.join(os.getcwd(), "scripts", "tests"))
 from _loader import submodule
@@ -47,6 +51,9 @@ cx = submodule("complexity")
 
 gpt = [x for x in os.environ["GPT_IDS"].splitlines() if x.strip()]
 code = [x for x in os.environ["CODE_IDS"].splitlines() if x.strip()]
+
+def paint(sgr, text):
+    return f"\033[{sgr}m{text}\033[0m" if os.environ.get("ROUTE_SMOKE_COLOR") == "1" else text
 
 def check(family, avail):
     ok = True
@@ -61,7 +68,8 @@ def check(family, avail):
         flag = "ok" if live else "MISSING"
         if not live:
             ok = False
-        print(f"    {family:6} {tier:8} -> {chosen or '(none)':14} [{flag}]")
+        label = paint("32" if live else "1;31", f"[{flag}]")
+        print(f"    {family:6} {tier:8} -> {chosen or '(none)':14} {label}")
     return ok
 
 ok = check("gpt", gpt) & check("coding", code)
@@ -70,7 +78,7 @@ ok = check("gpt", gpt) & check("coding", code)
 degraded = cx.resolve_model("max", family="gpt", allow_max=True,
                             available=[m for m in gpt if cx.parse_family_model(m) is None
                                        or cx.parse_family_model(m)[0] != "astra"])
-print(f"    degraded gpt max (astra removed) -> {degraded or '(refused)'}")
+print(f"    degraded gpt max (astra removed) -> {degraded or paint('32', '(refused)')}")
 assert degraded is None, "a missing Astra must refuse, not fall back"
 sys.exit(0 if ok else 1)
 PY

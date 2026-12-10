@@ -143,7 +143,8 @@ start_unit() {
     warn "no CLAUDE_CODE_OAUTH_TOKEN yet: the service is up but idle. Next: make auth-claude-proxy"
     return 0
   fi
-  printf '[agent-ops-kit] waiting for http://127.0.0.1:%s/health ' "$PORT"
+  # Same prefix as log() (lib.sh rule on stdout), then the partial line the dots extend.
+  ui_paint 1 36 '[agent-ops-kit]'; printf ' waiting for http://127.0.0.1:%s/health ' "$PORT"
   for _ in $(seq 1 40); do
     if curl -fsS -m 3 "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
       echo; log "claude-max-proxy is up. Models: make models   Logs: make claude-proxy-logs"

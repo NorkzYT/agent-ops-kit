@@ -65,7 +65,8 @@ class Base(unittest.TestCase):
         (self.home / "memories" / "MEMORY.md").write_text("keep\n")
 
     def run_cli(self, *args: str) -> subprocess.CompletedProcess:
-        env = {k: v for k, v in os.environ.items() if k != "HERMES_HOME"}
+        # Plain output whatever the caller's shell sets; colour is covered by test_lifecycle_term_style.py.
+        env = {k: v for k, v in os.environ.items() if k not in ("HERMES_HOME", "COLOR", "NO_COLOR", "TERM")}
         env["HOME"] = self.tmp.name
         return subprocess.run(
             [sys.executable, str(SCRIPT), "--hermes-home", str(self.home), *args],

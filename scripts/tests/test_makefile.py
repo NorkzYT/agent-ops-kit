@@ -160,9 +160,11 @@ class HelpTest(unittest.TestCase):
         code, out = make("-n", "knowledge-apply", "PLAN=/tmp/x.plan.json", "APPROVE=1", "DRY_RUN=1")
         self.assertEqual(code, 0, out)
         self.assertIn("knowledge-apply.py", out)
-        code, out = make("knowledge-apply")            # no PLAN: usage only, nothing runs
-        self.assertEqual(code, 2, out)
-        self.assertIn("usage: make knowledge-apply PLAN=", out)
+        r = subprocess.run(["make", "--no-print-directory", "knowledge-apply"], cwd=REPO, env=HELP_ENV,
+                           capture_output=True, text=True, timeout=30)   # no PLAN: usage only, nothing runs
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertEqual(r.stdout, "")                  # usage is a diagnostic: stderr, via $(UI)
+        self.assertIn("usage: make knowledge-apply PLAN=", ANSI.sub("", r.stderr))
 
     def test_helper_script_runs_without_make(self):
         r = subprocess.run(["python3", str(REPO / "scripts" / "make-help.py"), str(REPO / "Makefile")],
@@ -254,7 +256,9 @@ class ConfigApplyTest(unittest.TestCase):
 
     def test_existing_hermes_targets_are_unchanged(self):
         self.assertEqual(make("-n", "hermes-install")[1].strip(), "bash scripts/hermes-install.sh")
-        self.assertEqual(make("-n", "hermes-restart")[1].strip(), "hermes gateway restart")
+        lines = make("-n", "hermes-restart")[1].strip().splitlines()
+        self.assertTrue(lines[0].startswith("python3 scripts/model-floor-migrate.py --check"), lines)
+        self.assertEqual(lines[-1], "hermes gateway restart")
 
 
 if __name__ == "__main__":

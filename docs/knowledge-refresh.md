@@ -71,6 +71,10 @@ survival                     not-installed  0 staged file(s) new/changed; instal
 | `not-installed` | Staged under `data/knowledge/`, no Hermes profile yet | `make hermes-profile NAME=<name>` |
 | `error` | Bad book list or sync failure; the note names the cause | Fix the line, rerun |
 
+On a terminal the STATUS cell is coloured: `updated`/`current` green,
+`not-installed` yellow, `error` red. When some books were missing or not
+converted (exit 3), that profile's `updated`/`current` is yellow, not green.
+
 Library books that no book list includes are sorted **by content**, not by
 file name (`scripts/knowledge_match.py`): each book's text (EPUB/PDF converted
 in a temp folder that is deleted afterwards, OCR off) is reduced to a bounded,
@@ -146,8 +150,11 @@ source**. The next `make knowledge-refresh` for those profiles converts the
 | Code | Meaning |
 |------|---------|
 | `0` | Every selected profile staged cleanly (uncategorized books do not fail the run) |
-| `3` | A listed book is missing or could not be converted (see the log) |
-| `1` | Usage or safety error (bad profile name, unsafe book-list path, library overlap) |
+| `3` | A listed book is missing or could not be converted (see the log), and nothing failed hard |
+| `1` | Usage or safety error (bad profile name, unsafe book-list path, library overlap), or any profile's `knowledge-stage.sh`/`knowledge-sync.sh` failed (status `error`) |
+
+When one profile is partial (3) and another fails hard (1), the run exits `1`
+regardless of profile order.
 
 ## Settings
 

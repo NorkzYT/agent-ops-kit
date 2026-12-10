@@ -1,5 +1,5 @@
 {
-  "bundle_digest": "cce9c7c02eb32b493859267b304eaf64c5fe5d6bfd7b32dde1634de492e01948",
+  "bundle_digest": "530fd8974e8c992f4c64bb3ddd45bf348cb84ead0ffaabfcbb86c1209bd3961b",
   "capability_ids": [
     "gstack.design-consultation",
     "gstack.design-review",
@@ -702,8 +702,8 @@
       "destination": "agent-ops-kit/capability-root/scripts/capability-plan.py",
       "mode": "0644",
       "role": "capability-root",
-      "sha256": "015c12210a4a067db7f4b3fb8d85c6d190eb18688e1acd0a254471b492cb4ca1",
-      "size": 8181,
+      "sha256": "7b9750b35475b7fe60008a143c618802c0581f5a581e2be6cefb7bb2d00be262",
+      "size": 9820,
       "source": "scripts/capability-plan.py"
     },
     {

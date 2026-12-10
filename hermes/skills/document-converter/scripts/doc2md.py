@@ -19,6 +19,14 @@ Every file gets one status: converted, partial, up-to-date, would-convert,
 unsupported, encrypted, scanned, symlink, too-large, error. Exit code is 0 when
 nothing failed, 3 when any file was encrypted/scanned/error, 2 on usage errors.
 
+Colour (human table on stdout, error lines on stderr; decided per stream):
+COLOR=1 forces it, COLOR=0 turns it off; otherwise NO_COLOR (any non-empty
+value) or TERM=dumb turns it off; otherwise it is on only when that stream is a
+terminal. Only the status word and the "doc2md:" prefix are painted, after
+padding, so stripping the escapes gives the plain text exactly. With `--json`
+neither stream is coloured, even with COLOR=1 (callers capture both), and the
+converted Markdown files are never coloured.
+
 Safety:
   * source and destination must not overlap (neither inside the other)
   * explicit paths must resolve inside --source (no `..`, no absolute escape)
@@ -75,6 +83,48 @@ NS = {
     "dc": "http://purl.org/dc/elements/1.1/",
     "enc": "http://www.w3.org/2001/04/xmlenc#",
 }
+
+
+# ---------------------------------------------------------------- colour ---
+# Same rule as the kit's scripts/make-ui.py, inlined: this skill is deployed
+# standalone and cannot import from the repository.
+RESET = "\x1b[0m"
+STATUS_SGR = {
+    "converted": "32", "up-to-date": "32",                   # green: done
+    "would-convert": "36",                                   # cyan: dry run
+    "partial": "33", "unsupported": "33", "symlink": "33",   # yellow: skipped/partial
+    "too-large": "33",
+    "encrypted": "31", "scanned": "31", "error": "31",       # red: failed (exit 3)
+}
+
+
+def want_color(stream, env=None) -> bool:
+    env = os.environ if env is None else env
+    forced = env.get("COLOR", "")
+    if forced in ("0", "1"):
+        return forced == "1"
+    if env.get("NO_COLOR") or env.get("TERM", "") == "dumb":
+        return False
+    try:
+        return stream.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+def paint(text: str, code: Optional[str], on: bool) -> str:
+    return f"\x1b[{code}m{text}{RESET}" if on and code and text else text
+
+
+def status_cell(status: str, width: int, on: bool) -> str:
+    """Pad on the plain word, then paint only the word: columns stay aligned."""
+    return paint(status, STATUS_SGR.get(status), on) + " " * max(0, width - len(status))
+
+
+def error_line(message: str, on: bool) -> str:
+    prefix = "doc2md:"
+    if on and message.startswith(prefix):
+        return paint(prefix, "1;31", on) + message[len(prefix):]
+    return message
 
 
 class ConvertError(Exception):
@@ -687,13 +737,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[list] = None) -> int:
     args = build_parser().parse_args(argv)
+    # --json is a machine interface: callers capture both streams (stderr ends
+    # up in their error messages), so neither stream is ever coloured.
+    err_on = not args.json and want_color(sys.stderr)
     if not re.fullmatch(r"[A-Za-z0-9_+]+", args.ocr_lang):
-        print(f"doc2md: invalid --ocr-lang {args.ocr_lang!r}", file=sys.stderr)
+        print(error_line(f"doc2md: invalid --ocr-lang {args.ocr_lang!r}", err_on),
+              file=sys.stderr)
         return 2
     try:
         src_root, dst_root = check_roots(args.source, args.dest)
     except SystemExit as exc:
-        print(exc, file=sys.stderr)
+        print(error_line(str(exc), err_on), file=sys.stderr)
         return 2
 
     results: list[Result] = []
@@ -718,10 +772,12 @@ def main(argv: Optional[list] = None) -> int:
                    "results": [asdict(r) for r in results]}, sys.stdout, indent=2, ensure_ascii=False)
         print()
     else:
+        on = want_color(sys.stdout)
         for r in results:
             detail = r.message or (", ".join(r.warnings) if r.warnings else r.method or "")
-            print(f"{r.status:<13} {r.source}" + (f"  — {detail}" if detail else ""))
-        print("summary: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+            print(f"{status_cell(r.status, 13, on)} {r.source}" + (f"  — {detail}" if detail else ""))
+        print("summary: " + ", ".join(f"{paint(k, STATUS_SGR.get(k), on)}={v}"
+                                      for k, v in sorted(counts.items())))
     return 3 if any(r.status in FAILED_STATUSES for r in results) else 0
 
 

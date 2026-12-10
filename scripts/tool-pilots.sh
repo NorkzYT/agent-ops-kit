@@ -16,6 +16,13 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$here/lib.sh"
 root="$(cd "$here/.." && pwd)"
 
+# st_paint FD SGR TEXT: lib.sh ui_paint, but only when FD is a terminal (COLOR=0, NO_COLOR and
+# TERM=dumb still turn it off there). COLOR=1 does not force codes into a pipe or file, so the
+# check report stays plain wherever it is captured. lib.sh prefixes keep the Make status rule.
+st_paint() { if [[ -t "$1" ]]; then ui_paint "$@"; else printf '%s' "$3"; fi; }
+# err_exit CODE MSG: the lib.sh `die` prefix and stream, with an exit code other than 1.
+err_exit() { { ui_paint 2 '1;31' '[agent-ops-kit][error]'; printf ' %s\n' "$2"; } >&2; exit "$1"; }
+
 usage() { printf 'usage: [TOOLS=ui-audit,hyperframes] [TOOL_PILOTS_ALLOW_DOWNLOADS=1] %s <check|install>\n' "$0" >&2; exit 2; }
 
 tool_dir() {
@@ -28,7 +35,7 @@ tool_dir() {
 
 IFS=',' read -r -a tools <<<"${TOOLS:-ui-audit,hyperframes}"
 for t in "${tools[@]}"; do
-  tool_dir "$t" >/dev/null || { printf '[agent-ops-kit][error] unknown tool %q (supported: ui-audit, hyperframes)\n' "$t" >&2; exit 2; }
+  tool_dir "$t" >/dev/null || err_exit 2 "$(printf 'unknown tool %q (supported: ui-audit, hyperframes)' "$t")"
 done
 want() { local t; for t in "${tools[@]}"; do [[ "$t" == "$1" ]] && return 0; done; return 1; }
 
@@ -44,7 +51,9 @@ console.log("ok")'
 
 bad=0
 need() { printf '  %-12s %s\n' "$1" "$2"; }
-missing() { printf '  %-12s MISSING: %s\n' "$1" "$2"; bad=1; }
+# Only the MISSING: label is painted; the name keeps its padding and the
+# detail (version, path, copyable command) stays plain.
+missing() { printf '  %-12s ' "$1"; st_paint 1 '1;31' 'MISSING:'; printf ' %s\n' "$2"; bad=1; }
 
 # The google-chrome wrapper writes ~/.local/share/applications/mimeapps.list
 # even for --version, so it runs with a throwaway HOME.
@@ -98,8 +107,9 @@ check() { bad=0; prereqs; pins; return "$bad"; }
 
 install() {
   if [[ "${TOOL_PILOTS_ALLOW_DOWNLOADS:-}" != 1 ]]; then
+    { ui_paint 2 '1;31' '[agent-ops-kit][error]'; printf ' '; } >&2
     cat >&2 <<EOF
-[agent-ops-kit][error] install downloads the pinned packages from https://registry.npmjs.org/
+install downloads the pinned packages from https://registry.npmjs.org/
   into tools/<tool>/node_modules (npm ci --ignore-scripts, lockfile integrity checked;
   npm's cache is \$HOME/.npm unless npm_config_cache is set). Nothing global is changed.
   Re-run with the explicit opt-in:  TOOL_PILOTS_ALLOW_DOWNLOADS=1 make tool-pilots-install

@@ -77,8 +77,23 @@ def out(msg: str = "") -> None:
     print(msg, flush=True)
 
 
+def _term_style():
+    mod = sys.modules.get("term_style")
+    if mod is None:
+        spec = importlib.util.spec_from_file_location("term_style", REPO / "scripts" / "term_style.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["term_style"] = mod
+        spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    return mod
+
+
+def style(stream=None):
+    """Painter for human lines on ``stream`` (default stdout), by the scripts/term_style.py rule."""
+    return _term_style().Style(stream or sys.stdout)
+
+
 def warn(msg: str) -> None:
-    print(f"warn: {msg}", file=sys.stderr, flush=True)
+    print(f"{style(sys.stderr).warn('warn:')} {msg}", file=sys.stderr, flush=True)
 
 
 class Fail(Exception):
@@ -354,23 +369,24 @@ def status(args) -> int:
     home = hermes_home()
     h = Hermes(home)
     unit = gateway_unit()
-    out(f"specialist routing status  (HERMES_HOME={home})")
-    out(f"  hermes          : {h.bin or 'not found on PATH'}")
+    s = style()
+    out(s.head(f"specialist routing status  (HERMES_HOME={home})"))
+    out(f"  hermes          : {h.bin or s.fail('not found on PATH')}")
     cfg = home / "config.yaml"
     out(f"  config          : {cfg}{'' if cfg.is_file() else '  (missing: make hermes-install)'}")
     dest = home / "plugins" / PLUGIN
     diff = plugin_diff(dest)
     total = len(plugin_files(PLUGIN_SRC))
     if not dest.is_dir():
-        out(f"  plugin files    : not installed ({dest})")
+        out(f"  plugin files    : {s.warn('not installed')} ({dest})")
     elif diff:
-        out(f"  plugin files    : {len(diff)} of {total} differ from the repo: {', '.join(diff)}")
+        out(f"  plugin files    : {s.warn(f'{len(diff)} of {total} differ from the repo')}: {', '.join(diff)}")
     else:
-        out(f"  plugin files    : in sync with the repo ({total} files)")
+        out(f"  plugin files    : {s.ok('in sync with the repo')} ({total} files)")
     settings: Dict[str, Any] = {}
     if h.bin and cfg.is_file():
         found, enabled = h.get("plugins.enabled")
-        out(f"  plugins.enabled : {'has ' + PLUGIN if found and isinstance(enabled, list) and PLUGIN in enabled else 'MISSING ' + PLUGIN}")
+        out(f"  plugins.enabled : {s.ok('has ' + PLUGIN) if found and isinstance(enabled, list) and PLUGIN in enabled else s.fail('MISSING ' + PLUGIN)}")
         settings = read_settings(h)
         for key in KEYS:
             note = "" if key in settings else f"  -> plugin default {json.dumps(DEFAULTS.get(key, False))}"
@@ -379,15 +395,15 @@ def status(args) -> int:
     since = dt.datetime.fromtimestamp(gw["since"]).strftime("%Y-%m-%d %H:%M:%S") if gw["since"] else "?"
     out(f"  gateway         : {unit} {gw['state']}" + (f", pid {gw['pid']} since {since}" if gw["pid"] else ""))
     pending = restart_pending(home, gw)
-    out("  restart pending : " + {True: "yes (config or plugin changed after the gateway started)",
+    out("  restart pending : " + {True: s.warn("yes (config or plugin changed after the gateway started)"),
                                    False: "no", None: "unknown"}[pending])
     allow = settings.get("specialist_profiles") or []
     print_readiness(readiness(home, allow if isinstance(allow, list) else []))
     on = settings.get("specialist_routing") is True
     if diff or not on:
-        out("  next            : make specialist-install DRY_RUN=1, then make specialist-install")
+        out("  next            : " + s.hint("make specialist-install DRY_RUN=1, then make specialist-install"))
     elif pending:
-        out("  next            : make specialist-enable   (or make hermes-restart, from your own terminal)")
+        out("  next            : " + s.hint("make specialist-enable   (or make hermes-restart, from your own terminal)"))
     return 0
 
 
@@ -432,7 +448,8 @@ def apply(args, enable: bool, label: str) -> int:
     stamp = dt.datetime.now().strftime("%Y%m%d%H%M%S")
     dry = " (dry run: nothing written)" if args.dry_run else ""
 
-    out(f"specialist routing {label}  (HERMES_HOME={home}){dry}")
+    s = style()
+    out(s.head(f"specialist routing {label}  (HERMES_HOME={home})") + dry)
     if enable:
         allow = want["specialist_profiles"]
         rows = readiness(home, allow)
@@ -464,7 +481,7 @@ def apply(args, enable: bool, label: str) -> int:
         f"  plugin files    : {'in sync' if enable else 'not touched'}")
     sets = [(k, v) for k, v in want.items() if not (k in current and same(k, v, current[k]))]
     for key, value in want.items():
-        mark = "set" if (key, value) in sets else "ok "
+        mark = s.warn("set") if (key, value) in sets else s.ok("ok") + " "
         out(f"  {mark} {PREFIX}.{key}: {show(current.get(key, _UNSET))} -> {json.dumps(value)}")
     if args.dry_run:
         return 0
@@ -488,7 +505,7 @@ def apply(args, enable: bool, label: str) -> int:
     left = plugin_diff(dest) if enable else []
     if bad or left:
         raise Fail("read-back failed: " + "; ".join(bad + [f"plugin file differs: {f}" for f in left]))
-    out(f"  verified        : {len(want)} settings read back"
+    out("  verified        : " + s.ok(f"{len(want)} settings read back")
         + (f", {len(plugin_files(PLUGIN_SRC))} plugin files match the repo" if enable else ""))
     return 0
 
@@ -528,7 +545,7 @@ def enable(args) -> int:
         return 0
     blockers = restart_blockers(gw["pid"], unit)
     if blockers:
-        out("  restart         : REFUSED from here: " + "; ".join(blockers))
+        out("  restart         : " + style().fail("REFUSED from here") + ": " + "; ".join(blockers))
         out("                    Run in your own terminal: make hermes-restart && make specialist-status")
         return 3
     if not args.yes:
@@ -560,7 +577,7 @@ def enable(args) -> int:
     if now["state"] != "active":
         raise Fail(f"{unit} is {now['state']} after the restart; check: hermes gateway status, make hermes-logs")
     if any("specialists=on" in line for line in lines):
-        out("  verified        : model_router registered with specialists=on after the restart")
+        out("  verified        : " + style().ok("model_router registered with specialists=on after the restart"))
         return 0
     seen = lines[-1].split(REGISTERED, 1)[1].strip() if lines else "nothing"
     warn(f"no 'specialists=on' registration in {log} within {args.wait}s (last seen: {seen}). "
@@ -585,7 +602,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         return {"status": status, "install": install, "enable": enable, "disable": disable}[args.command](args)
     except Fail as exc:
-        print(f"error: {exc}", file=sys.stderr, flush=True)
+        print(f"{style(sys.stderr).fail('error:')} {exc}", file=sys.stderr, flush=True)
         return 1
 
 

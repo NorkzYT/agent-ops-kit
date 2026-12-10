@@ -18,6 +18,8 @@ import { assertUniqueNames, runDirFor, writeNew } from './lib/output.mjs';
 import { startServer } from './lib/server.mjs';
 import { PROJECT_OPTIONS, projectArgs, projectTarget } from './lib/project.mjs';
 import { assertLoopbackTarget } from './lib/target.mjs';
+import { axeNote, axePageLine, axeRequestWarnings, scanErrorLine } from './lib/status.mjs';
+import { style } from './lib/term-style.mjs';
 
 const require = createRequire(import.meta.url);
 const AXE_PATH = require.resolve('axe-core/axe.min.js');
@@ -83,6 +85,8 @@ export async function auditPage(name, rawUrl, { chrome, allowed }) {
 
 async function main() {
   const { values } = parseArgs({ options: { page: { type: 'string', multiple: true }, url: { type: 'string' }, out: { type: 'string' }, ...PROJECT_OPTIONS } });
+  const out = style(process.stdout);
+  const err = style(process.stderr);
   // Validate every target before a server or browser starts.
   const project = projectArgs(values);
   const fixedUrl = values.url ? assertLoopbackTarget(values.url) : null;
@@ -102,19 +106,17 @@ async function main() {
       const file = path.join(outDir, `axe-${name}.json`);
       writeNew(file, JSON.stringify(report, null, 2));
       violations += report.violations.length;
-      console.log(`axe ${report.axeVersion} ${name}: ${report.violations.length} violation rule(s) [${report.violations.map((v) => v.id).join(', ')}], ` +
-        `${report.needsManualReview.length} needs-manual-review [${report.needsManualReview.map((v) => v.id).join(', ')}], ${report.passCount} passed -> ${path.relative(process.cwd(), file)}`);
-      if (report.nonLoopbackRequests.length) console.error(`WARNING ${name}: non-loopback requests attempted: ${report.nonLoopbackRequests.join(' ')}`);
-      if (report.otherLoopbackRequests.length) console.error(`WARNING ${name}: requests to other 127.0.0.1 ports (not blocked): ${report.otherLoopbackRequests.join(' ')}`);
+      console.log(axePageLine(out, report, file));
+      for (const line of axeRequestWarnings(err, name, report)) console.error(line);
     }
   } finally {
     if (chrome) await chrome.close();
     await srv.close();
   }
-  console.log('Note: a clean axe scan is not accessibility sign-off; check keyboard use and accessible names manually.');
+  console.log(axeNote(out));
   return violations ? 2 : 0;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  main().then((c) => { process.exitCode = c; }, (err) => { console.error(`axe SCAN ERROR: ${err.message}`); process.exitCode = 1; });
+  main().then((c) => { process.exitCode = c; }, (e) => { console.error(scanErrorLine(style(process.stderr), 'axe', e.message)); process.exitCode = 1; });
 }

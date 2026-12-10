@@ -41,6 +41,7 @@ import datetime as dt
 import errno
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -82,6 +83,39 @@ _stopping = threading.Event()
 def say(msg: str, stream=None) -> None:
     with _print_lock:
         print(msg, file=stream or sys.stdout, flush=True)
+
+
+_style_lock = threading.Lock()
+
+
+def _term_style():
+    # --jobs runs profiles in threads: load under a lock and publish the module only once it is complete.
+    with _style_lock:
+        mod = sys.modules.get("term_style")
+        if mod is None:
+            spec = importlib.util.spec_from_file_location("term_style", REPO / "scripts" / "term_style.py")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)  # type: ignore[union-attr]
+            sys.modules["term_style"] = mod
+        return mod
+
+
+def style(stream=None):
+    """Painter for human lines on ``stream`` (default stdout), by the scripts/term_style.py rule.
+    Never used for --json, state, runs.jsonl, prompts or unit logs."""
+    return _term_style().Style(stream or sys.stdout)
+
+
+def quiet_env(base=None) -> Dict[str, str]:
+    """Environment for a child whose output is captured (prompt text, unit log): colour off."""
+    env = dict(os.environ if base is None else base)
+    env["COLOR"] = "0"
+    return env
+
+
+STATUS_TOKEN = {"ready": "ok", "partial": "warn", "needs-learn": "warn", "no-knowledge": "warn",
+                "not-installed": "fail"}
+OUTCOME_TOKEN = {"learned": "ok", "timeout": "warn", "unverified": "warn", "interrupted": "warn"}
 
 
 def now_iso() -> str:
@@ -345,23 +379,25 @@ def readiness(name: str) -> dict:
 
 
 def print_status(rows: List[dict]) -> None:
-    fmt = "{:<26} {:<13} {:>9} {:>8} {:>8} {:>8}  {}"
-    say(fmt.format("PROFILE", "STATUS", "RAW", "LEARNED", "TODO", "BLOCKED", "SKILL / NOTES"))
+    fmt = "{:<26} {} {:>9} {:>8} {:>8} {:>8}  {}"
+    s = style()
+    say(s.head(fmt.format("PROFILE", f"{'STATUS':<13}", "RAW", "LEARNED", "TODO", "BLOCKED", "SKILL / NOTES")))
     for r in rows:
         raw = f"{r['raw_files']}f/{r['raw_bytes'] // 1024}K" if r["installed"] else "-"
         notes = r["skill_path"] or "(no " + r["skill"] + ")"
         extra = list(r["notes"]) + (["running now"] if r["running"] else [])
         if extra:
             notes += "; " + "; ".join(extra)
-        status = r["status"]
+        status = getattr(s, STATUS_TOKEN.get(r["status"], "fail"))(f"{r['status']:<13}")  # pad, then paint
         say(fmt.format(r["profile"], status, raw, r["learned"], r["pending"] + r["changed"],
                        r["blocked"], notes))
     counts: Dict[str, int] = {}
     for r in rows:
         counts[r["status"]] = counts.get(r["status"], 0) + 1
-    say("\nraw = files synced into knowledge/ (canonical references count once each); "
-        "LEARNED = files distilled into <profile>-knowledge.")
-    say("summary: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+    say("\n" + s.hint("raw = files synced into knowledge/ (canonical references count once each); "
+                      "LEARNED = files distilled into <profile>-knowledge."))
+    say(s.head("summary:") + " " + ", ".join(
+        f"{getattr(s, STATUS_TOKEN.get(k, 'fail'))(k)}={v}" for k, v in sorted(counts.items())))
 
 
 # --------------------------------------------------------------------------- #
@@ -412,7 +448,7 @@ def build_prompt(request: str) -> str:
             "import agent.learn_prompt as lp; "
             "assert os.path.realpath(lp.__file__).startswith(os.path.realpath(sys.argv[1]) + os.sep), lp.__file__; "
             "sys.stdout.write(lp.build_learn_prompt(sys.stdin.read()))")
-    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME")}
+    env = quiet_env({k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME")})
     res = subprocess.run([py, "-c", code, str(agent_dir)], input=request, text=True,
                          capture_output=True, timeout=60, env=env)
     if res.returncode != 0 or "[/learn]" not in res.stdout:
@@ -432,7 +468,7 @@ def hermes_cmd(profile: str, prompt_file: Path, timeout: int, max_turns: int) ->
 def run_bounded(cmd: List[str], log, timeout: int) -> Tuple[Optional[int], bool]:
     """Run ``cmd`` in its own process group, output to ``log``; hard-kill at ``timeout``."""
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                            start_new_session=True, cwd=str(Path.home()))
+                            start_new_session=True, cwd=str(Path.home()), env=quiet_env())
     _live.add(proc)
     try:
         return proc.wait(timeout=timeout), False
@@ -486,50 +522,52 @@ class ProfileLock:
 def learn_profile(name: str, args) -> dict:
     p = Profile(name)
     tag = f"[{name}]"
+    s, e = style(), style(sys.stderr)
     result = {"profile": name, "learned": 0, "failed": 0, "skipped": 0, "outcome": "ok"}
     if not p.installed:
-        say(f"{tag} not installed; run: make hermes-profile NAME={name}")
+        say(f"{tag} {s.warn('not installed')}; run: make hermes-profile NAME={name}")
         result["outcome"] = "not-installed"
         return result
     us = units(p)
     if not us:
-        say(f"{tag} no raw knowledge in {p.knowledge}; run: make knowledge-refresh NAME={name}")
+        say(f"{tag} {s.warn('no raw knowledge')} in {p.knowledge}; run: make knowledge-refresh NAME={name}")
         result["outcome"] = "no-knowledge"
         return result
     for u in us:
         if u["class"] == "invalid-ref":
-            say(f"{tag} invalid reference {u['rel']}: {u['problem']} (not learned)", sys.stderr)
+            say(f"{tag} {e.fail('invalid reference')} {u['rel']}: {u['problem']} (not learned)", sys.stderr)
     todo = [u for u in us if u["class"] in ("pending", "changed")
             or (args.force and u["class"] == "learned")
             or (args.retry and u["class"] == "blocked")]
     skipped = [u for u in us if u not in todo]
     result["skipped"] = len(skipped)
     for u in skipped:
-        say(f"{tag} skip {u['class']:<7} {u['rel']}")
+        skip = f"skip {u['class']:<7}"  # pad, then paint
+        say(f"{tag} {s.hint(skip)} {u['rel']}")
     if args.limit:
         todo = todo[:args.limit]
     if not todo:
-        say(f"{tag} nothing to learn ({len(us)} files, skill {skill_name(name)})")
+        say(f"{tag} {s.ok('nothing to learn')} ({len(us)} files, skill {skill_name(name)})")
         return result
 
     if args.dry_run:
         try:  # side-effect free: proves the official /learn prompt builds
             size = len(build_prompt(learn_request(p, todo[0], len(us))))
-            say(f"{tag} /learn prompt builds ({size} chars)")
-        except (RuntimeError, OSError, subprocess.SubprocessError) as e:
-            say(f"{tag} {e}", sys.stderr)
+            say(f"{tag} /learn prompt {s.ok('builds')} ({size} chars)")
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            say(f"{tag} {e.fail(str(exc))}", sys.stderr)
             result["outcome"] = "prompt-error"
             return result
         for u in todo:
             cmd = hermes_cmd(name, p.prompts / f"{u['slug']}.txt", args.timeout, args.max_turns)
-            say(f"{tag} would learn {u['rel']} ({u['size'] // 1024} KB, refs so far {u['refs']})")
+            say(f"{tag} {s.step('would learn')} {u['rel']} ({u['size'] // 1024} KB, refs so far {u['refs']})")
             say(f"{tag}   {shlex.join(cmd)}")
         result["outcome"] = "dry-run"
         return result
 
     with ProfileLock(p) as lock:
         if lock is None:
-            say(f"{tag} another knowledge-learn run holds {p.dir / '.lock'}; skipped")
+            say(f"{tag} another knowledge-learn run holds {p.dir / '.lock'}; {s.warn('skipped')}")
             result["outcome"] = "locked"
             return result
         if not args.force:  # another run may have finished files before we got the lock
@@ -551,7 +589,7 @@ def learn_profile(name: str, args) -> dict:
                 result["failed"] += 1
             if outcome == "source-modified":
                 result["outcome"] = "source-modified"
-                say(f"{tag} a source file changed during the run; stopping this profile")
+                say(f"{tag} {s.fail('a source file changed during the run')}; stopping this profile")
                 break
             if outcome == "prompt-error":
                 result["outcome"] = "prompt-error"
@@ -579,12 +617,13 @@ def learn_unit(p: Profile, u: dict, total: int, args, tag: str) -> str:
 
     try:
         prompt_path.write_text(build_prompt(learn_request(p, u, total)), encoding="utf-8")
-    except (RuntimeError, OSError, subprocess.SubprocessError) as e:
-        say(f"{tag} {e}", sys.stderr)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        say(f"{tag} {style(sys.stderr).fail(str(exc))}", sys.stderr)
         return "prompt-error"
 
     cmd = hermes_cmd(p.name, prompt_path, args.timeout, args.max_turns)
-    say(f"{tag} learning {u['rel']} (timeout {args.timeout}s) -> {log_path}")
+    s = style()
+    say(f"{tag} {s.step('learning')} {u['rel']} (timeout {args.timeout}s) -> {log_path}")
     started = time.time()
     with log_path.open("w", encoding="utf-8") as log:
         log.write(f"# {now_iso()} {p.name} {u['rel']}\n# sha256 {u['sha256']}\n# {shlex.join(cmd)}\n\n")
@@ -597,7 +636,7 @@ def learn_unit(p: Profile, u: dict, total: int, args, tag: str) -> str:
         elapsed = int(time.time() - started)
         if _stopping.is_set():
             log.write("\n# result interrupted (runner stopped; file stays pending)\n")
-            say(f"{tag} interrupted {u['rel']}; it stays pending")
+            say(f"{tag} {s.warn('interrupted')} {u['rel']}; it stays pending")
             return "interrupted"
 
         skill = p.skill()
@@ -641,7 +680,7 @@ def learn_unit(p: Profile, u: dict, total: int, args, tag: str) -> str:
         fh.write(json.dumps({"at": now_iso(), "unit": u["rel"], "status": status, "rc": rc,
                              "elapsed": elapsed, "refs": refs, "log": str(log_path)}) + "\n")
     note = "" if status == "learned" else f" (attempt {rec['attempts']}/{args.max_attempts}; see log)"
-    say(f"{tag} {status} {u['rel']} in {elapsed}s, {refs} reference file(s){note}")
+    say(f"{tag} {getattr(s, OUTCOME_TOKEN.get(status, 'fail'))(status)} {u['rel']} in {elapsed}s, {refs} reference file(s){note}")
     return status
 
 
@@ -700,7 +739,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         for proc in list(_live):
             kill_group(proc)
         pool.shutdown(wait=True, cancel_futures=True)
-        say("\nstopped; unfinished files stay pending. Rerun the same command to resume.", sys.stderr)
+        say("\n" + style(sys.stderr).warn("stopped;") + " unfinished files stay pending. "
+            "Rerun the same command to resume.", sys.stderr)
         return 130
     pool.shutdown(wait=True)
     say("")

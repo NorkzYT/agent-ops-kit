@@ -8,12 +8,46 @@ cd "$ROOT" || exit 1
 . "$ROOT/scripts/lib.sh"
 
 ERR=0; WARN=0
-ok()   { printf '  [OK]   %s\n' "$*"; }
-bad()  { printf '  [FAIL] %s\n' "$*"; ERR=$((ERR+1)); }
-warn_() { printf '  [WARN] %s\n' "$*"; WARN=$((WARN+1)); }
-hdr()  { printf '\n== %s ==\n' "$*"; }
+# Labels keep their plain-text width; color (terminal only, COLOR/NO_COLOR as in
+# lib.sh ui_color) is added around them, never instead of them.
+ok()   { printf '  '; ui_paint 1 32 '[OK]'; printf '   %s\n' "$*"; }
+bad()  { printf '  '; ui_paint 1 '1;31' '[FAIL]'; printf ' %s\n' "$*"; ERR=$((ERR+1)); }
+warn_() { printf '  '; ui_paint 1 33 '[WARN]'; printf ' %s\n' "$*"; WARN=$((WARN+1)); }
+hdr()  { printf '\n'; ui_paint 1 '1;36' "== $* =="; printf '\n'; }
 getenv() { env_file_get "$1" .env 2>/dev/null || printf '%s' "${2:-}"; }
 export PATH="$HOME/.local/bin:$PATH"
+
+# Diagnostics go to private files that mktemp creates fresh (mode 0600, unique
+# name) under ${TMPDIR:-/tmp}, never to a fixed path: no symlink to follow, no
+# clobbering between concurrent runs. Only files this run created are removed,
+# on exit or signal; a file is kept only when a message names its path.
+DOCTOR_TMPS=(); cerr=; hout=
+# doctor_mktemp VAR NAME -> VAR = absolute path of a new private file; non-zero
+# (VAR empty, nothing created or left behind) when it cannot be created.
+doctor_mktemp() {
+  local f
+  printf -v "$1" '%s' ''
+  f="$(umask 077 && mktemp "${TMPDIR:-/tmp}/$2.XXXXXXXXXX" 2>/dev/null)" || return 1
+  [[ -n "$f" ]] || return 1
+  [[ "$f" == /* ]] || f="$PWD/$f"
+  DOCTOR_TMPS+=("$f")
+  [[ -f "$f" && ! -L "$f" && -O "$f" ]] || { doctor_rm "$f"; return 1; }
+  printf -v "$1" '%s' "$f"
+}
+# doctor_forget PATH -> stop tracking PATH (it is kept); doctor_rm also deletes it.
+doctor_forget() {
+  local f keep=()
+  for f in ${DOCTOR_TMPS[@]+"${DOCTOR_TMPS[@]}"}; do [[ "$f" == "$1" ]] || keep+=("$f"); done
+  DOCTOR_TMPS=(${keep[@]+"${keep[@]}"})
+}
+doctor_rm() { rm -f -- "$1"; doctor_forget "$1"; }
+doctor_cleanup() {
+  local f
+  for f in ${DOCTOR_TMPS[@]+"${DOCTOR_TMPS[@]}"}; do rm -f -- "$f"; done
+  DOCTOR_TMPS=()
+}
+trap doctor_cleanup EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
 hdr "Files"
 [[ -f .env ]] && ok ".env present" || { bad ".env missing (make init)"; }
@@ -30,7 +64,10 @@ if have docker; then
   docker ps >/dev/null 2>&1 && ok "docker usable without sudo (coding worker can run containers)" || warn_ "docker needs sudo for $USER (sudo usermod -aG docker $USER, then log out/in)"
   if docker compose version >/dev/null 2>&1; then
     ok "compose plugin"
-    if docker compose config -q 2>/tmp/doctor-compose.err; then ok "docker-compose.yml valid"; else bad "docker-compose.yml invalid: $(head -n1 /tmp/doctor-compose.err)"; fi
+    if ! doctor_mktemp cerr doctor-compose.err; then bad "docker-compose.yml not checked: cannot create a private temp file in ${TMPDIR:-/tmp}"
+    elif docker compose config -q 2>"$cerr"; then ok "docker-compose.yml valid"
+    else bad "docker-compose.yml invalid: $(head -n1 -- "$cerr")"; fi
+    [[ -z "$cerr" ]] || doctor_rm "$cerr"
     for s in honcho-db honcho-redis ollama cliproxyapi honcho-api honcho-deriver; do
       st="$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$s" 2>/dev/null || echo missing)"
       case "$st" in
@@ -93,10 +130,15 @@ if have hermes; then
   if have systemctl && systemctl --user is-active hermes-gateway >/dev/null 2>&1; then ok "gateway service active"
   elif pgrep -f 'hermes.*gateway' >/dev/null 2>&1; then ok "gateway process running"
   else warn_ "gateway not running (hermes gateway start)"; fi
-  hermes doctor >/tmp/hermes-doctor.out 2>&1 && ok "hermes doctor clean" || warn_ "hermes doctor reported issues: see /tmp/hermes-doctor.out"
+  if ! doctor_mktemp hout hermes-doctor.out; then bad "hermes doctor not run: cannot create a private temp file in ${TMPDIR:-/tmp}"
+  elif hermes doctor >"$hout" 2>&1; then ok "hermes doctor clean"; doctor_rm "$hout"
+  else warn_ "hermes doctor reported issues: see $hout"; doctor_forget "$hout"; fi
 else
   bad "hermes not installed (make hermes-install)"
 fi
 
-printf '\n%d failure(s), %d warning(s)\n' "$ERR" "$WARN"
+summary="$ERR failure(s), $WARN warning(s)"; sgr=32
+[[ "$WARN" -gt 0 ]] && sgr=33
+[[ "$ERR" -gt 0 ]] && sgr='1;31'
+printf '\n'; ui_paint 1 "$sgr" "$summary"; printf '\n'
 [[ "$ERR" -eq 0 ]]

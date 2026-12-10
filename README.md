@@ -86,6 +86,39 @@ own ChatGPT, Claude Max and Discord accounts. Other setups may need changes;
 is missing. The quick start does not install the optional pilots below.
 `make help` lists every target, grouped by area (colored on a terminal;
 `COLOR=0`/`NO_COLOR=1` turn it off, `COLOR=1` forces it, `HELP_WIDTH=<n>` sets the wrap width).
+The same colour rule applies to every target's status lines (`==>` step,
+`[OK]`, `[WARN]`, `[FAIL]`, `-->` hint) and to `make doctor`. Colour is decided
+per stream: only a stream that is a terminal is coloured unless `COLOR=1`
+forces it; otherwise `COLOR=0`, `TERM=dumb` and any non-empty `NO_COLOR` (even
+`NO_COLOR=0` or a space) turn it off. Status lines are diagnostics on stderr, so
+stdout stays plain and machine-readable. The native log targets (`logs`,
+`cliproxyapi-logs`, `cliproxyapi-logs-follow`, `claude-proxy-logs`) are not
+filtered: docker compose and journalctl write straight to the terminal with
+their own colours, bytes, partial lines, exit status and Ctrl-C handling; when
+colour is off `make` passes their native switch (`--no-color`,
+`SYSTEMD_COLORS=0`). `router-logs`, `specialist-logs` and their `-follow`
+variants select matching lines from the Hermes agent log with grep
+(line-buffered when following) in `scripts/router-logs.sh`; its own notes are
+status lines on stderr. `hermes-logs` runs `scripts/hermes-logs.sh`, which tails
+the gateway log. When the stdout of these five is coloured by the same rule (a
+terminal, or `COLOR=1`, which also forces it into a pipe or file), recognised
+records are painted line by line by `scripts/router-log-colour.py` — timestamp,
+level, session tag, logger, the `model_router` event, `outcome=`/`status=`,
+`model=a->b`, `routes=`, `tier=`, `reason=` and other `key=value` fields;
+unrecognised or already coloured lines pass through untouched, removing the
+colour codes gives the input exactly, and `hermes-logs` writes an unterminated
+line after a short bounded hold. Otherwise (pipe, redirect, `COLOR=0`,
+`NO_COLOR`, `TERM=dumb`) the router/specialist records are printed exactly as
+selected and `hermes-logs` is `tail -n 200 -f` writing straight to stdout. Log
+files are never changed. `make knowledge-refresh`/`knowledge-inventory`,
+`make hermes-devtest-status`/`-install` and the stderr diagnostics of
+`make hermes-runtime-patch-status`/`-apply` colour their status labels only
+when that stream is a terminal (`COLOR=1` does not force them into a pipe).
+What is and is not coloured yet, target by target:
+[docs/make-output-coverage.md](docs/make-output-coverage.md); `make test-make-ui`
+runs the colour regressions except doc2md's, which run in
+`make test-document-converter`. Details: `scripts/make-ui.py --help`,
+`scripts/router-log-colour.py`.
 
 ### Update an existing install
 
@@ -300,7 +333,7 @@ is no fallback between engines: if the chosen one fails, the command fails.
 ```bash
 make marketing-video-gates PROPS=... PROVENANCE=... OUT=...   # claims, rights and project-asset gates; builds the project, renders nothing
 make marketing-video-render                                   # gates, then render + QA (tracked synthetic sample by default)
-make test-marketing-video                                     # offline gate/builder tests, no render
+make test-marketing-video                                     # offline gate/builder, dispatcher and render/gate colour tests, no render
 ```
 
 Before anything renders, every numeric or superlative on-screen claim needs

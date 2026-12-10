@@ -20,7 +20,9 @@ make tool-pilots-check                    # or TOOLS=ui-audit / TOOLS=hyperframe
 
 Exit 0 when prerequisites are present and any installed deps match the pins;
 1 when something is missing or a pin does not match (stale pins are fixed by
-the install below).
+the install below). On a terminal the `MISSING:` label is red; through a pipe
+or file it stays plain (`COLOR=1` does not force it; `COLOR=0`, `NO_COLOR` or
+`TERM=dumb` turn it off on a terminal too).
 
 ## 2. Install the pinned deps (explicit opt-in)
 

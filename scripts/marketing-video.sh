@@ -16,7 +16,10 @@ case "$engine" in
   hyperframes) dir="$root/tools/hyperframes-marketing" ;;
   remotion)    dir="$root/tools/remotion-marketing"
                warn "ENGINE=remotion is the legacy lane; new videos default to HyperFrames" ;;
-  *) printf '[agent-ops-kit][error] unknown ENGINE=%s (use hyperframes or remotion; no fallback)\n' "$engine" >&2; exit 2 ;;
+  *) # die's painted prefix (Make status rule, decided on stderr) but exit 2, not die's 1
+     { ui_paint 2 '1;31' '[agent-ops-kit][error]'
+       printf ' unknown ENGINE=%s (use hyperframes or remotion; no fallback)\n' "$engine"; } >&2
+     exit 2 ;;
 esac
 
 cmd="${1:-}"; shift || true

@@ -607,6 +607,23 @@ def write_atomic(path: Path, text: str, planned_sha: str) -> Path:
     return backup
 
 
+def _load_term_style():
+    """Display-only colour helper (scripts/lifecycle_term_style.py), loaded by path; writes no bytecode."""
+    import importlib.util
+    name = "lifecycle_term_style"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parent / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    prev, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = prev
+    sys.modules[name] = mod
+    return mod
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--env-file", help="kit .env to plan (not touched unless given)")
@@ -654,32 +671,40 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "notes": notes, "applied": [],
         "mode": "apply" if args.apply else "check" if args.check else "plan"}
 
+    ts = _load_term_style()
+    out, err = ts.Style(sys.stdout), ts.Style(sys.stderr)
+
+    def error(msg: str) -> None:
+        print(err.fail(msg), file=sys.stderr)
+
     def emit(status: int) -> int:
-        if args.json:
+        if args.json:  # machine output: never styled, whatever COLOR says
             print(json.dumps(report, indent=2, sort_keys=True))
             return status
         for s in skips:
-            print(f"skip    {s.target}: {s.reason}")
+            print(f"{out.field('hint', 'skip', 7)} {s.target}: {s.reason}")
         for n in notes:
-            print(f"note    {n}")
+            print(f"{out.field('hint', 'note', 7)} {n}")
         for c in changes:
             arrow = f"{c.old} -> {c.new}" if c.new else f"{c.old} -> (removed)"
-            print(f"{c.action:<12} {c.file} {c.key}: {arrow}")
+            print(f"{out.field('change', c.action, 12)} {c.file} {c.key}: {arrow}")
         for u in unresolved:
-            print(f"unresolved   {u.file} {u.key}{': ' + u.model if u.model else ''} ({u.reason})")
+            print(f"{out.field('fail', 'unresolved', 12)} {u.file} {u.key}{': ' + u.model if u.model else ''} ({u.reason})")
         for a in report["applied"]:
-            print(f"wrote   {a['file']} (backup {a['backup']}, readback ok)")
+            print(f"{out.field('ok', 'wrote', 7)} {a['file']} (backup {a['backup']}, readback ok)")
         if report["applied"]:
-            print("rollback: for each file above, mv <file>.bak.model-floor.<stamp> <file>; then make hermes-restart")
+            print(out.hint("rollback: for each file above, mv <file>.bak.model-floor.<stamp> <file>; "
+                           "then make hermes-restart"))
         if unresolved:
-            print(f"model floor: NOT clean — {len(unresolved)} setting(s) need a manual fix (above)"
-                  + ("; nothing was written" if args.apply else ""))
+            print(out.fail(f"model floor: NOT clean — {len(unresolved)} setting(s) need a manual fix (above)"
+                           + ("; nothing was written" if args.apply else "")))
         elif not plans:
-            print("model floor: nothing to change")
+            print(out.ok("model floor: nothing to change"))
         elif args.check:
-            print("model floor: NOT clean — run the plan, then --apply --approve <digest>")
+            print(out.fail("model floor: NOT clean — run the plan, then --apply --approve <digest>"))
         elif not args.apply:
-            print(f"plan digest: {plan_digest}\napply with: --apply --approve {plan_digest} (same arguments)")
+            print(f"{out.head(f'plan digest: {plan_digest}')}\n"
+                  f"{out.hint(f'apply with: --apply --approve {plan_digest} (same arguments)')}")
         return status
 
     if unresolved:
@@ -690,20 +715,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return emit(0)
     if args.approve != plan_digest:
         report["error"] = "approval digest does not match the current plan; re-run the dry-run"
-        print(report["error"], file=sys.stderr)
+        error(report["error"])
         return emit(3)
     for path, file_changes, new, kind, sha, _label in plans:
         try:
             backup = write_atomic(path, new, sha)
         except (OSError, RuntimeError) as exc:
             report["error"] = f"refused to write {file_changes[0].file}: {exc}"
-            print(report["error"], file=sys.stderr)
+            error(report["error"])
             return emit(3)
         text = _read_nofollow(path).decode("utf-8")
         again, unres, _ = (plan_env if kind == "env" else plan_yaml)(text, "readback")
         if again or unres or text != new:
             report["error"] = f"readback failed for {file_changes[0].file}; backup kept at {backup.name}"
-            print(report["error"], file=sys.stderr)
+            error(report["error"])
             return emit(4)
         report["applied"].append({"file": file_changes[0].file, "backup": backup.name})
     return emit(0)

@@ -2,9 +2,25 @@
 # lib.sh — small helpers shared by the agent-ops-kit scripts (bash, no deps).
 # Source it; do not execute it.
 
-log()  { printf '[agent-ops-kit] %s\n' "$*"; }
-warn() { printf '[agent-ops-kit][warn] %s\n' "$*" >&2; }
-die()  { printf '[agent-ops-kit][error] %s\n' "$*" >&2; exit 1; }
+# ui_color FD -> success when output on FD should be colored. Same rule as
+# `make help` and scripts/make-ui.py: COLOR=1 forces, COLOR=0 disables, else
+# NO_COLOR (non-empty) or TERM=dumb disables, else only when FD is a terminal.
+ui_color() {
+  case "${COLOR:-}" in 1) return 0 ;; 0) return 1 ;; esac
+  [[ -z "${NO_COLOR:-}" && "${TERM:-}" != "dumb" && -t "${1:-1}" ]]
+}
+# ui_paint FD SGR TEXT -> print TEXT (no newline) to stdout, wrapped in SGR codes
+# when FD is colored (ui_color: a terminal, or COLOR=1 anywhere). Call it
+# directly, not inside $(...): there stdout is a pipe, so the text is plain
+# unless COLOR=1 forces codes into the captured value. Redirect the caller
+# instead, e.g. { ui_paint 2 33 x; echo; } >&2.
+ui_paint() {
+  if ui_color "$1"; then printf '\033[%sm%s\033[0m' "$2" "$3"; else printf '%s' "$3"; fi
+}
+
+log()  { ui_paint 1 36 '[agent-ops-kit]'; printf ' %s\n' "$*"; }
+warn() { { ui_paint 2 33 '[agent-ops-kit][warn]'; printf ' %s\n' "$*"; } >&2; }
+die()  { { ui_paint 2 '1;31' '[agent-ops-kit][error]'; printf ' %s\n' "$*"; } >&2; exit 1; }
 
 # env_file_get KEY FILE -> prints the last assignment of KEY in a dotenv file.
 # Handles `export KEY=`, quotes and CRLF. Non-zero when absent or empty.

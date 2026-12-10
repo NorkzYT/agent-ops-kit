@@ -20,16 +20,58 @@ define envval
 $(shell bash scripts/envval.sh $(1) $(ENV_FILE))
 endef
 
+# Human output (scripts/make-ui.py): `$(UI) step|ok|warn|fail|hint "text"` prints
+# one status line on stderr, so a recipe's stdout stays machine-readable. Color
+# follows `make help`: only when stderr is a terminal; COLOR=1 forces, COLOR=0
+# disables, else NO_COLOR (any non-empty value, "0" too) or TERM=dumb disables.
+UI := python3 scripts/make-ui.py
+# Stream log targets (logs, cliproxyapi-logs*, claude-proxy-logs) are never
+# piped through a filter: the producer (docker compose, journalctl) writes straight to the terminal, keeping its own colour, bytes,
+# partial-line streaming, exit status and Ctrl-C handling. When colour is off by
+# the rule above, its native switch is passed (compose --no-color,
+# SYSTEMD_COLORS=0); COLOR=1 does not force producer colour off a terminal.
+# router-logs / specialist-logs are different: scripts/router-logs.sh selects
+# lines with grep (line-buffered when following). When its stdout is coloured
+# (terminal, or COLOR=1 forcing it even when captured) a display-only stage,
+# scripts/router-log-colour.py, paints recognised records; otherwise they print
+# exactly as grep selected them.
+# hermes-logs runs scripts/hermes-logs.sh: with colour off by the rule above it
+# execs `tail -n 200 -f` straight to stdout as before; with colour on, tail feeds
+# scripts/router-log-colour.py --hermes, which paints Hermes record headers
+# (timestamp, level, session, logger), passes other lines intact, writes partial
+# lines after a short bounded hold and keeps tail's exit status (pipefail).
+# NO_COLOR counts when it is non-empty at all, whitespace included (make-ui.py
+# and lib.sh read the raw environment); $(findstring) avoids Make's strip.
+UI_NO_COLOR := $(if $(filter 1,$(COLOR)),,$(if $(filter 0,$(COLOR))$(if $(findstring x$(NO_COLOR),x),,1)$(filter dumb,$(TERM)),1))
+COMPOSE_LOG_COLOR := $(if $(UI_NO_COLOR), --no-color)
+JOURNAL_COLOR := $(if $(UI_NO_COLOR),SYSTEMD_COLORS=0 )
+# Bare native targets (down, restart, pull, ps/status, clean, ui-audit-install)
+# and the compose steps of up, update and auth-codex keep their producer's
+# stdout, stdin/TTY and exit status; Make adds only make-ui.py lines on stderr.
+# With colour off by the rule above, the producer's own documented switch is
+# passed: compose `--ansi never` (global flag, before the subcommand), npm
+# `--color=false`, SYSTEMD_COLORS=0. Nothing forces colour on: COLOR=1 adds no
+# flag, so off a terminal compose keeps its own auto choice. `--ansi` governs
+# compose's own output only; what a container prints (the CLIProxyAPI device
+# login in `run -it`) passes through as the container wrote it. `npm run` gets
+# no flag (it would reach the audit scripts as npm_config_color).
+COMPOSE_ANSI := $(if $(UI_NO_COLOR), --ansi never)
+NPM_COLOR := $(if $(UI_NO_COLOR), --color=false)
+# make-ui.py by absolute path, for recipes that cd first.
+UI_ABS := python3 '$(CURDIR)/scripts/make-ui.py'
+# Shell test: colour a Make-owned prompt (same rule as make-ui.py, on stderr).
+UI_STDERR_COLOR := [[ -z "$(UI_NO_COLOR)" && ( -n "$(filter 1,$(COLOR))" || -t 2 ) ]]
+
 # $(call tail_lines,<default>) sets shell var $$n to LINES (env or `make LINES=n`)
 # validated as a positive integer, falling back to <default>.
 define tail_lines
-n="$${LINES:-$(1)}"; [[ "$$n" =~ ^[1-9][0-9]*$$ ]] || { echo "LINES must be a positive integer (got '$$n')" >&2; exit 2; }
+n="$${LINES:-$(1)}"; [[ "$$n" =~ ^[1-9][0-9]*$$ ]] || { $(UI) fail "LINES must be a positive integer (got '$$n')"; exit 2; }
 endef
 
 .PHONY: help init up down restart pull update ps status logs \
 	    cliproxyapi-logs cliproxyapi-logs-follow router-logs router-logs-follow \
 	    auth-codex auth-claude-proxy claude-proxy-install claude-proxy-update claude-proxy-restart claude-proxy-logs claude-cli-update \
-	    models honcho-health doctor route-smoke test-router specialist-route specialist-logs specialist-logs-follow specialist-status specialist-install specialist-enable specialist-disable test-specialists test-specialist-activate \
+	    models honcho-health doctor route-smoke test-router test-make-ui specialist-route specialist-logs specialist-logs-follow specialist-status specialist-install specialist-enable specialist-disable test-specialists test-specialist-activate \
 	    local-route-status local-models local-route-readback specialist-classify-probe test-local-route test-private-honcho \
 	    windows-vm-network windows-vm-network-status windows-vm-network-off \
 	    browseros-neo-check browseros-neo-up browseros-neo-down browseros-neo-status browseros-neo-pause browseros-neo-resume browseros-neo-access browseros-neo-hermes-enable browseros-neo-hermes-disable test-browseros-neo \
@@ -50,40 +92,55 @@ init: ## Create .env with generated secrets and render the CLIProxyAPI config
 	@bash scripts/stack-init.sh
 
 up: init ## Start (or update) the Docker half: Honcho, Ollama, CLIProxyAPI
-	@$(COMPOSE) up -d --remove-orphans
-	@echo; echo "Docker half is starting. Next: make auth-codex, make claude-proxy-install, make auth-claude-proxy, make doctor"
+	@$(UI) step "Starting the Docker half"
+	@$(COMPOSE)$(COMPOSE_ANSI) up -d --remove-orphans
+	@$(UI) ok "Docker half is starting"
+	@$(UI) hint "Next: make auth-codex, make claude-proxy-install, make auth-claude-proxy, make doctor"
 
 down: ## Stop the Docker half (data volumes are kept)
-	@$(COMPOSE) down
+	@$(UI) step "Stopping the Docker half (data volumes are kept)"
+	@$(COMPOSE)$(COMPOSE_ANSI) down
+	@$(UI) ok "Docker half stopped"
 
 restart: ## Restart all containers, or one with S=<service>
-	@$(COMPOSE) restart $(S)
+	@$(UI) step 'Restarting $(if $(S),$(subst ','\'',$(S)),all containers)'
+	@$(COMPOSE)$(COMPOSE_ANSI) restart $(S)
+	@$(UI) ok "Restart finished"
 
 pull: ## Pull newer images
-	@$(COMPOSE) pull
+	@$(UI) step "Pulling images"
+	@$(COMPOSE)$(COMPOSE_ANSI) pull
+	@$(UI) ok "Images pulled"
 
 update: ## Pull images, restart containers, refresh + rebuild + restart the Claude proxy
-	@$(COMPOSE) pull
-	@$(COMPOSE) up -d --remove-orphans
+	@$(UI) step "Pulling images"
+	@$(COMPOSE)$(COMPOSE_ANSI) pull
+	@$(UI) step "Recreating changed containers"
+	@$(COMPOSE)$(COMPOSE_ANSI) up -d --remove-orphans
+	@$(UI) step "Refreshing claude-max-proxy"
 	@$(MAKE) --no-print-directory claude-proxy-update
+	@$(UI) ok "Update finished"
 
 ps status: ## Container status
-	@$(COMPOSE) ps
+	@$(UI) step "Container status"
+	@$(COMPOSE)$(COMPOSE_ANSI) ps
 
 logs: ## Tail container logs (all, or S=<service>)
-	@$(COMPOSE) logs -f --tail=200 $(S)
+	@$(COMPOSE) logs$(COMPOSE_LOG_COLOR) -f --tail=200 $(S)
 
 clean: ## Stop the Docker half AND delete its volumes: Honcho memory, Ollama models (asks first)
-	@read -r -p "This deletes Honcho memory and the Ollama model. Type 'yes' to continue: " a; \
-	[[ "$$a" == "yes" ]] && $(COMPOSE) down -v || echo "aborted"
+	@p="This deletes Honcho memory and the Ollama model. Type 'yes' to continue:"; \
+	if $(UI_STDERR_COLOR); then p=$$'\e[1;33m'"$$p"$$'\e[0m'; fi; \
+	read -r -p "$$p " a; \
+	if [[ "$$a" == "yes" ]]; then $(UI) step "Stopping the Docker half and deleting its volumes"; $(COMPOSE)$(COMPOSE_ANSI) down -v; else $(UI) warn "aborted"; fi
 
 ##@ Proxies and auth
 
 auth-codex: ## Log the ChatGPT/Codex subscription into CLIProxyAPI (device code flow)
-	@echo "Follow the URL shown, sign in with your ChatGPT account, then come back."
-	@$(COMPOSE) run --rm --no-deps -it cliproxyapi ./CLIProxyAPI -config /CLIProxyAPI/config.yaml -codex-device-login
-	@$(COMPOSE) restart cliproxyapi
-	@echo "Verify with: make models"
+	@$(UI) step "Follow the URL shown, sign in with your ChatGPT account, then come back."
+	@$(COMPOSE)$(COMPOSE_ANSI) run --rm --no-deps -it cliproxyapi ./CLIProxyAPI -config /CLIProxyAPI/config.yaml -codex-device-login
+	@$(COMPOSE)$(COMPOSE_ANSI) restart cliproxyapi
+	@$(UI) hint "Verify with: make models"
 
 claude-proxy-install: ## Build claude-max-proxy from the vendored sources and run it as a systemd user service (re-run after editing .env)
 	@bash scripts/claude-max-proxy/install.sh
@@ -96,24 +153,25 @@ auth-claude-proxy: ## Log the Claude Max subscription into claude-max-proxy (tok
 	@bash scripts/auth-claude-proxy.sh
 
 claude-proxy-restart: ## Restart the claude-max-proxy service
-	@systemctl --user restart claude-max-proxy.service && systemctl --user --no-pager --lines=0 status claude-max-proxy.service
+	@$(UI) step "Restarting claude-max-proxy.service"
+	@$(JOURNAL_COLOR)systemctl --user restart claude-max-proxy.service && $(JOURNAL_COLOR)systemctl --user --no-pager --lines=0 status claude-max-proxy.service
 
 claude-proxy-logs: ## Tail claude-max-proxy logs
-	@journalctl --user -u claude-max-proxy.service -n 200 -f
+	@$(JOURNAL_COLOR)journalctl --user -u claude-max-proxy.service -n 200 -f
 
 claude-cli-update: ## Update the Claude Code CLI itself (`claude update`); the proxy is claude-proxy-update
 	@export PATH="$$HOME/.local/bin:$$PATH"; \
-	 command -v claude >/dev/null || { echo "claude CLI not found (make claude-proxy-install installs it)" >&2; exit 1; }; \
+	 command -v claude >/dev/null || { $(UI) fail "claude CLI not found (make claude-proxy-install installs it)"; exit 1; }; \
 	 claude update; claude --version
 
 models: ## List models exposed by both proxies (distinguishes down from empty)
 	@bash scripts/models.sh
 
 cliproxyapi-logs: ## Last 200 CLIProxyAPI container log lines (LINES=<n> to override)
-	@$(call tail_lines,200); $(COMPOSE) logs --tail="$$n" cliproxyapi
+	@$(call tail_lines,200); $(COMPOSE) logs$(COMPOSE_LOG_COLOR) --tail="$$n" cliproxyapi
 
 cliproxyapi-logs-follow: ## Follow CLIProxyAPI container logs from the last 200 lines (LINES=<n> to override)
-	@$(call tail_lines,200); $(COMPOSE) logs -f --tail="$$n" cliproxyapi
+	@$(call tail_lines,200); $(COMPOSE) logs$(COMPOSE_LOG_COLOR) -f --tail="$$n" cliproxyapi
 
 ##@ Hermes
 
@@ -138,7 +196,7 @@ hermes-dev-workflow-apply: ## Copy the kanban-workflow skill + coder SOUL.md int
 
 hermes-restart: ## Restart the Hermes gateway (Discord bot); refuses while saved model settings are below the GPT floor (model-floor-migrate.py --check)
 	@python3 scripts/model-floor-migrate.py --check $(if $(wildcard .env),--env-file .env) \
-	  || { echo "hermes-restart: refused — migrate the settings above first (python3 scripts/model-floor-migrate.py $(if $(wildcard .env),--env-file .env), then --apply --approve <digest>)"; exit 1; }
+	  || { $(UI) fail "hermes-restart: refused — migrate the settings above first (python3 scripts/model-floor-migrate.py $(if $(wildcard .env),--env-file .env), then --apply --approve <digest>)"; exit 1; }
 	@hermes gateway restart
 
 hermes-runtime-patch-status: ## Per kit runtime patch (hermes/runtime-patches): applied | applicable | conflict | ambiguous | blocked | dirty | unsafe in ~/.hermes/hermes-agent [SRC=<dir>]
@@ -151,7 +209,7 @@ hermes-native-patch-verify: ## Offline, read-only check of the disabled native p
 	@python3 scripts/hermes-native-patch.py verify
 
 test-hermes-native-patch: ## Run the native-patch artifact + read-only verifier tests (in-memory; no temp files, git repos or ~/.hermes)
-	@python3 -m unittest discover -s scripts/tests -p 'test_native_patch.py'
+	@$(TEST_RUN) "test-hermes-native-patch" python3 -m unittest discover -s scripts/tests -p 'test_native_patch.py'
 
 hermes-devtest-status: ## Trusted Go/PostgreSQL dev-test runner: installed vs kit digest, root ownership, pinned SHA-256 (docs/dev-test-runner.md)
 	@bash scripts/install-hermes-devtest.sh status
@@ -160,23 +218,27 @@ hermes-devtest-install: ## Validate, then sudo-install the root-owned dev-test r
 	@bash scripts/install-hermes-devtest.sh install
 
 test-apply-dev-workflow: ## Run the narrow dev-workflow rollout helper tests (temp Hermes homes; never ~/.hermes)
-	@python3 -m unittest discover -s scripts/tests -p 'test_apply_dev_workflow.py'
+	@$(TEST_RUN) "test-apply-dev-workflow" python3 -m unittest discover -s scripts/tests -p 'test_apply_dev_workflow.py'
 
 test-hermes-runtime-patch: ## Run the runtime-patch helper tests (throwaway git checkout and fixture patches; never ~/.hermes)
-	@bash scripts/test_hermes_runtime_patch.sh
+	@$(TEST_RUN) "test-hermes-runtime-patch" bash scripts/test_hermes_runtime_patch.sh
 
 test-devtest-runner: ## Run the dev-test runner tests (synthetic Go module + canary credential in the real Landlock/seccomp sandbox; never the operator's database)
-	@python3 -m unittest discover -s scripts/tests -p 'test_devtest_runner.py'
+	@$(TEST_RUN) "test-devtest-runner" python3 -m unittest discover -s scripts/tests -p 'test_devtest_runner.py'
 
-hermes-logs: ## Tail Hermes gateway logs
-	@tail -n 200 -f "$${HERMES_HOME:-$$HOME/.hermes}/logs/gateway.log"
+hermes-logs: ## Tail Hermes gateway logs, records coloured on a terminal (COLOR=0|1)
+	@bash scripts/hermes-logs.sh
 
+# Usage checks (here and in the capability/knowledge targets): $(if <required vars>,,...)
+# expands to nothing once the required variables are set, so a dry run or a
+# real run shows only the command; when one is missing, a $(UI) fail usage line
+# goes to stderr (stdout stays empty) and the target exits 2 before any script.
 workflow-status: ## Show every card of a Discord->Kanban workflow and its state: rounds, SHAs, lane evidence, review (ID=t_xxxx)
-	@test -n "$(ID)" || { echo "usage: make workflow-status ID=<any card id of the request>"; exit 2; }
+	@$(if $(ID),,$(UI) fail "usage: make workflow-status ID=<any card id of the request>"; exit 2)
 	@python3 hermes/skills/kanban-workflow/scripts/workflow.py status "$(ID)"
 
 workflow-gate: ## Check the workflow gate: exit 0 iff the final SHA passed every lane and an independent review (ID=t_xxxx)
-	@test -n "$(ID)" || { echo "usage: make workflow-gate ID=<report card id>"; exit 2; }
+	@$(if $(ID),,$(UI) fail "usage: make workflow-gate ID=<report card id>"; exit 2)
 	@python3 hermes/skills/kanban-workflow/scripts/workflow.py gate "$(ID)"
 
 hermes-ui: ## Start the Hermes dashboard (config/keys web UI) on 127.0.0.1 (HERMES_UI_PORT, default 9119)
@@ -199,7 +261,7 @@ honcho-health: ## Check the Honcho API
 route-smoke: ## Read-only routing smoke test: probe /v1/models, degrade-check tiers, run the canary
 	@bash scripts/route-smoke.sh
 
-router-logs: ## Last 20 model_router lines from the Hermes agent log (LINES=<n> to override)
+router-logs: ## Last 20 model_router lines from the Hermes agent log, coloured on a terminal (LINES=<n>, COLOR=0|1)
 	@bash scripts/router-logs.sh snapshot
 
 router-logs-follow: ## Recent model_router lines, then follow live (survives log rotation)
@@ -235,7 +297,7 @@ specialist-classify-probe: ## Dry-run the specialist router with the LIVE classi
 specialist-route: ## Offline keyword dry-run of the specialist router for TASK="..." or TASK=- < prompt.txt (no model; PLAN=1 shows the note; MODE=ai shows the gate; live AI: specialist-classify-probe)
 	@python3 scripts/specialist-route.py $(if $(PLAN),--plan) $(if $(REQUIRE_READY),--require-ready) $(if $(MODE),--mode $(MODE))
 
-specialist-logs: ## Last 20 live specialist-routing decisions from the Hermes agent log (content-free; LINES=<n>)
+specialist-logs: ## Last 20 live specialist-routing decisions from the Hermes agent log, coloured on a terminal (content-free; LINES=<n>, COLOR=0|1)
 	@bash scripts/router-logs.sh snapshot specialists
 
 specialist-logs-follow: ## Recent specialist-routing decisions, then follow live (survives log rotation)
@@ -281,11 +343,11 @@ capability-validate: ## Validate the capability registry, source lock, schemas a
 	@python3 scripts/capability_registry.py validate
 
 capability-plan: ## Read-only capability plan for TASK=<envelope.json> and SELECTION=<selection.json> or CAPS="id id" (explicit offline); FORMAT=summary
-	@test -n "$(TASK)" -a \( -n "$(SELECTION)" -o -n "$(CAPS)" \) || { echo "usage: make capability-plan TASK=task.json SELECTION=selection.json | CAPS=\"pm.lean-prd ...\" [FORMAT=summary]"; exit 2; }
+	@$(if $(and $(TASK),$(or $(SELECTION),$(CAPS))),,$(UI) fail "usage: make capability-plan TASK=task.json SELECTION=selection.json | CAPS=\"pm.lean-prd ...\" [FORMAT=summary]"; exit 2)
 	@python3 scripts/capability-plan.py --task "$(TASK)" $(if $(SELECTION),--selection "$(SELECTION)") $(foreach c,$(CAPS),--capability $(c)) $(if $(FORMAT),--format $(FORMAT))
 
 capability-select: ## Read-only capability selection through the model-router seam for TASK=<envelope.json> TEXT=<prompt file|-> with FIXTURE=<cases.json> (offline) or LIVE=1 (configured classifier)
-	@test -n "$(TASK)" -a -n "$(TEXT)" -a \( -n "$(FIXTURE)" -o -n "$(LIVE)" \) || { echo "usage: make capability-select TASK=task.json TEXT=prompt.txt FIXTURE=cases.json | LIVE=1"; exit 2; }
+	@$(if $(and $(TASK),$(TEXT),$(or $(FIXTURE),$(LIVE))),,$(UI) fail "usage: make capability-select TASK=task.json TEXT=prompt.txt FIXTURE=cases.json | LIVE=1"; exit 2)
 	@python3 scripts/capability-select.py --task "$(TASK)" --text-file "$(TEXT)" $(if $(FIXTURE),--fixture "$(FIXTURE)",--live)
 
 capability-compat: ## Read-only: capability skills vs the installed Hermes skill rules (source parsed as text), name collisions, model-router drift
@@ -313,7 +375,7 @@ knowledge-inventory: ## Read-only: library vs. book lists by content: uncategori
 ##| /mnt/books; for profile books use knowledge-stage or knowledge-refresh, which
 ##| convert automatically. Copy-only; unchanged books are skipped as up-to-date.
 knowledge-convert: ## Convert EPUB/PDF under SRC to Markdown in DEST; SRC and DEST required (SRC=/mnt/books/edu DEST=data/knowledge/<profile> [ARGS="--dry-run 'Book folder'"])
-	@test -n "$(SRC)" -a -n "$(DEST)" || { echo "usage: make knowledge-convert SRC=<book dir> DEST=<output dir> [ARGS=...]"; exit 2; }
+	@$(if $(and $(SRC),$(DEST)),,$(UI) fail "usage: make knowledge-convert SRC=<book dir> DEST=<output dir> [ARGS=...]"; exit 2)
 	@python3 hermes/skills/document-converter/scripts/doc2md.py --source "$(SRC)" --dest "$(DEST)" $(ARGS)
 
 ##| Builds data/knowledge/<NAME> from that profile's book list only. EPUB/PDF
@@ -321,7 +383,7 @@ knowledge-convert: ## Convert EPUB/PDF under SRC to Markdown in DEST; SRC and DE
 ##| (KNOWLEDGE_CONVERT=1; set 0 to copy only .md/.txt). Does not sync into
 ##| Hermes; run hermes-profile next (or use knowledge-refresh for both).
 knowledge-stage: ## Build data/knowledge/<NAME> from hermes/profiles/<NAME>/knowledge-sources.txt (NAME=strategy [BOOKS_ROOT=/mnt/books KNOWLEDGE_CONVERT=0])
-	@test -n "$(NAME)" || { echo "usage: make knowledge-stage NAME=<profile> [BOOKS_ROOT=<dir>]"; exit 2; }
+	@$(if $(NAME),,$(UI) fail "usage: make knowledge-stage NAME=<profile> [BOOKS_ROOT=<dir>]"; exit 2)
 	@bash scripts/knowledge-stage.sh "$(NAME)"
 
 ##| Runs knowledge-stage (with the same automatic EPUB/PDF conversion of listed
@@ -411,7 +473,7 @@ knowledge-benchmark: ## Benchmark classifier models x efforts against the rubric
 ##| command (same plan; verified work is skipped). Legacy full copies in a
 ##| profile are reported, never migrated or deleted.
 knowledge-apply: ## Apply a reviewed plan in one command: validate -> new profiles -> assign -> canonical copy once -> references -> install -> learn -> report (PLAN=<plan.json> APPROVE=1 [APPROVE_ALL=1|<plan id> SKIP_ERRORS=1 DRY_RUN=1 VERBOSE=1 LEARN=0 INSTALL=0])
-	@test -n "$(PLAN)" || { echo "usage: make knowledge-apply PLAN=plan-<report>.json APPROVE=1 [APPROVE_ALL=1|<plan id> SKIP_ERRORS=1 DRY_RUN=1 VERBOSE=1 LEARN=0 INSTALL=0]   (plan written by: make knowledge-classify; DRY_RUN=1 reports ready/pending)"; exit 2; }
+	@$(if $(PLAN),,$(UI) fail "usage: make knowledge-apply PLAN=plan-<report>.json APPROVE=1 [APPROVE_ALL=1|<plan id> SKIP_ERRORS=1 DRY_RUN=1 VERBOSE=1 LEARN=0 INSTALL=0]   (plan written by: make knowledge-classify; DRY_RUN=1 reports ready/pending)"; exit 2)
 	@args=(--plan "$$PLAN"); \
 	 [[ "$(if $(filter command line,$(origin APPROVE)),$(APPROVE))" == "1" ]] && args+=(--approve); \
 	 aa="$(if $(filter command line,$(origin APPROVE_ALL)),$(APPROVE_ALL))"; \
@@ -428,7 +490,7 @@ knowledge-apply: ## Apply a reviewed plan in one command: validate -> new profil
 ##| Nothing is migrated or deleted; remove a copy by hand after its reference
 ##| learned. Needs any plan file for the environment checks (PLAN=<plan>).
 knowledge-legacy-report: ## Read-only: legacy profile-local copies of books that have a canonical copy (PLAN=<plan.json>)
-	@test -n "$(PLAN)" || { echo "usage: make knowledge-legacy-report PLAN=<plan.json>"; exit 2; }
+	@$(if $(PLAN),,$(UI) fail "usage: make knowledge-legacy-report PLAN=<plan.json>"; exit 2)
 	@python3 scripts/knowledge-apply.py --plan "$$PLAN" --legacy-report
 
 # Proposal only by default. APPLY counts only on the make command line and only
@@ -457,7 +519,7 @@ knowledge-reconcile: ## Proposal only: staged knowledge with no book-list source
 ##| sha256 validate. Re-running resumes; unchanged files are skipped. This is
 ##| the model-cost step; DRY_RUN=1 lists the work first.
 knowledge-learn: ## Learn synced books into <NAME>-knowledge, one file per Hermes run, resumable (NAME=<profile>|all [TIMEOUT=1800 MAX_TURNS=200 LIMIT=n JOBS=1 DRY_RUN=1 FORCE=1 RETRY=1])
-	@test -n "$(NAME)" || { echo "usage: make knowledge-learn NAME=<profile>|all [TIMEOUT=s LIMIT=n JOBS=n DRY_RUN=1]   (status: make knowledge-learn-status)"; exit 2; }
+	@$(if $(NAME),,$(UI) fail "usage: make knowledge-learn NAME=<profile>|all [TIMEOUT=s LIMIT=n JOBS=n DRY_RUN=1]   (status: make knowledge-learn-status)"; exit 2)
 	@args=($(NAME)); \
 	 [[ -n "$${TIMEOUT:-}" ]] && args+=(--timeout "$$TIMEOUT"); \
 	 [[ -n "$${MAX_TURNS:-}" ]] && args+=(--max-turns "$$MAX_TURNS"); \
@@ -479,7 +541,7 @@ knowledge-learn-status: ## Read-only: raw synced knowledge vs. learned <profile>
 ##| Markdown from data/knowledge/<NAME> into it. Run after knowledge-stage;
 ##| knowledge-refresh already does this sync for installed profiles.
 hermes-profile: ## Create/refresh a Hermes profile and sync its staged books from data/knowledge/<NAME> (NAME=marketing [KNOWLEDGE_ROOT=data/knowledge])
-	@test -n "$(NAME)" || { echo "usage: make hermes-profile NAME=<profile> [KNOWLEDGE_ROOT=<dir>]"; exit 2; }
+	@$(if $(NAME),,$(UI) fail "usage: make hermes-profile NAME=<profile> [KNOWLEDGE_ROOT=<dir>]"; exit 2)
 	@bash scripts/hermes-profile.sh "$(NAME)"
 
 ##@ Windows VM
@@ -550,10 +612,13 @@ tool-pilots-install: ## Project-local npm ci --ignore-scripts for each pilot (ex
 	@bash scripts/tool-pilots.sh install
 
 ui-audit-install: ## Install the pinned UI-audit pilot deps project-locally (npm ci --ignore-scripts)
-	@cd tools/ui-audit-pilot && npm ci --ignore-scripts --no-audit --no-fund
+	@$(UI) step "Installing the UI-audit pilot deps (npm ci --ignore-scripts)"
+	@cd tools/ui-audit-pilot && npm ci --ignore-scripts --no-audit --no-fund$(NPM_COLOR)
+	@$(UI) ok "UI-audit pilot deps installed"
 
 ui-audit: ## Run axe, Lighthouse CI and Impeccable on the owned fixtures; reports stay in tools/ui-audit-pilot/reports (exit 2 = seeded findings)
-	@cd tools/ui-audit-pilot && rc=0; for s in axe lhci impeccable; do npm run --silent audit:$$s || rc=$$?; done; exit $$rc
+	@cd tools/ui-audit-pilot && rc=0; for s in axe lhci impeccable; do $(UI_ABS) step "ui-audit: $$s"; npm run --silent audit:$$s || rc=$$?; done; \
+	 if (( rc )); then $(UI_ABS) warn "ui-audit finished with exit $$rc (2 = seeded findings)"; else $(UI_ABS) ok "ui-audit finished"; fi; exit $$rc
 
 ##| PROJECT is an absolute directory of built static pages (not your home, /, a hidden or system dir); the pilot serves only that directory on 127.0.0.1 and only navigates to the listed pages (other localhost URLs are refused as targets; pages can still load subresources from other 127.0.0.1 ports; no network isolation). Each run writes a new OUT/<run-id>/ (default OUT tools/ui-audit-pilot/reports/project-<name>-<hash>), never into PROJECT, and never deletes or overwrites existing reports. make exits 2 on any failure; the script's own code (shown as Error 1 = tool error/refused, Error 2 = findings) is in docs/tool-pilots.md.
 ui-audit-project: ## Run axe, Lighthouse CI and Impeccable on your own static pages [PROJECT=/abs/dir PAGES=index.html,docs/a.html OUT=]
@@ -561,62 +626,101 @@ ui-audit-project: ## Run axe, Lighthouse CI and Impeccable on your own static pa
 
 ##@ Tests (offline)
 
+# Test runs: `$(TEST_RUN) "<label>" <command> [args...]` prints a coloured
+# heading ($(UI) step, stderr), runs the command in the foreground with no pipe,
+# capture or filter, so its own output, colour, partial lines, exit status and
+# Ctrl-C handling are untouched, then prints [OK] <label> or
+# [FAIL] <label> (exit <n>) and exits with the command's own status. Only these
+# heading/result lines are coloured (same COLOR/NO_COLOR/TERM rule as $(UI));
+# the test tool's output is never recoloured. A multi-step target prints one
+# heading per step and, as before, stops at the first failing step.
+TEST_RUN = run_test() { local label="$$1" rc=0; shift; $(UI) step "$$label"; "$$@" || rc=$$?; if (( rc )); then $(UI) fail "$$label (exit $$rc)"; else $(UI) ok "$$label"; fi; return "$$rc"; }; run_test
+
+# npm must run inside the pilot dir, but $(UI) inside $(TEST_RUN) is repo-relative,
+# so the cd happens in the child (a failed cd fails the step, npm never runs).
 test-ui-audit-pilot: ## Run the UI-audit pilot tests (real axe/LHCI/Impeccable on 127.0.0.1 fixtures; needs ui-audit-install and Chrome)
-	@cd tools/ui-audit-pilot && npm test
+	@$(TEST_RUN) "test-ui-audit-pilot" sh -c 'cd "$$1" && exec npm test' sh tools/ui-audit-pilot
 
 test-tool-pilots: ## Run the tool-pilots setup/check script tests with stub node/npm/chrome (offline; downloads nothing)
-	@bash scripts/test_tool_pilots.sh
+	@$(TEST_RUN) "test-tool-pilots" bash scripts/test_tool_pilots.sh
 
-test-marketing-video: ## Run the marketing-video gate/builder tests and the engine dispatcher tests (offline, no render) [ENGINE=hyperframes|remotion]
-	@bash scripts/marketing-video.sh test
-	@bash scripts/test_marketing_video.sh
+test-marketing-video: ## Run the marketing-video gate/builder tests, the engine dispatcher tests and the HyperFrames render/gate colour tests (offline, no render; colour tests need node 22+ and ffmpeg, else those classes skip) [ENGINE=hyperframes|remotion]
+	@$(TEST_RUN) "test-marketing-video: scripts/marketing-video.sh" bash scripts/marketing-video.sh test
+	@$(TEST_RUN) "test-marketing-video: scripts/test_marketing_video.sh" bash scripts/test_marketing_video.sh
+	@$(TEST_RUN) "test-marketing-video: test_node_marketing_colour.py" python3 -m unittest discover -s scripts/tests -p 'test_node_marketing_colour.py' -v
 
 test-anatomy: ## Run the Anatomy skill tests: closure, workspace no-clobber, full MIT license in built pages/sheets, Chrome flag argv, trusted targets (node 20.10+; 22.18+ for the TS kit checks; Chrome for the print check)
-	@python3 -m unittest discover -s scripts/tests -p 'test_anatomy_skill.py' -v
+	@$(TEST_RUN) "test-anatomy" python3 -m unittest discover -s scripts/tests -p 'test_anatomy_skill.py' -v
 
 test-browseros-neo: ## Run the BrowserOS neo pilot config/wrapper/gate tests (offline, starts no containers)
-	@bash scripts/test_browseros_neo.sh
-	@bash scripts/test_browseros_neo_hermes_txn.sh
+	@$(TEST_RUN) "test-browseros-neo: scripts/test_browseros_neo.sh" bash scripts/test_browseros_neo.sh
+	@$(TEST_RUN) "test-browseros-neo: scripts/test_browseros_neo_hermes_txn.sh" bash scripts/test_browseros_neo_hermes_txn.sh
+
+test-make-ui: ## Run the human-output colour tests (doc2md: test-document-converter): status lines, per-stream TTY colour, COLOR/NO_COLOR/TERM=dumb, native log targets and progress headings, record colour, usage/test headings, make help, script labels, profile/staging summaries, Python term styles, workflow status (gate plain), models/route-smoke labels, proxy health-wait prefix, doctor summary + private diagnostic files, BrowserOS access warning + marketing ENGINE error, proxy upstream-sync outcome words, coverage inventory (offline, stub producers)
+	@$(TEST_RUN) "test-make-ui: test_make_ui.py" python3 -m unittest discover -s scripts/tests -p 'test_make_ui.py'
+	@$(TEST_RUN) "test-make-ui: test_make_usage_test_colour.py" python3 -m unittest discover -s scripts/tests -p 'test_make_usage_test_colour.py'
+	@$(TEST_RUN) "test-make-ui: test_makefile.py" python3 -m unittest discover -s scripts/tests -p 'test_makefile.py'
+	@$(TEST_RUN) "test-make-ui: test_make_native_progress.py" python3 -m unittest discover -s scripts/tests -p 'test_make_native_progress.py'
+	@$(TEST_RUN) "test-make-ui: test_make_compose_ansi.py" python3 -m unittest discover -s scripts/tests -p 'test_make_compose_ansi.py'
+	@$(TEST_RUN) "test-make-ui: test_script_status_colour.py" python3 -m unittest discover -s scripts/tests -p 'test_script_status_colour.py'
+	@$(TEST_RUN) "test-make-ui: test_hermes_logs.py" python3 -m unittest discover -s scripts/tests -p 'test_hermes_logs.py'
+	@$(TEST_RUN) "test-make-ui: test_knowledge_profile_color.sh" bash scripts/test_knowledge_profile_color.sh
+	@$(TEST_RUN) "test-make-ui: test_term_style.py" python3 -m unittest discover -s scripts/tests -p 'test_term_style.py'
+	@$(TEST_RUN) "test-make-ui: test_knowledge_term_style.py" python3 -m unittest discover -s scripts/tests -p 'test_knowledge_term_style.py'
+	@$(TEST_RUN) "test-make-ui: test_lifecycle_term_style.py" python3 -m unittest discover -s scripts/tests -p 'test_lifecycle_term_style.py'
+	@$(TEST_RUN) "test-make-ui: test_capability_plan_colour.py" python3 -m unittest discover -s scripts/tests -p 'test_capability_plan_colour.py'
+	@$(TEST_RUN) "test-make-ui: test_knowledge_kcrb_colour.py" python3 -m unittest discover -s scripts/tests -p 'test_knowledge_kcrb_colour.py'
+	@$(TEST_RUN) "test-make-ui: test_route_summary_colour.py" python3 -m unittest discover -s scripts/tests -p 'test_route_summary_colour.py'
+	@$(TEST_RUN) "test-make-ui: test_network_status_colour.sh" bash scripts/test_network_status_colour.sh
+	@$(TEST_RUN) "test-make-ui: test_workflow_status_colour.py" python3 -m unittest discover -s scripts/tests -p 'test_workflow_status_colour.py'
+	@$(TEST_RUN) "test-make-ui: test_models_route_smoke_colour.py" python3 -m unittest discover -s scripts/tests -p 'test_models_route_smoke_colour.py'
+	@$(TEST_RUN) "test-make-ui: test_proxy_health_wait_colour.py" python3 -m unittest discover -s scripts/tests -p 'test_proxy_health_wait_colour.py'
+	@$(TEST_RUN) "test-make-ui: test_doctor_summary_colour.py" python3 -m unittest discover -s scripts/tests -p 'test_doctor_summary_colour.py'
+	@$(TEST_RUN) "test-make-ui: test_access_engine_colour.py" python3 -m unittest discover -s scripts/tests -p 'test_access_engine_colour.py'
+	@$(TEST_RUN) "test-make-ui: test_proxy_sync_upstream_colour.py" python3 -m unittest discover -s scripts/tests -p 'test_proxy_sync_upstream_colour.py'
+	@$(TEST_RUN) "test-make-ui: test_make_output_coverage_doc.py" python3 -m unittest discover -s scripts/tests -p 'test_make_output_coverage_doc.py'
 
 test-router: ## Run the model-router unit + zero-egress privacy canary suite (offline)
-	@python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+	@$(TEST_RUN) "test-router" python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 
 test-local-route: ## Run the local-role / hybrid classifier / config-render tests (temp HERMES_HOME, stub endpoint; offline)
-	@python3 -m unittest discover -s scripts/tests -p 'test_local_route.py'
+	@$(TEST_RUN) "test-local-route" python3 -m unittest discover -s scripts/tests -p 'test_local_route.py'
 
 test-private-honcho: ## Run the #private marker / private Honcho validator tests (offline, explicit env; no live Honcho)
-	@python3 -m unittest discover -s scripts/tests -p 'test_private_honcho.py'
+	@$(TEST_RUN) "test-private-honcho" python3 -m unittest discover -s scripts/tests -p 'test_private_honcho.py'
 
 test-specialists: ## Run only the specialist-router tests (offline, temp fixtures)
-	@python3 -m unittest discover -s scripts/tests -p 'test_specialist*.py'
+	@$(TEST_RUN) "test-specialists" python3 -m unittest discover -s scripts/tests -p 'test_specialist*.py'
 
 test-specialist-activate: ## Run only the specialist activation tests (stub hermes/systemctl, temp HERMES_HOME; offline)
-	@python3 -m unittest discover -s scripts/tests -p 'test_specialist_activate.py'
+	@$(TEST_RUN) "test-specialist-activate" python3 -m unittest discover -s scripts/tests -p 'test_specialist_activate.py'
 
 test-knowledge-learn: ## Run the knowledge-learn tests (temp HERMES_HOME, stub hermes and /learn prompt; offline)
-	@python3 -m unittest discover -s scripts/tests -p 'test_knowledge_learn.py'
+	@$(TEST_RUN) "test-knowledge-learn" python3 -m unittest discover -s scripts/tests -p 'test_knowledge_learn.py'
 
 test-knowledge-refresh: ## Run the knowledge-refresh tests (temp library, profiles, HERMES_HOME; offline)
-	@bash scripts/test_knowledge_refresh.sh
+	@$(TEST_RUN) "test-knowledge-refresh" bash scripts/test_knowledge_refresh.sh
 
 test-knowledge-classify: ## Run the knowledge-classify/reconcile/match tests (synthetic library, stub classifier server; offline)
-	@python3 -m unittest discover -s scripts/tests -p 'test_knowledge_*.py'
+	@$(TEST_RUN) "test-knowledge-classify" python3 -m unittest discover -s scripts/tests -p 'test_knowledge_*.py'
 
 test-knowledge-stage: ## Run the knowledge-stage tests (temp library, stub converter, offline)
-	@bash scripts/test_knowledge_stage.sh
+	@$(TEST_RUN) "test-knowledge-stage" bash scripts/test_knowledge_stage.sh
 
 test-knowledge-apply: ## Run the reviewed-plan / knowledge-apply / bulk-approval tests (temp library, profiles, canonical store, stub hermes; offline)
-	@python3 -m unittest discover -s scripts/tests -p 'test_knowledge_appl*.py' && python3 -m unittest discover -s scripts/tests -p 'test_knowledge_approve_all.py'
+	@$(TEST_RUN) "test-knowledge-apply: test_knowledge_appl*.py" python3 -m unittest discover -s scripts/tests -p 'test_knowledge_appl*.py'
+	@$(TEST_RUN) "test-knowledge-apply: test_knowledge_approve_all.py" python3 -m unittest discover -s scripts/tests -p 'test_knowledge_approve_all.py'
 
-test-document-converter: ## Run the document-converter tests (synthetic EPUB/PDF fixtures, offline)
-	@python3 -m unittest discover -s scripts/tests -p 'test_document_converter.py'
+test-document-converter: ## Run the document-converter tests, including doc2md colour (synthetic EPUB/PDF fixtures, offline)
+	@$(TEST_RUN) "test-document-converter: test_document_converter.py" python3 -m unittest discover -s scripts/tests -p 'test_document_converter.py'
+	@$(TEST_RUN) "test-document-converter: test_doc2md_color.py" python3 -m unittest discover -s scripts/tests -p 'test_doc2md_color.py'
 
 test-capabilities: ## Run the capability registry/planner tests (strict JSON, schemas, lock, readiness, planning, CLIs; temp dirs, offline)
-	@python3 -m unittest discover -s scripts/tests -p 'test_capability_*.py'
-	@python3 -m unittest discover -s scripts/tests -p 'test_specialist_capability_seam.py'
+	@$(TEST_RUN) "test-capabilities: test_capability_*.py" python3 -m unittest discover -s scripts/tests -p 'test_capability_*.py'
+	@$(TEST_RUN) "test-capabilities: test_specialist_capability_seam.py" python3 -m unittest discover -s scripts/tests -p 'test_specialist_capability_seam.py'
 
 test-kanban-workflow: ## Run the Discord->Kanban workflow tests (fake runner, temp git repos; real hermes CLI on a temp board when installed), the repo_lease tests (leases, writers, manifests), the completion-policy tests and the dev-test mode tests
-	@python3 -m unittest discover -s scripts/tests -p 'test_kanban_workflow.py'
-	@python3 -m unittest discover -s scripts/tests -p 'test_repo_lease.py'
-	@python3 -m unittest discover -s scripts/tests -p 'test_completion.py'
-	@python3 -m unittest discover -s scripts/tests -p 'test_dev_test_mode.py'
+	@$(TEST_RUN) "test-kanban-workflow: test_kanban_workflow.py" python3 -m unittest discover -s scripts/tests -p 'test_kanban_workflow.py'
+	@$(TEST_RUN) "test-kanban-workflow: test_repo_lease.py" python3 -m unittest discover -s scripts/tests -p 'test_repo_lease.py'
+	@$(TEST_RUN) "test-kanban-workflow: test_completion.py" python3 -m unittest discover -s scripts/tests -p 'test_completion.py'
+	@$(TEST_RUN) "test-kanban-workflow: test_dev_test_mode.py" python3 -m unittest discover -s scripts/tests -p 'test_dev_test_mode.py'

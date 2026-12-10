@@ -146,6 +146,24 @@ grep -q '^Uncategorized (4)' <<<"$out" && ok "KNOWLEDGE_MATCH=0 skips the conten
 out="$(run ../x)"; [[ $? -eq 1 ]] && ok "bad profile name refused" || bad "bad name accepted"
 out="$(run nope)"; [[ $? -eq 1 ]] && ok "profile without a book list refused" || bad "unknown profile accepted"
 
+# --- exit precedence: a hard failure is exit 1 in either profile order ---------
+# Isolated seeds/staging/home: ok stages cleanly, part lists a missing book
+# (knowledge-stage.sh exit 3), hard lists an unsafe path (knowledge-stage.sh
+# exit 1). Nothing is installed, so no sync runs.
+seeds2="$tmp/profiles2"; mkdir -p "$seeds2/ok" "$seeds2/part" "$seeds2/hard"
+printf 'text/Series A\n' > "$seeds2/ok/knowledge-sources.txt"
+printf 'text/Series A\nedu/Gone Book\n' > "$seeds2/part/knowledge-sources.txt"
+printf 'text/../text/Mixed\n' > "$seeds2/hard/knowledge-sources.txt"
+run2() { PROFILES_DIR="$seeds2" KNOWLEDGE_ROOT="$tmp/knowledge2" HERMES_HOME="$tmp/hermes2" KNOWLEDGE_MATCH=0 run "$@"; }
+for c in "0|ok" "3|part" "1|hard" "3|ok part" "1|hard ok" "1|part hard" "1|hard part" "1|ok part hard" "1|hard part ok"; do
+  want="${c%%|*}"; read -ra sel2 <<<"${c#*|}"
+  out="$(run2 "${sel2[@]}")"; rc=$?
+  [[ $rc -eq $want ]] && ok "profiles '${sel2[*]}' -> exit $want" || bad "profiles '${sel2[*]}' exited $rc, want $want: $out"
+done
+out="$(run2 part hard)"
+row hard error && row part not-installed && grep -qE '^part +not-installed +some books missing or not converted' <<<"$out" \
+  && ok "statuses and notes unchanged by exit precedence" || bad "status rows wrong: $out"
+
 out="$(make -s -C "$ROOT" knowledge-inventory 2>&1)"; rc=$?
 [[ $rc -eq 0 ]] && grep -q 'Uncategorized (3)' <<<"$out" && ok "make knowledge-inventory" || bad "make target failed ($rc): $out"
 

@@ -461,7 +461,9 @@ fdata="$tmp/life/data"; mkdir -p "$fdata"; chmod 700 "$fdata"
 fstate="$tmp/life/state-bneo-life"
 life() {  # life [VAR=val ...] cmd [args]; bounded, output in $fk/out, rc returned
   echo "== $*" >> "$fk/calls.all"
-  env PATH="$fk/bin:$PATH" BROWSEROS_NEO_DOCKER="$fk/bin/docker" BROWSEROS_NEO_DATA="$fdata" \
+  # COLOR=0: the patterns below grep plain status words and the log prefix;
+  # an inherited COLOR=1 would paint them (test_network_status_colour.sh covers colour).
+  env COLOR=0 PATH="$fk/bin:$PATH" BROWSEROS_NEO_DOCKER="$fk/bin/docker" BROWSEROS_NEO_DATA="$fdata" \
     BROWSEROS_NEO_PROJECT=bneo-life BROWSEROS_NEO_VNC_PORT="$VNC" BROWSEROS_NEO_MCP_PORT="$MCP" \
     timeout 60 "$@" > "$fk/out" 2>&1
 }

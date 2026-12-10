@@ -15,6 +15,9 @@ const load = (p) => JSON.parse(readFileSync(join(TOOL, p), 'utf8'));
 const sample = load('props/sample.json');
 const sampleProv = load('props/sample.provenance.json');
 const tmp = () => mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'hf-test-'));
+// The end-to-end runs below match plain text: pin the kit colour rule off so an
+// inherited COLOR=1 cannot add escapes (colour is covered by test_node_marketing_colour.py).
+process.env.COLOR = '0';
 
 test('composition timing matches props for every ratio', () => {
   for (const [ratio, w, h] of [['16:9', 1920, 1080], ['9:16', 1080, 1920], ['1:1', 1080, 1080]]) {
@@ -103,6 +106,8 @@ test('render env passes no inherited credentials and disables telemetry', () => 
   assert.equal(env.DO_NOT_TRACK, '1');
   assert.equal(env.HYPERFRAMES_NO_UPDATE_CHECK, '1');
   assert.equal(env.HOME, '/x/home');
+  assert.equal(env.NO_COLOR, '1');
+  assert.equal(env.COLOR, '0');
   assert.match(env.HYPERFRAMES_BROWSER_PATH, /chrome-offline\.sh$/);
   delete process.env.GITHUB_TOKEN;
 });

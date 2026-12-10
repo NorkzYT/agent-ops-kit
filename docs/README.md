@@ -32,6 +32,7 @@ The root `README.md` is the fast path. These pages hold the detail.
 | [document-conversion.md](document-conversion.md) | Copy-only EPUB/PDF to Markdown for profile knowledge (`document-converter` skill) |
 | [windows-vm-worker.md](windows-vm-worker.md) | The desktop worker inside the Windows VM (computer use) |
 | [troubleshooting.md](troubleshooting.md) | Symptoms, causes, fixes |
+| [make-output-coverage.md](make-output-coverage.md) | `make` output colour, target by target: colour rule and per-stream policies, log-target stream policies, protected machine streams, what is covered (verified by `make test-make-ui`; doc2md colour by `make test-document-converter`) and the remaining gaps |
 
 ## The Claude Code kit (`.claude/`)
 

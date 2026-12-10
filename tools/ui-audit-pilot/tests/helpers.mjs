@@ -3,9 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { mkTmp, ROOT } from '../scripts/lib/paths.mjs';
 
+// Plain output is pinned (COLOR=0) so text assertions hold even when the
+// operator runs the suite with COLOR=1; colour tests pass COLOR explicitly.
 export function runScript(script, args = [], env = {}, { timeoutMs = 240000 } = {}) {
   const t = Date.now();
-  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', script), ...args], { cwd: ROOT, encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', env: { ...process.env, ...env } });
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', script), ...args], { cwd: ROOT, encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', env: { ...process.env, COLOR: '0', ...env } });
   return { code: r.status, signal: r.signal, stdout: r.stdout, stderr: r.stderr, ms: Date.now() - t };
 }
 

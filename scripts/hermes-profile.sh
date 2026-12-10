@@ -114,8 +114,10 @@ KNOWLEDGE_ROOT="${KNOWLEDGE_ROOT:-$ROOT/data/knowledge}" \
 # GPT model floor (6.1+, Terra or higher): a clone of a pre-floor default config
 # can carry below-floor models. Read-only plan; applying needs the operator's
 # own invocation with the plan digest (docs/model-routing.md, GPT model floor).
+# COLOR=0: the plan is captured, grepped and re-printed, so it stays plain text
+# even when the operator forces COLOR=1.
 floor_rc=0
-floor_plan="$(python3 "$ROOT/scripts/model-floor-migrate.py" --hermes-home "$HERMES_HOME" \
+floor_plan="$(COLOR=0 python3 "$ROOT/scripts/model-floor-migrate.py" --hermes-home "$HERMES_HOME" \
       --profile "$name" --profiles-only 2>&1)" || floor_rc=$?
 if [[ $floor_rc -eq 5 ]]; then
   printf '%s\n' "$floor_plan" >&2
@@ -129,13 +131,15 @@ elif ! grep -q 'model floor: nothing to change' <<<"$floor_plan"; then
        "python3 scripts/model-floor-migrate.py --hermes-home $HERMES_HOME --profile $name --profiles-only --apply --approve <digest>"
 fi
 
-cat <<MSG
-
-Profile '$name' is ready.
-  Chat:        $name chat        (or: hermes -p $name chat)
-  Knowledge:   books sync from ${KNOWLEDGE_ROOT:-$ROOT/data/knowledge}/$name into
-               $pdir/knowledge/ on each run (refs/*.ref.md point at the shared
-               canonical copy). Then: make knowledge-learn NAME=$name
-  Kanban:      hermes kanban create "<task>" --assignee $name
-  Own Discord: PROFILE_DISCORD_BOT_TOKEN=<token> make hermes-profile NAME=$name && $name gateway install
-MSG
+# Ready block: the heading and labels are painted (lib.sh ui_paint, stdout rule);
+# each label is padded before painting so the columns line up, and every command
+# is printed plain, byte-for-byte the same as without colour.
+ready_label() { local cell; printf -v cell '%-13s' "$1"; printf '  '; ui_paint 1 '1;36' "$cell"; }
+echo
+ui_paint 1 '1;32' "Profile '$name' is ready."; echo
+ready_label "Chat:";        printf '%s\n' "$name chat        (or: hermes -p $name chat)"
+ready_label "Knowledge:";   printf '%s\n' "books sync from ${KNOWLEDGE_ROOT:-$ROOT/data/knowledge}/$name into"
+printf '%s\n' "               $pdir/knowledge/ on each run (refs/*.ref.md point at the shared"
+printf '%s\n' "               canonical copy). Then: make knowledge-learn NAME=$name"
+ready_label "Kanban:";      printf '%s\n' "hermes kanban create \"<task>\" --assignee $name"
+ready_label "Own Discord:"; printf '%s\n' "PROFILE_DISCORD_BOT_TOKEN=<token> make hermes-profile NAME=$name && $name gateway install"

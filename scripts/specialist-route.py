@@ -50,6 +50,27 @@ def _load(name: str):
     return importlib.import_module(f"{MODULE}.{name}")
 
 
+def _term_style():
+    """scripts/term_style.py by path (reused from sys.modules; published only after it loaded)."""
+    mod = sys.modules.get("term_style")
+    if mod is None:
+        spec = importlib.util.spec_from_file_location("term_style", Path(__file__).resolve().parent / "term_style.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)  # type: ignore[union-attr]
+        mod = sys.modules.setdefault("term_style", mod)
+    return mod
+
+
+def style():
+    """Painter for human lines on stdout. The JSON trace and the --plan note never go through it."""
+    return _term_style().Style(sys.stdout)
+
+
+def _pad(text: str, width: int, paint) -> str:
+    """Paint ``text`` and pad it to ``width`` outside the escapes (columns match the plain output)."""
+    return paint(text) + " " * max(0, width - len(text))
+
+
 USAGE = """specialist-route: no task given; nothing routed (offline dry-run, nothing dispatched).
 
 Usage:
@@ -69,33 +90,48 @@ Related:
 """
 
 
-def summary(trace: dict) -> str:
-    """One-screen, content-free reading of the trace (labels and names only)."""
+def summary(trace: dict, s=None) -> str:
+    """One-screen, content-free reading of the trace (labels and names only).
+
+    ``s`` paints human words only (default: no colour); stripping the escapes
+    gives the plain summary exactly."""
+    s = s or _term_style().Style(on=False)
     source = {"attachment": "attachment-derived", "sender": "typed"}.get(trace.get("task_source"), "-")
-    lines = ["--- summary ---",
+    classifier = str(trace.get("classifier"))
+    lines = [s.head("--- summary ---"),
              f"task {trace.get('task', '-')}  source {source}  privacy {trace.get('privacy')}"
-             f"  tier {trace.get('tier')}  classifier {trace.get('classifier')}"]
+             f"  tier {trace.get('tier')}  classifier "
+             + (s.warn(classifier) if classifier.startswith("error") or classifier == "unconfigured" else classifier)]
     routes = trace.get("routes") or []
     if routes:
-        lines.append(f"selected {len(routes)}/{trace.get('max_profiles')}:")
+        lines.append(s.ok(f"selected {len(routes)}/{trace.get('max_profiles')}:"))
         for r in routes:
             k = r["knowledge"]
             flags = ["advisory" if r.get("advisory_only") else "implementer"]
             if r.get("local_only"):
                 flags.append("local-only")
-            lines.append(f"  {r['profile']:<26} {r['execution']:<6} knowledge {k['status']}"
-                         f"{' (stale)' if k.get('stale') else ''}  reasons {','.join(r['reasons'])}"
+            status = s.ok(k["status"]) if k["status"] == "ready" else s.warn(k["status"])
+            lines.append(f"  {_pad(r['profile'], 26, s.step)} {r['execution']:<6} knowledge {status}"
+                         f"{s.warn(' (stale)') if k.get('stale') else ''}  reasons {','.join(r['reasons'])}"
                          f"  [{'; '.join(flags)}]")
     else:
-        lines.append(f"no specialist selected ({trace.get('reason', '-')})")
+        lines.append(s.warn(f"no specialist selected ({trace.get('reason', '-')})"))
     for d in trace.get("dropped") or []:
-        lines.append(f"  dropped {d['profile']:<18} {d['reason']}")
+        lines.append(f"  {s.warn('dropped')} {d['profile']:<18} {d['reason']}")
     if trace.get("unknown_allowed"):
-        lines.append(f"unknown allowlist names ignored: {','.join(trace['unknown_allowed'])}")
-    lines.append(f"profiles root {trace.get('profiles_root')}")
-    lines.append(f"mode {trace.get('selection_mode')} (offline dry-run); live mode {trace.get('live_selection_mode', '-')}"
-                 f"; AI selection with the live classifier: make specialist-classify-probe TASK=\"...\"")
+        lines.append(s.warn(f"unknown allowlist names ignored: {','.join(trace['unknown_allowed'])}"))
+    lines.append(s.hint(f"profiles root {trace.get('profiles_root')}"))
+    lines.append(s.hint(f"mode {trace.get('selection_mode')} (offline dry-run); live mode {trace.get('live_selection_mode', '-')}"
+                        f"; AI selection with the live classifier: make specialist-classify-probe TASK=\"...\""))
     return "\n".join(lines)
+
+
+def usage(s) -> str:
+    """USAGE with its first line and section headings painted (plain when ``s`` is off)."""
+    head, rest = USAGE.split("\n", 1)
+    for title in ("Usage:", "Output:", "Related:"):
+        rest = rest.replace("\n" + title, "\n" + s.head(title), 1)
+    return s.warn(head) + "\n" + rest
 
 
 def main(argv=None) -> int:
@@ -114,7 +150,7 @@ def main(argv=None) -> int:
     if text == "-":
         text = sys.stdin.read()
     if not text.strip():
-        print(USAGE, end="")
+        print(usage(style()), end="")
         return 0
 
     sp = _load("specialists")
@@ -136,10 +172,12 @@ def main(argv=None) -> int:
                         if settings.selection_mode != "keywords" else "keyword rules only; ")
                      + f"the live router runs in mode {cfg.specialist_selection_mode}. "
                      "Live AI selection: make specialist-classify-probe TASK=\"...\"")
-    print(json.dumps(trace, indent=2, sort_keys=True))
-    print(summary(trace))
+    print(json.dumps(trace, indent=2, sort_keys=True))  # machine prefix: never painted
+    st = style()
+    print(summary(trace, st))
     if args.plan:
-        print(sp.render_plan(trace) or "(no specialist note: nothing routed)")
+        # The <specialist-routing> note is the orchestrator payload: always plain.
+        print(sp.render_plan(trace) or st.hint("(no specialist note: nothing routed)"))
     return 0
 
 

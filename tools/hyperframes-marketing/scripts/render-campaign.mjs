@@ -19,12 +19,19 @@ import {evaluateQa, probe, measureLoudness} from '../../remotion-marketing/scrip
 import {generateTone} from '../../remotion-marketing/scripts/generate-tone.mjs';
 import {buildProject, DIMENSIONS, ensureAssetParent, resolveAssetPath} from './build-composition.mjs';
 import {checkHtmlAssets, loadProjectFiles} from './check-html-assets.mjs';
+import {style} from '../../../scripts/term_style.mjs';
 
 const TOOL = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const PINNED_VERSION = '0.9.80';
 
+// Display colour only, decided per stream (scripts/term_style.mjs): headings,
+// ✓/✗ markers and the warning label. Messages, paths, commands, JSON, written
+// files and the renderer's log bytes stay exactly as before.
+const out = style(process.stdout);
+const err = style(process.stderr);
+
 function die(msg, code = 1) {
-  console.error(`\n✗ ${msg}`);
+  console.error(`\n${err.fail('✗')} ${msg}`);
   process.exit(code);
 }
 
@@ -33,10 +40,10 @@ export function sha256(path) {
 }
 
 function report(title, {violations, warnings}) {
-  console.log(`\n== ${title} ==`);
-  for (const w of warnings) console.log(`  ! ${w}`);
-  for (const v of violations) console.log(`  ✗ ${v}`);
-  if (violations.length === 0) console.log('  ✓ passed');
+  console.log(`\n${out.step(`== ${title} ==`)}`);
+  for (const w of warnings) console.log(`  ${out.warn('!')} ${w}`);
+  for (const v of violations) console.log(`  ${out.fail('✗')} ${v}`);
+  if (violations.length === 0) console.log(`  ${out.ok('✓ passed')}`);
   return violations.length === 0;
 }
 
@@ -74,6 +81,9 @@ export function renderEnv({home, chrome, tmp}) {
     TMPDIR: tmp,
     LANG: 'C.UTF-8',
     NO_COLOR: '1',
+    // Allowlist: inherited COLOR never reaches the child. Pin COLOR=0 defensively so
+    // NO_COLOR=1 stays authoritative under the kit rule (COLOR wins over NO_COLOR).
+    COLOR: '0',
     HYPERFRAMES_NO_TELEMETRY: '1',
     DO_NOT_TRACK: '1',
     HYPERFRAMES_NO_UPDATE_CHECK: '1',
@@ -148,7 +158,7 @@ function main() {
     let abs = resolveAssetPath(assetsRoot, rel);
     if (!existsSync(abs)) {
       if (props.music.mode !== 'generated') die(`music file missing and mode is "${props.music.mode}": ${abs}`);
-      console.log(`\n== Generating rights-clean tone (${durationSec}s) ==`);
+      console.log(`\n${out.step(`== Generating rights-clean tone (${durationSec}s) ==`)}`);
       // ffmpeg writes into a private temp dir; rename() then places the file
       // without following anything planted at the destination.
       try { abs = ensureAssetParent(assetsRoot, rel); } catch (e) { die(e.message, 2); }
@@ -182,7 +192,7 @@ function main() {
       try { abs = ensureAssetParent(assetsRoot, rel); } catch (e) { die(e.message, 2); }
       // COPYFILE_EXCL: O_EXCL refuses an existing file or a planted symlink.
       copyFileSync(src, abs, fsc.COPYFILE_EXCL);
-      console.log(`\n== Copied font ${face.assetId} (sha256 verified) ==`);
+      console.log(`\n${out.step(`== Copied font ${face.assetId} (sha256 verified) ==`)}`);
     }
     if (rec.sha256 && sha256(abs) !== rec.sha256) die(`font file ${abs} does not match the provenance sha256`);
   }
@@ -200,7 +210,7 @@ function main() {
     const ratioProps = {...props, aspectRatio: ratio};
 
     // 4. Build the editable project, then gate exactly what will be rendered.
-    console.log(`\n== Building HyperFrames project ${ratio} ==`);
+    console.log(`\n${out.step(`== Building HyperFrames project ${ratio} ==`)}`);
     buildProject(ratioProps, {outDir: project, assetsRoot, aspectRatio: ratio});
     console.log(`  ${project}`);
     const assetGate = checkHtmlAssets({files: loadProjectFiles(project), provenance, assetPaths: props.assetPaths});
@@ -212,7 +222,7 @@ function main() {
     const logPath = join(outDir, `render.${slug}.log`);
     const cmd = [process.execPath, cli.bin, 'render', project, '-o', finalOut, '--quality', quality,
       '--fps', String(props.fps), '--strict', '--refuse-outside-files', '--no-wait'];
-    console.log(`\n== Rendering ${ratio} with HyperFrames ${cli.version} (log: ${logPath}) ==`);
+    console.log(`\n${out.step(`== Rendering ${ratio} with HyperFrames ${cli.version} (log: ${logPath}) ==`)}`);
     const fd = openSync(logPath, 'w');
     const started = Date.now();
     let tmp;
@@ -251,12 +261,12 @@ function main() {
   }
 
   writeFileSync(join(outDir, 'provenance.json'), JSON.stringify(provenance, null, 2));
-  console.log('\n== Done ==');
+  console.log(`\n${out.step('== Done ==')}`);
   if (gatesOnly) {
-    console.log('gates passed; no render requested (--gates-only)');
+    console.log(`${out.ok('gates passed')}; no render requested (--gates-only)`);
     return;
   }
-  for (const r of results) console.log(`${r.ok ? '✓' : '✗'} ${r.ratio}: ${r.finalOut}\n  qa: ${r.reportPath}`);
+  for (const r of results) console.log(`${r.ok ? out.ok('✓') : out.fail('✗')} ${r.ratio}: ${r.finalOut}\n  qa: ${r.reportPath}`);
   console.log(`used assets: ${[...usedAssetIds(props)].join(', ') || '(none)'}`);
   if (results.some((r) => !r.ok)) process.exit(1);
 }

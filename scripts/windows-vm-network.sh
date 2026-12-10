@@ -135,6 +135,13 @@ do_off() {
   log "Removed only the two managed TCP forwarders. Any other Serve/Funnel config on this host is unchanged."
 }
 
+# mark SGR WORD -> the two-space indent and a bracketed status word, painted on
+# a terminal (COLOR=1 forces); stripped it is exactly "  [WORD]". Green [OK];
+# red [FAIL] for an exposed bind or a forward to the wrong target; yellow [FAIL]
+# for something missing (no forward, service not answering). Printed straight
+# to stdout, never captured.
+mark() { printf '  '; ui_paint 1 "$1" "[$2]"; }
+
 do_status() {
   require_loopback
   require_tailscale
@@ -143,22 +150,22 @@ do_status() {
     IFS='|' read -r port bind name var <<<"$rec"
     target="127.0.0.1:$port"
     # 1. Docker/service bind is loopback (required for the forward to work).
-    if is_loopback "$bind"; then printf '  [OK]   %s bind %s is loopback\n' "$name" "${bind:-127.0.0.1}"
-    else printf '  [FAIL] %s bind %s is not loopback\n' "$name" "$bind"; err=1; fi
+    if is_loopback "$bind"; then mark 32 OK; printf '   %s bind %s is loopback\n' "$name" "${bind:-127.0.0.1}"
+    else mark '1;31' FAIL; printf ' %s bind %s is not loopback\n' "$name" "$bind"; err=1; fi
     # 2. The loopback endpoint actually answers.
     if "$CURL" -fsS -o /dev/null -m 5 "http://127.0.0.1:$port/" >/dev/null 2>&1 \
        || "$CURL" -sS -o /dev/null -m 5 "http://127.0.0.1:$port/" >/dev/null 2>&1; then
-      printf '  [OK]   %s answers on 127.0.0.1:%s\n' "$name" "$port"
+      mark 32 OK; printf '   %s answers on 127.0.0.1:%s\n' "$name" "$port"
     else
-      printf '  [FAIL] %s not answering on 127.0.0.1:%s (is the stack up?)\n' "$name" "$port"; err=1
+      mark '1;33' FAIL; printf ' %s not answering on 127.0.0.1:%s (is the stack up?)\n' "$name" "$port"; err=1
     fi
     # 3. Tailscale Serve forwards the tailnet port to that loopback endpoint.
     cur="$(forward_target "$port")"
-    if [[ "$cur" == "$target" ]]; then printf '  [OK]   Tailscale Serve forwards :%s → %s (tailnet-only)\n' "$port" "$target"
-    elif [[ -n "$cur" ]]; then printf '  [FAIL] Tailscale Serve forwards :%s → %s, expected %s\n' "$port" "$cur" "$target"; err=1
-    else printf '  [FAIL] no Tailscale Serve forward on :%s (run: make windows-vm-network)\n' "$port"; err=1; fi
+    if [[ "$cur" == "$target" ]]; then mark 32 OK; printf '   Tailscale Serve forwards :%s → %s (tailnet-only)\n' "$port" "$target"
+    elif [[ -n "$cur" ]]; then mark '1;31' FAIL; printf ' Tailscale Serve forwards :%s → %s, expected %s\n' "$port" "$cur" "$target"; err=1
+    else mark '1;33' FAIL; printf ' no Tailscale Serve forward on :%s (run: make windows-vm-network)\n' "$port"; err=1; fi
   done
-  if [[ $err -eq 0 ]]; then log "Windows VM network path OK: loopback services up, Tailscale Serve forwarders live."; else warn "Windows VM network path has problems (see [FAIL] above)."; fi
+  if [[ $err -eq 0 ]]; then ui_paint 1 36 '[agent-ops-kit]'; printf ' Windows VM network path '; ui_paint 1 '1;32' OK; printf ': loopback services up, Tailscale Serve forwarders live.\n'; else warn "Windows VM network path has problems (see [FAIL] above)."; fi
   return $err
 }
 

@@ -44,6 +44,26 @@ python3 hermes/skills/document-converter/scripts/doc2md.py \
 | `--max-bytes` | 1 GiB | Skip source files larger than this |
 | `--json` | off | Print a JSON report instead of a table |
 
+### Colour and machine output
+
+The human table is coloured on a terminal: only the status word is painted
+(green converted/up-to-date, cyan would-convert, yellow partial, unsupported,
+symlink and too-large, red encrypted, scanned and error), after padding, so
+columns line up and stripping the escapes gives the plain text exactly. Error
+lines on stderr get a red `doc2md:` prefix. stdout and stderr decide
+separately:
+
+- `COLOR=1` forces colour, `COLOR=0` turns it off.
+- Otherwise any non-empty `NO_COLOR`, or `TERM=dumb`, turns it off.
+- Otherwise colour is on only when that stream is a terminal, so piped or
+  redirected output is plain.
+
+`--json` is the machine interface. With it, neither stdout nor stderr is ever
+coloured, even with `COLOR=1` or on a terminal, so the report always parses
+with `json.loads` and captured diagnostics (for example in `knowledge-apply`
+errors) stay plain. Converted Markdown files are never coloured. Exit codes are
+the same with or without colour.
+
 ## What it handles
 
 | Input | How | Result |

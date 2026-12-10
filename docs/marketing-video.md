@@ -97,9 +97,30 @@ installed or used here.
 ## Tests
 
 ```bash
-make test-marketing-video                    # HyperFrames builder/gate tests + dispatcher tests (no render)
-ENGINE=remotion make test-marketing-video    # legacy lane unit tests
+make test-marketing-video                    # HyperFrames builder/gate tests + dispatcher tests + render/gate colour tests (no render)
+ENGINE=remotion make test-marketing-video    # legacy lane unit tests (the dispatcher and colour steps still run)
 ```
+
+`make test-marketing-video` runs three steps, each under its own heading:
+`scripts/marketing-video.sh test` (the `ENGINE` lane's Node suite),
+`scripts/test_marketing_video.sh` (dispatcher) and
+`scripts/tests/test_node_marketing_colour.py` (verbose unittest). The colour
+test checks that `render-campaign.mjs` paints only its `== ... ==` headings,
+the `✓`/`✗` markers, the `✓ passed` gate line and the `gates passed` prefix
+of the `--gates-only` line, and the `!` warning label, per stream, through
+`scripts/term_style.mjs` (same rule as `scripts/term_style.py`: `COLOR=1/0`,
+non-empty `NO_COLOR`, `TERM=dumb`, else TTY); that stripping the escapes gives
+the plain output; that written files, provenance/manifest JSON and the
+renderer's log bytes are identical with colour on or off; and that the
+renderer child gets `NO_COLOR=1` and `COLOR=0`. It runs the real entry point
+with `--gates-only` on the sample and on the unlicensed fixture, and the
+render-log boundary against a stub `hyperframes` CLI in a temp copy of the
+layout, so no browser, network or real render is used. Without Node 22+ the
+Node classes skip (ffmpeg is also needed for the tone and existing-suite
+classes); the `run()` deadline tests need only `sh` and `sleep`. The
+render-log boundary test also skips when the temp root (`TMPDIR`) is longer
+than 40 characters, since the renderer's Chrome socket path would overflow. CI installs
+Node 24 and ffmpeg and fails before the tests if either is missing.
 
 ## Known limits
 

@@ -147,8 +147,8 @@ class ActivateTest(unittest.TestCase):
         (self.home / "profiles" / name / "knowledge").mkdir()
 
     def run_cmd(self, *args, env=None, stdin=subprocess.DEVNULL):
-        e = {k: v for k, v in os.environ.items()
-             if not k.startswith(("HERMES_", "_HERMES_", "STUB_"))}
+        e = {k: v for k, v in os.environ.items()  # inherited COLOR/NO_COLOR would restyle asserted output
+             if not k.startswith(("HERMES_", "_HERMES_", "STUB_")) and k not in ("COLOR", "NO_COLOR")}
         e.update(PATH=f"{self.bin}:/usr/bin:/bin", HERMES_HOME=str(self.home),
                  HOME=str(self.tmp), SPECIALIST_PROC_ROOT=str(self.proc))
         e.update(env or {})

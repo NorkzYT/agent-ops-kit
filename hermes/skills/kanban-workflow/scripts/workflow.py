@@ -3401,6 +3401,70 @@ def parser() -> argparse.ArgumentParser:
     return p
 
 
+# ------------------------------------------------------------ human colour ---
+# Display only, for the human `status` lines (make workflow-status). A Line is the
+# plain line (a str: what JSON serialises) with its colour spans kept beside it, so
+# only show_outcome can add escapes, and only when stdout itself is a terminal.
+# COLOR=1 never forces colour here: these lines reach agents through pipes and
+# captures, which must get the plain bytes. COLOR=0, NO_COLOR (any non-empty
+# value) or TERM=dumb turn it off on a terminal too. `gate` lines are never
+# coloured, on a terminal or not: gate stdout is a protected stream (the op ledger
+# stores it, `sync` compares it), so gate builds plain str lines only. Inline on
+# purpose: the deployed skill (apply-dev-workflow.py SKILL_FILES) gains no file.
+
+SGR = {"ok": "32", "fail": "1;31", "warn": "33", "busy": "36", "hint": "2"}
+
+
+class Line(str):
+    """A plain text line built from parts: str, or (text, tone) with a SGR tone."""
+
+    def __new__(cls, *parts):
+        spans = tuple((p, None) if isinstance(p, str) else (str(p[0]), p[1]) for p in parts)
+        line = super().__new__(cls, "".join(t for t, _ in spans))
+        line.spans = spans
+        return line
+
+    def painted(self) -> str:
+        return "".join(f"\x1b[{SGR[tone]}m{t}\x1b[0m" if tone in SGR and t else t for t, tone in self.spans)
+
+
+def human_colour(stream) -> bool:
+    env = os.environ
+    if env.get("COLOR", "") == "0" or env.get("NO_COLOR") or env.get("TERM", "") == "dumb":
+        return False
+    try:
+        return bool(stream.isatty())
+    except (AttributeError, ValueError):
+        return False
+
+
+def padded(value, width: int, tone: Optional[str]) -> tuple:
+    """(value, tone) and its plain padding: the same characters as f"{value:<{width}}" (which
+    it calls, errors included), the column aligned and the pad uncoloured."""
+    full = format(value, f"<{width}")
+    core = len(str(value)) if full.startswith(str(value)) else len(full)
+    return (full[:core], tone), full[core:]
+
+
+def status_tone(status) -> Optional[str]:
+    return {"done": "ok", "running": "busy", "blocked": "fail", "archived": "hint",
+            "todo": "warn", "ready": "warn", "triage": "warn"}.get(str(status or ""))
+
+
+def state_tone(state) -> Optional[str]:
+    s = str(state or "")
+    if s.endswith(("_FAILED", "_BLOCKED", "_DONE_WITHOUT_EVIDENCE")) or s in ("CHANGES_REQUESTED", "FIX_REQUIRED"):
+        return "fail"
+    if s.endswith("_PASSED") or s in ("SHA_PUSHED", "REVIEW_APPROVED", "VALIDATED", "COMPLETE", "ROUND_DONE",
+                                      "IMPLEMENTATION_HANDOFF"):
+        return "ok"
+    if s.endswith("_VALIDATING") or s in ("CODING", "IN_REVIEW", "REPORTING"):
+        return "busy"
+    if s.startswith("WAITING") or s.endswith(("_QUEUED", "_WAITING_FOR_SHA")):
+        return "warn"
+    return None
+
+
 def emit(result) -> None:
     print(json.dumps(result, indent=2))
 
@@ -3446,7 +3510,9 @@ def run_command(args, run: Runner, git: GitRunner) -> tuple:
         extra = f"  {r['commit'][:12]}" if r.get("commit") else ""
         if r.get("transport"):
             extra += f"  [peer {r['peer']} run {r['run_id'] or '-'}]"
-        lines.append(f"{r['id']}  {r['status']:<8} {r['state']:<22} {r['assignee'] or '-':<16} {r['title']}{extra}")
+        lines.append(Line(f"{r['id']}  ", *padded(r["status"], 8, status_tone(r["status"])), " ",
+                          *padded(r["state"], 22, state_tone(r["state"])),
+                          f" {r['assignee'] or '-':<16} {r['title']}{extra}"))
     return 0, "text", lines
 
 
@@ -3482,8 +3548,9 @@ def show_outcome(code: int, kind: str, out) -> int:
     if kind == "json":
         emit(out)
     elif kind == "text":
+        colour = human_colour(sys.stdout)
         for line in out:
-            print(line)
+            print(line.painted() if colour and isinstance(line, Line) else line)
     elif kind == "error":
         print(f"kanban-workflow: {out}", file=sys.stderr)
     return code

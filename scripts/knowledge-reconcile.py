@@ -62,6 +62,13 @@ def _load_classify():
 
 kc = _load_classify()
 SafetyError = kc.SafetyError
+style = kc.style                 # scripts/term_style.py rule, per stream; human lines only
+
+
+def log(msg: str, level: str = "") -> None:
+    s = style(sys.stderr)
+    tag = s.hint("[knowledge-reconcile]") + ({"warn": s.warn, "error": s.fail}[level](f"[{level}]") if level else "")
+    print(f"{tag} {msg}", file=sys.stderr)
 
 
 @dataclass
@@ -131,7 +138,7 @@ def candidates_for(orphans: List[Orphan], corpus: "km.Corpus", lib: "km.Library"
             o.note = f"fewer than {km.MIN_TOKENS} words of text: cannot be matched by content"
     if not live or not files:
         return
-    print(f"[knowledge-reconcile] fingerprinting {len(files)} library file(s)", file=sys.stderr)
+    log(f"fingerprinting {len(files)} library file(s)")
     fps = lib.fingerprints(files)
     for o in live:
         target = by_key[(o.profile, o.staged)].fp
@@ -242,41 +249,47 @@ def write_report(s, orphans, imported, multi, decisions, applied: bool, report: 
     return path, appr
 
 
+def _count(c, n: int) -> str:
+    return c.warn(str(n)) if n else c.ok(str(n))
+
+
 def print_report(s, orphans, imported, multi, decisions, applied, rpath, apath, manifests) -> None:
     shq = kc.shq
+    c = style()
     print()
-    print("== knowledge reconcile report ==")
-    print("mode: " + ("APPLY (approved lines appended; nothing staged, synced or deleted)" if applied
-                      else "PROPOSAL (nothing was changed)"))
+    print(c.head("== knowledge reconcile report =="))
+    print("mode: " + (c.warn("APPLY") + " (approved lines appended; nothing staged, synced or deleted)" if applied
+                      else c.ok("PROPOSAL") + " (nothing was changed)"))
     print(f"library: {s.books} (read-only)   staged: {s.kroot}")
     print()
-    print(f"Staged without a manifest source ({len(orphans)}): files no book-list line stages "
+    print(f"{c.head('Staged without a manifest source')} ({_count(c, len(orphans))}): files no book-list line stages "
           "from an existing library path")
     for o in orphans:
-        print(f"- {o.profile}: {o.staged}")
+        print(f"- {o.profile}: {c.head(o.staged)}")
         print(f"    why: {o.reason}")
         if o.note:
-            print(f"    note: {o.note}")
-        for c in o.candidates:
-            listed = f", listed in: {', '.join(c.listed_in)}" if c.listed_in else ""
-            where = "refresh updates this same file" if c.same_file else \
-                f"refresh would ALSO stage {c.stages_to} (second copy)"
-            print(f"    candidate: {c.source}  ({c.evidence} {c.score:.2f}; {where}{listed})")
+            print(f"    {c.hint('note:')} {o.note}")
+        for cand in o.candidates:
+            listed = f", listed in: {', '.join(cand.listed_in)}" if cand.listed_in else ""
+            where = "refresh updates this same file" if cand.same_file else \
+                c.warn(f"refresh would ALSO stage {cand.stages_to} (second copy)")
+            print(f"    {c.ok('candidate:')} {cand.source}  ({cand.evidence} {cand.score:.2f}; {where}{listed})")
             if not applied:
-                print("      approve: make knowledge-reconcile APPLY=1 APPROVE=" + shq(f"{o.profile}={c.source}"))
+                print(f"      {c.step('approve:')} make knowledge-reconcile APPLY=1 APPROVE="
+                      + shq(f"{o.profile}={cand.source}"))
         if len(o.candidates) > 1:
-            print("    several candidates: pick one canonical source yourself (none is chosen)")
+            print("    " + c.warn("several candidates:") + " pick one canonical source yourself (none is chosen)")
         elif not o.candidates and not o.note:
-            print("    no library file with exact/strong evidence: nothing to link (nothing is deleted)")
+            print("    " + c.hint("no library file with exact/strong evidence: nothing to link (nothing is deleted)"))
     print()
-    print(f"Already imported, source not linked ({len(imported)}): library books no book list includes "
+    print(f"{c.head('Already imported, source not linked')} ({_count(c, len(imported))}): library books no book list includes "
           "whose text is already staged")
     for sm in imported:
-        print(f"- {sm.source}   [{sm.state}]")
+        print(f"- {c.head(sm.source)}   [{c.warn(sm.state) if sm.state == 'partially-imported' else sm.state}]")
         for m in sm.matches:
             print(f"    owner: {m.describe()}")
         if sm.review:
-            print(f"    reconciliation review: {', '.join(sm.review)} (owners are reported, never chosen)")
+            print(f"    {c.warn('reconciliation review:')} {', '.join(sm.review)} (owners are reported, never chosen)")
         if all(m.linked_by for m in sm.matches):
             print("    already linked through the source above; nothing to classify or re-ingest. To stop listing it:")
             ignore = os.path.relpath(s.ignore_file, ROOT) if Path(s.ignore_file).resolve().is_relative_to(ROOT) \
@@ -285,27 +298,28 @@ def print_report(s, orphans, imported, multi, decisions, applied, rpath, apath, 
         else:
             print("    a matching staged file has no source: see its candidates above")
     print()
-    print(f"Listed in several book lists ({len(multi)}): policy is one canonical profile per book; keep a "
+    print(f"{c.head('Listed in several book lists')} ({_count(c, len(multi))}): policy is one canonical profile per book; keep a "
           "second one only with an explicit secondary approval. Reported only: nothing is changed or removed")
     for o in multi:
         print(f"- {o['source']}: {', '.join(o['profiles'])}")
     if decisions:
         print()
-        print("Approvals:")
+        print(c.head("Approvals:"))
         for d in decisions:
-            print(f"- {d.profile}={d.source}   action: {d.action}" + (f"   note: {d.note}" if d.note else ""))
+            act = c.fail(d.action) if d.error else c.ok(d.action) if d.action in ("linked", "would-link") else c.hint(d.action)
+            print(f"- {d.profile}={d.source}   action: {act}" + (f"   note: {d.note}" if d.note else ""))
             if d.secondary_reason:
                 print(f"    secondary profile (approved): {d.secondary_reason}")
     print()
-    print(f"report: {rpath}")
-    print(f"approvals template: {apath}")
+    print(f"{c.head('report:')} {rpath}")
+    print(f"{c.head('approvals template:')} {apath}")
     linked = sorted({d.profile for d in decisions if d.action == "linked"})
     if linked:
-        print("Next: review `git diff hermes/profiles`; then (not run automatically):")
+        print(c.step("Next:") + " review `git diff hermes/profiles`; then (not run automatically):")
         for p in linked:
             print(f"  make knowledge-refresh NAME={p}     then /learn in `hermes -p {p} chat` only if it reports updated")
     elif not applied:
-        print("Nothing was changed. To link a source, approve it explicitly:")
+        print(c.ok("Nothing was changed.") + " " + c.step("To link a source, approve it explicitly:"))
         print("  make knowledge-reconcile APPLY=1 APPROVE='<profile>=<library path>'   (or APPROVALS=<file>)")
 
 
@@ -362,7 +376,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         return run(argv)
     except SafetyError as exc:
-        print(f"[knowledge-reconcile][error] {exc}", file=sys.stderr)
+        log(str(exc), "error")
         return 1
 
 

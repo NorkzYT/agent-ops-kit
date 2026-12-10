@@ -27,6 +27,8 @@ import { run } from './lib/proc.mjs';
 import { startServer } from './lib/server.mjs';
 import { PROJECT_OPTIONS, projectArgs, projectTarget } from './lib/project.mjs';
 import { assertLoopbackTarget } from './lib/target.mjs';
+import { impeccableAdvisoryNote, impeccableHeader, impeccableScanLine, isScanError, scanErrorLine } from './lib/status.mjs';
+import { style } from './lib/term-style.mjs';
 
 const require = createRequire(import.meta.url);
 const TARGET = `${{ linux: 'linux', darwin: 'darwin', win32: 'windows' }[process.platform]}-${process.arch}`;
@@ -147,23 +149,19 @@ async function main() {
   }
   const summary = { tool: 'impeccable', project: project?.root, shimVersion: eng.shimVersion, engineVersion: eng.version, engineSha256: eng.sha256, scans: scans.map(({ stdout, sarif, ...s }) => s) };
   writeNew(path.join(outDir, SUMMARY_FILE), JSON.stringify(summary, null, 2));
-  console.log(`impeccable ${eng.shimVersion} (engine ${eng.version}, sha256 ${eng.sha256.slice(0, 12)}...) ADVISORY -> ${path.relative(process.cwd(), outDir) || '.'}:`);
+  const styles = { out: style(process.stdout), err: style(process.stderr) };
+  console.log(impeccableHeader(styles.out, eng, outDir));
   let errors = 0;
   for (const s of scans) {
-    const label = s.kind === 'file' ? `file scan [${files.join(' ')}]` : `rendered ${s.page}`;
-    if (s.outcome === 'scan-error' || s.outcome === 'unexpected-exit') {
-      errors += 1;
-      console.error(`  SCAN ERROR ${label}: detector exit ${s.code} (${s.outcome}); this is not a clean result. ${s.stderr.trim().split('\n').slice(-3).join(' | ')}`);
-    } else {
-      const ids = [...new Set(s.findings.map((f) => f.ruleId))];
-      console.log(`  ${label}: ${s.outcome}, ${s.findings.length} finding(s)${ids.length ? ` [${ids.join(', ')}]` : ''}`);
-    }
+    if (isScanError(s)) errors += 1;
+    const { stream, line } = impeccableScanLine(styles, s, files);
+    (stream === 'stderr' ? console.error : console.log)(line);
   }
   if (errors) return 1;
-  console.log('  Findings are advisory and do not fail this run.');
+  console.log(impeccableAdvisoryNote(styles.out));
   return 0;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  main().then((c) => { process.exitCode = c; }, (err) => { console.error(`impeccable SCAN ERROR: ${err.message}`); process.exitCode = 1; });
+  main().then((c) => { process.exitCode = c; }, (e) => { console.error(scanErrorLine(style(process.stderr), 'impeccable', e.message)); process.exitCode = 1; });
 }

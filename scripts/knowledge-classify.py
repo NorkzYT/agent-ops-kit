@@ -95,6 +95,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -111,6 +112,43 @@ import knowledge_taxonomy as kt  # noqa: E402  (broad-family consolidation of pr
 import knowledge_review as kr  # noqa: E402  (Markdown review + offline HTML workspace)
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import model_floor as mf  # noqa: E402  (GPT model floor: 6.1+, Terra or higher)
+
+
+_TERM_STYLE_PATH = Path(__file__).resolve().parent / "term_style.py"
+_style_lock = threading.Lock()
+
+
+def _term_style():
+    """scripts/term_style.py, loaded by path (works under -I and when this file is itself loaded by path).
+
+    Publish only a fully executed module: a failed load must not leave a half-built "term_style" in
+    sys.modules, and worker threads must never see one mid-execution. setdefault keeps the first
+    published module if another loader got there first."""
+    with _style_lock:
+        mod = sys.modules.get("term_style")
+        if mod is None:
+            spec = importlib.util.spec_from_file_location("term_style", _TERM_STYLE_PATH)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)  # type: ignore[union-attr]
+            mod = sys.modules.setdefault("term_style", mod)
+        return mod
+
+
+def style(stream=None):
+    """Painter for human lines on ``stream`` (default stdout); display only, never for JSON or files."""
+    return _term_style().Style(stream or sys.stdout)
+
+
+def log(msg: str, level: str = "") -> None:
+    """One human progress/diagnostic line on stderr: [knowledge-classify][level] msg."""
+    s = style(sys.stderr)
+    tag = s.hint("[knowledge-classify]") + ({"warn": s.warn, "error": s.fail}[level](f"[{level}]") if level else "")
+    print(f"{tag} {msg}", file=sys.stderr)
+
+
+def child_env(base: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Environment for a captured child: COLOR=0 so a forced COLOR=1 never puts escapes in parsed or reported text."""
+    return dict(os.environ if base is None else base, COLOR="0")
 
 DEFAULT_MODEL = "gpt-6.1-terra"         # Terra default; v1 benchmark (docs/benchmarks/knowledge-classify/) chose gpt-5.6-terra; no Opus needed
 # CLIProxyAPI reasoning efforts the classifier may request (top-level reasoning_effort).
@@ -170,7 +208,7 @@ def env_value(key: str, default: str = "") -> str:
     env_file = os.environ.get("ENV_FILE") or str(ROOT / ".env")
     try:
         out = subprocess.run(["bash", str(ROOT / "scripts" / "envval.sh"), key, env_file],
-                             capture_output=True, text=True, timeout=10, check=False).stdout.strip()
+                             capture_output=True, text=True, timeout=10, check=False, env=child_env()).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         out = ""
     return out or default
@@ -341,8 +379,8 @@ def safe_rel(s: Settings, rel: str) -> Path:
 
 
 def uncategorized(s: Settings) -> List[str]:
-    env = dict(os.environ, BOOKS_ROOT=str(s.books), PROFILES_DIR=str(s.profiles_dir),
-               KNOWLEDGE_IGNORE=str(s.ignore_file), KNOWLEDGE_ROOT=str(s.kroot))
+    env = child_env(dict(os.environ, BOOKS_ROOT=str(s.books), PROFILES_DIR=str(s.profiles_dir),
+                         KNOWLEDGE_IGNORE=str(s.ignore_file), KNOWLEDGE_ROOT=str(s.kroot)))
     env.setdefault("HERMES_HOME", str(Path.home() / ".hermes"))
     proc = subprocess.run(["bash", str(ROOT / "scripts" / "knowledge-refresh.sh"), "--uncategorized"],
                           capture_output=True, env=env, check=False)
@@ -410,7 +448,8 @@ def stage(s: Settings, rel: str, src: Path) -> Staged:
     if s.convert and any(f.suffix.lower() in (".epub", ".pdf") for f in files):
         dest.mkdir(parents=True, exist_ok=True)
         proc = subprocess.run([sys.executable, str(s.doc2md), "--source", str(books_coll), "--dest", str(dest),
-                               "--json", "--", rest], capture_output=True, text=True, check=False)
+                               "--json", "--", rest], capture_output=True, text=True, check=False,
+                              env=child_env())
         try:
             report = json.loads(proc.stdout)
         except ValueError:
@@ -641,8 +680,8 @@ def make_backends(s: Settings) -> Tuple[Optional[Backend], Optional[Backend]]:
             raise SafetyError("OLLAMA_BASE_URL is not loopback and its host is not in KNOWLEDGE_LOCAL_HOSTS — "
                               "refusing to treat it as local")
         else:
-            print("[knowledge-classify][warn] OLLAMA_BASE_URL is not loopback and its host is not in "
-                  "KNOWLEDGE_LOCAL_HOSTS; private sources will be skipped", file=sys.stderr)
+            log("OLLAMA_BASE_URL is not loopback and its host is not in "
+                "KNOWLEDGE_LOCAL_HOSTS; private sources will be skipped", "warn")
     cloud = None
     if s.classifier == "cliproxy":
         cloud = Backend("cliproxy", s.base_url, s.model, key=env_value("CLIPROXY_API_KEY"), timeout=s.timeout,
@@ -830,7 +869,7 @@ def complete_proposals(s: Settings, items: Sequence["Item"], profiles: Dict[str,
         try:
             answer = backend.complete(build_spec_messages(name, str(spec.get("purpose", "")), titles, profiles))
         except ClassifierError as exc:
-            print(f"[knowledge-classify][warn] spec completion for {name!r} failed: {exc}", file=sys.stderr)
+            log(f"spec completion for {name!r} failed: {exc}", "warn")
             continue
         specs[name] = merge_spec(spec, parse_spec_answer(answer, allowed))
     return specs
@@ -1101,8 +1140,9 @@ def stage_one(s: Settings, profile: str, rel: str) -> Tuple[int, str]:
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as tf:
         tf.write(rel + "\n")
     try:
-        env = dict(os.environ, BOOKS_ROOT=str(s.books), KNOWLEDGE_ROOT=str(s.kroot),
-                   KNOWLEDGE_MANIFEST=tf.name, DOC2MD=str(s.doc2md), KNOWLEDGE_CONVERT="1" if s.convert else "0")
+        env = child_env(dict(os.environ, BOOKS_ROOT=str(s.books), KNOWLEDGE_ROOT=str(s.kroot),
+                             KNOWLEDGE_MANIFEST=tf.name, DOC2MD=str(s.doc2md),
+                             KNOWLEDGE_CONVERT="1" if s.convert else "0"))
         p = subprocess.run(["bash", str(ROOT / "scripts" / "knowledge-stage.sh"), profile],
                            capture_output=True, text=True, env=env, check=False)
         return p.returncode, (p.stderr.strip().splitlines() or [""])[-1][:300]
@@ -1242,13 +1282,30 @@ def write_report(s: Settings, items: List[Item], applied: bool, report: Optional
     return Artifacts(path, appr, plan_path, md, html)
 
 
+_STATUS_TOKEN = {"proposed": "ok", "approved": "ok", "already-imported": "hint", "skipped": "hint",
+                 "needs-review": "warn", "error": "fail"}
+_ACTION_TOKEN = {"assigned": "ok", "would-assign": "ok", "already-listed": "hint", "none": "hint",
+                 "refused": "fail", "failed": "fail"}
+
+
+def _paint_status(c, status: str, text: Optional[str] = None) -> str:
+    tok = _STATUS_TOKEN.get(status)
+    return getattr(c, tok)(text or status) if tok else (text or status)
+
+
+def _paint_action(c, action: str) -> str:
+    tok = _ACTION_TOKEN.get(action)
+    return getattr(c, tok)(action) if tok else action
+
+
 def print_report(s: Settings, items: List[Item], applied: bool, approved_only: bool,
                  art: Artifacts, profiles: Dict[str, Profile],
                  taxonomy: Optional[Dict[str, object]] = None) -> None:
     rpath, apath = art.report, art.approvals
+    c = style()
     print()
-    print("== knowledge classification report ==")
-    mode = "APPLY" if applied else "DRY-RUN (no book list or data/knowledge changes)"
+    print(c.head("== knowledge classification report =="))
+    mode = c.warn("APPLY") if applied else c.ok("DRY-RUN") + " (no book list or data/knowledge changes)"
     who = "none (approvals only)" if approved_only else {
         "cliproxy": f"cliproxy:{s.model}/{s.effort}", "local": f"local:{s.local_model}"}.get(s.classifier, "none")
     print(f"mode: {mode}   classifier: {who}   threshold: {s.threshold}")
@@ -1259,10 +1316,11 @@ def print_report(s: Settings, items: List[Item], applied: bool, approved_only: b
         print("\nNo uncategorized sources.")
     for i in items:
         print()
-        print(f"- {i.source}")
+        print(f"- {c.head(i.source)}")
         target = i.approved_profile or i.profile or "-"
         conf = "-" if i.confidence is None else f"{i.confidence:.2f}"
-        print(f"    status: {i.status}   profile: {target}   confidence: {conf}   action: {i.action}")
+        print(f"    status: {_paint_status(c, i.status)}   profile: {target}   confidence: {conf}   "
+              f"action: {_paint_action(c, i.action)}")
         if i.owners:
             print(f"    owners: {', '.join(i.owners)}" + ("   (several: reconciliation review, none chosen)"
                                                          if len(i.owners) > 1 else ""))
@@ -1282,23 +1340,24 @@ def print_report(s: Settings, items: List[Item], applied: bool, approved_only: b
         if i.rationale:
             print(f"    rationale: {i.rationale}")
         if i.review_reasons:
-            print(f"    needs_review: {', '.join(i.review_reasons)}")
+            print(f"    {c.warn('needs_review:')} {', '.join(i.review_reasons)}")
         if i.stage_problems:
-            print(f"    staging: {'; '.join(i.stage_problems)}")
+            print(f"    {c.warn('staging:')} {'; '.join(i.stage_problems)}")
         if i.secondary_reason:
             print(f"    secondary profile (approved): {i.secondary_reason}")
         if i.action_note:
-            print(f"    note: {i.action_note}")
+            print(f"    {(c.fail if i.error else c.hint)('note:')} {i.action_note}")
     print()
     counts: Dict[str, int] = {}
     for i in items:
         counts[i.status] = counts.get(i.status, 0) + 1
-    print("summary: " + (", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "nothing to do"))
+    print(c.head("summary:") + " " + (", ".join(_paint_status(c, k, f"{k}={v}") for k, v in sorted(counts.items()))
+                                      or "nothing to do"))
     plan = art.plan
     n_assign = sum(1 for i in items if kp.default_decision(i.status, i.needs_review, i.action) == "assign")
     n_review = sum(1 for i in items if kp.default_decision(i.status, i.needs_review, i.action) == "review")
     proposals = sorted({i.new_profile["name"] for i in items if i.new_profile})
-    print(f"plan: {plan}   ({n_assign} assign, {n_review} review"
+    print(f"{c.head('plan:')} {plan}   ({n_assign} assign, {c.warn(f'{n_review} review') if n_review else '0 review'}"
           + (f"; new profile proposals: {', '.join(proposals)}" if proposals else "") + ")")
     fams = (taxonomy or {}).get("families") or {}
     if fams:
@@ -1307,7 +1366,7 @@ def print_report(s: Settings, items: List[Item], applied: bool, approved_only: b
             print(f"  {name}{' (existing)' if f.get('existing') else ''} <- {', '.join(f.get('aliases') or [])}")
     elif not approved_only:
         print("taxonomy: no overlapping proposals to consolidate")
-    print("artifacts:")
+    print(c.head("artifacts:"))
     print(f"  report (JSON):          {rpath}")
     print(f"  plan (the authority):   {plan}")
     print(f"  review (Markdown):      {art.markdown}")
@@ -1315,17 +1374,17 @@ def print_report(s: Settings, items: List[Item], applied: bool, approved_only: b
     print(f"  approvals (legacy):     {apath}")
     done = sorted({i.approved_profile or i.profile for i in items if i.action == "assigned"})
     if applied and done:
-        print("Next: review `git diff hermes/profiles`, then sync and learn (not run automatically):")
+        print(c.step("Next:") + " review `git diff hermes/profiles`, then sync and learn (not run automatically):")
         for p in done:
             print(f"  make knowledge-refresh NAME={p}     then in `hermes -p {p} chat`:  /learn")
         return
-    print("Next (reviewed plan; one command stages, references, installs and learns):")
+    print(c.step("Next") + " (reviewed plan; one command stages, references, installs and learns):")
     print(f"  1. read {art.markdown.name} or open {art.html.name} in a browser; edit decisions there and export,")
     print(f"     or edit {plan.name} directly: every decision assign (with profile), skip or existing;")
     print("     approve a new profile only by filling its spec and setting approved: true")
     print(f"  2. make knowledge-apply PLAN={shq(str(plan))} DRY_RUN=1")
     print(f"  3. make knowledge-apply PLAN={shq(str(plan))} APPROVE=1")
-    print("Legacy (profile-local copy, no plan): make knowledge-classify APPLY=1 assigns the `proposed` items;")
+    print(c.hint("Legacy") + " (profile-local copy, no plan): make knowledge-classify APPLY=1 assigns the `proposed` items;")
     print(f"  APPROVED_ONLY=1 APPROVALS={shq(str(apath))} assigns the mappings you uncomment there.")
 
 
@@ -1473,8 +1532,7 @@ def run(argv: Optional[Sequence[str]] = None) -> int:
                                   action_note="not an uncategorized library source (already listed, ignored or not a book)"))
         todo = [r for r in chosen if r in pending_set]
         if todo:
-            print(f"[knowledge-classify] checking {len(todo)} source(s) against staged knowledge in {s.kroot}",
-                  file=sys.stderr)
+            log(f"checking {len(todo)} source(s) against staged knowledge in {s.kroot}")
         content: Dict[str, km.SourceMatch] = {}
         for rel in todo:
             sm = km.match_source(lib, corpus, rel)
@@ -1484,16 +1542,16 @@ def run(argv: Optional[Sequence[str]] = None) -> int:
                 content[rel] = sm
         todo = [r for r in todo if r in content]
         if len(todo) > s.limit:
-            print(f"[knowledge-classify] {len(todo)} sources; classifying the first {s.limit} (--limit)", file=sys.stderr)
+            log(f"{len(todo)} sources; classifying the first {s.limit} (--limit)")
             todo = todo[:s.limit]
         cloud, local = make_backends(s)
         backends = (cloud, local)
         private_entries = private_policy(s.private_file)
         if todo and s.library_exempt:
-            print(f"[knowledge-classify] {s.exemption_note}: privacy-detector hits in a book do not keep it "
-                  f"from {s.base_url}; paths in {s.private_file} stay local", file=sys.stderr)
+            log(f"{s.exemption_note}: privacy-detector hits in a book do not keep it "
+                f"from {s.base_url}; paths in {s.private_file} stay local")
         for rel in todo:
-            print(f"[knowledge-classify] {rel}", file=sys.stderr)
+            log(rel)
             items.append(classify_item(s, rel, profiles, cloud, local, private_entries, content[rel]))
 
     # Deterministic taxonomy layer: post-parse, pre-plan; it only ever yields needs-review items.
@@ -1521,7 +1579,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         return run(argv)
     except SafetyError as exc:
-        print(f"[knowledge-classify][error] {exc}", file=sys.stderr)
+        log(str(exc), "error")
         return 1
 
 

@@ -93,7 +93,14 @@ tclean() {
   done
   printf '%s' "$out"
 }
-die2() { echo "$(tclean "$*")" >&2; exit 2; }
+# Diagnostics on stderr get a colour label only when stderr is a terminal (lib.sh ui_paint;
+# COLOR=0, NO_COLOR and TERM=dumb still disable, COLOR=1 never colours a pipe or file). The
+# painted text is tclean'd first, so the only escape codes are these. The stdout report (tab
+# separated, checked delivery, --json) is never painted.
+# shellcheck source=lib.sh
+. "$ROOT/scripts/lib.sh"
+st_paint() { if [[ -t "$1" ]]; then ui_paint "$@"; else printf '%s' "$3"; fi; }
+die2() { { st_paint 2 '1;31' "$(tclean "$*")"; echo; } >&2; exit 2; }
 
 SRC=""
 SRC_GIVEN=0
@@ -116,7 +123,7 @@ done
 [[ -n "$CMD" ]] || { echo "usage: $0 status|check|apply [--src DIR] [--patches DIR] [--manifest FILE] [--json]" >&2; exit 2; }
 [[ -n "$MANIFEST" ]] || MANIFEST="$PATCHES/manifest.json"
 command -v python3 >/dev/null || die2 "python3 not found (needed to parse and simulate patches)"
-refuse() { echo "refused: $(tclean "$*")" >&2; exit 3; }
+refuse() { { st_paint 2 '1;31' "refused:"; echo " $(tclean "$*")"; } >&2; exit 3; }
 
 # Installed-runtime candidates, most trusted first. A profile session runs with
 # HERMES_HOME=<root>/profiles/<name> and HOME=$HERMES_HOME/home, so neither alone finds it.
@@ -187,7 +194,7 @@ fi
 if [[ -n "$ENV_UNSUPPORTED" ]]; then
   [[ "$CMD" == "apply" ]] && refuse "$ENV_UNSUPPORTED; the installed runtime's identity is unverified, apply is disabled"
   [[ "$SRC_GIVEN" == "1" ]] || refuse "$ENV_UNSUPPORTED; the default installed runtime is unknown, pass --src"
-  echo "warning: $(tclean "$ENV_UNSUPPORTED")" >&2
+  { st_paint 2 33 "warning:"; echo " $(tclean "$ENV_UNSUPPORTED")"; } >&2
 fi
 
 if [[ "$SRC_GIVEN" == "0" ]]; then

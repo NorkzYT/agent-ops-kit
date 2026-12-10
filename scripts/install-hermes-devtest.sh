@@ -20,6 +20,14 @@
 # trusted install whose profiles are runnable exists; today nothing can satisfy that.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=lib.sh
+. "$ROOT/scripts/lib.sh"
+# st_paint FD SGR TEXT: lib.sh ui_paint, but only when FD is a terminal (COLOR=0, NO_COLOR and
+# TERM=dumb still disable). COLOR=1 never puts escape codes into a pipe or file, so the bytes
+# tests and callers read stay plain. Status labels only; the check-config JSON is never painted.
+st_paint() { if [[ -t "$1" ]]; then ui_paint "$@"; else printf '%s' "$3"; fi; }
+ok()  { st_paint 1 32 "$1"; }
+bad() { st_paint 1 '1;31' "$1"; }
 RUNNER="$ROOT/hermes/libexec/hermes-devtest-runner"
 PROFILES="$ROOT/hermes/devtest/profiles.example.json"
 DEST_RUNNER="${HERMES_DEVTEST_DEST_RUNNER:-/usr/local/libexec/hermes-devtest-runner}"
@@ -49,13 +57,13 @@ if [[ "$CMD" == "status" ]]; then
   if [[ -f "$DEST_RUNNER" ]]; then
     echo "installed runner:  $DEST_RUNNER ($(digest "$DEST_RUNNER")) $(stat -c '%U:%G %a' "$DEST_RUNNER")"
   else
-    echo "installed runner:  missing"; rc=1
+    printf 'installed runner:  '; bad missing; echo; rc=1
   fi
   if [[ -f "$DEST_PROFILES" ]]; then
     pinned="$("$PY" -I -S -c 'import json,sys; print(json.load(open(sys.argv[1]))["helper_sha256"])' "$DEST_PROFILES" 2>/dev/null || echo unreadable)"
     echo "profile file:      $DEST_PROFILES $(stat -c '%U:%G %a' "$DEST_PROFILES") pins $pinned"
     if [[ -f "$DEST_RUNNER" ]] && check_out="$("$PY" -I -S "$DEST_RUNNER" check-config 2>/dev/null)"; then
-      echo "trusted config:    runnable (every profile's isolation design is implemented and installable)"
+      printf 'trusted config:    '; ok runnable; echo " (every profile's isolation design is implemented and installable)"
     else
       detail="$(printf '%s' "${check_out:-}" | "$PY" -I -S -c '
 import json, sys
@@ -67,18 +75,20 @@ parts = []
 if c.get("rejected_profiles"): parts.append("rejected design: " + ", ".join(c["rejected_profiles"]))
 if c.get("not_implemented_profiles"): parts.append("valid but NOT IMPLEMENTED (no backend): " + ", ".join(c["not_implemented_profiles"]))
 print("; ".join(parts) or "not runnable")' 2>/dev/null || echo "REFUSED")"
-      echo "trusted config:    NOT RUNNABLE — $detail (dev_test_run fails closed)"; rc=1
+      printf 'trusted config:    '; bad "NOT RUNNABLE"; echo " — $detail (dev_test_run fails closed)"; rc=1
     fi
     if [[ -f "$DEST_RUNNER" && "$pinned" == "$(digest "$DEST_RUNNER")" ]]; then
-      echo "pinned digest:     matches the installed runner"
+      printf 'pinned digest:     '; ok matches; echo " the installed runner"
     else
-      echo "pinned digest:     MISMATCH (dev_test_run fails closed)"; rc=1
+      printf 'pinned digest:     '; bad MISMATCH; echo " (dev_test_run fails closed)"; rc=1
     fi
-    [[ "$kit" == "$pinned" ]] && echo "kit vs installed:  same" || echo "kit vs installed:  differs (run install after review)"
+    printf 'kit vs installed:  '
+    if [[ "$kit" == "$pinned" ]]; then ok same; echo; else st_paint 1 33 differs; echo " (run install after review)"; fi
   else
-    echo "profile file:      missing"; rc=1
+    printf 'profile file:      '; bad missing; echo; rc=1
   fi
-  [[ "$rc" -eq 0 ]] && echo "state:             INSTALLED and trusted" || echo "state:             NOT INSTALLED / not trusted (dev_test_run unavailable)"
+  printf 'state:             '
+  if [[ "$rc" -eq 0 ]]; then ok "INSTALLED and trusted"; echo; else bad "NOT INSTALLED / not trusted"; echo " (dev_test_run unavailable)"; fi
   exit "$rc"
 fi
 
@@ -97,10 +107,10 @@ echo "$check"
 if [[ "$check_rc" -ne 0 ]]; then
   rejected="$(printf '%s' "$check" | "$PY" -I -S -c 'import json,sys; c=json.load(sys.stdin); print(", ".join(c.get("rejected_profiles") or []))' 2>/dev/null || echo "")"
   notimpl="$(printf '%s' "$check" | "$PY" -I -S -c 'import json,sys; c=json.load(sys.stdin); print(", ".join(c.get("not_implemented_profiles") or []))' 2>/dev/null || echo "")"
-  [[ -n "$rejected" ]] && echo "REJECTED: $rejected — isolation design rejected by review (same-uid-landlock): same-uid credential access and port-based network rules do not meet the isolation requirements." >&2
-  [[ -n "$notimpl" ]] && echo "NOT IMPLEMENTED: $notimpl — the profile is valid but its proposed credential-broker-netns design has no implemented, provisioned or attested backend; a mode string is not readiness." >&2
-  [[ -z "$rejected$notimpl" ]] && echo "INVALID: the profile file does not validate." >&2
-  echo "Nothing is installed. The proposed design needs operator approval and privileged provisioning first (docs/dev-test-runner.md, section Proposed design)." >&2
+  [[ -n "$rejected" ]] && { st_paint 2 '1;31' "REJECTED:"; echo " $rejected — isolation design rejected by review (same-uid-landlock): same-uid credential access and port-based network rules do not meet the isolation requirements."; } >&2
+  [[ -n "$notimpl" ]] && { st_paint 2 '1;33' "NOT IMPLEMENTED:"; echo " $notimpl — the profile is valid but its proposed credential-broker-netns design has no implemented, provisioned or attested backend; a mode string is not readiness."; } >&2
+  [[ -z "$rejected$notimpl" ]] && { st_paint 2 '1;31' "INVALID:"; echo " the profile file does not validate."; } >&2
+  { st_paint 2 1 "Nothing is installed."; echo " The proposed design needs operator approval and privileged provisioning first (docs/dev-test-runner.md, section Proposed design)."; } >&2
   exit 1
 fi
 echo "runner:   $RUNNER -> $DEST_RUNNER (root:root 0755, sha256 $sha)"
@@ -112,4 +122,4 @@ echo "profiles: $PROFILES -> $DEST_PROFILES (root:root 0644, pins that digest)"
 "$SUDO" install -o root -g root -m 0644 "$TMP/profiles.json" "$DEST_PROFILES"
 [[ "$(digest "$DEST_RUNNER")" == "$sha" ]] || { echo "installed runner digest differs from the kit copy" >&2; exit 1; }
 "$PY" -I -S "$DEST_RUNNER" check-config
-echo "installed; verify with: $0 status"
+ok installed; echo "; verify with: $0 status"

@@ -59,6 +59,21 @@ def out(msg: str = "") -> None:
     print(msg, flush=True)
 
 
+def _term_style():
+    mod = sys.modules.get("term_style")
+    if mod is None:
+        spec = importlib.util.spec_from_file_location("term_style", REPO / "scripts" / "term_style.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["term_style"] = mod
+        spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    return mod
+
+
+def style():
+    """Painter for human lines on stdout (scripts/term_style.py rule). JSON never goes through it."""
+    return _term_style().Style(sys.stdout)
+
+
 def _script(name: str):
     spec = importlib.util.spec_from_file_location(name.replace("-", "_"), REPO / "scripts" / f"{name}.py")
     mod = importlib.util.module_from_spec(spec)
@@ -175,20 +190,21 @@ def status(args) -> int:
     config = _require_config(home)
     lb = plugin("local_backend")
     cfg = router_settings(config)
-    out(f"local route status  (HERMES_HOME={home})")
+    s = style()
+    out(s.head(f"local route status  (HERMES_HOME={home})"))
     out(f"  privacy_routing : {cfg.privacy_routing}"
-        + ("" if cfg.privacy_routing else "   WARN: #privacy turns are NOT kept local "
-           "(set MODEL_ROUTER_PRIVACY=true)"))
+        + ("" if cfg.privacy_routing else "   " + s.warn("WARN: #privacy turns are NOT kept local") +
+           " (set MODEL_ROUTER_PRIVACY=true)"))
     url = cfg.ollama_base_url
-    out(f"  local endpoint  : {url or '(unset)'}  local={'yes' if lb.is_local_endpoint(url) else 'NO'}")
+    out(f"  local endpoint  : {url or '(unset)'}  local={s.ok('yes') if lb.is_local_endpoint(url) else s.fail('NO')}")
     models, err = catalog_of(url) if url else (None, "unset")
-    out(f"  reachable       : " + (f"yes, {len(models)} models" if models is not None else f"no ({err})"))
+    out(f"  reachable       : " + (s.ok(f"yes, {len(models)} models") if models is not None else s.warn(f"no ({err})")))
     for role, model in role_models(cfg).items():
         info = (models or {}).get(model)
         state = ("not configured" if not model else "unknown" if models is None else
-                 "MISSING on endpoint" if info is None else
-                 ", ".join(filter(None, ["present", "tools" if "tools" in info.get("capabilities", []) else
-                                         "NO tools", "loaded" if info.get("loaded") else ""])))
+                 s.fail("MISSING on endpoint") if info is None else
+                 ", ".join(filter(None, [s.ok("present"), "tools" if "tools" in info.get("capabilities", []) else
+                                         s.warn("NO tools"), "loaded" if info.get("loaded") else ""])))
         out(f"  role {role:<10} : {model or '(none)'}  [{state}]")
     nat = native(config, home)
     if nat is None:
@@ -220,8 +236,9 @@ def catalog(args) -> int:
     if not url:
         raise SystemExit("error: no local endpoint (ollama_base_url unset; pass --base-url)")
     models, err = catalog_of(url)
+    s = _term_style().Style(on=False) if args.json else style()  # --json: no ANSI anywhere on stdout
     if models is None:
-        out(f"{url}: unreachable ({err})")
+        out(f"{url}: " + s.fail(f"unreachable ({err})"))
         return 1
     roles: Dict[str, List[str]] = {}
     for role, model in (role_models(cfg) if cfg else {}).items():
@@ -229,7 +246,7 @@ def catalog(args) -> int:
     if args.json:
         print(json.dumps({"endpoint": url, "models": models, "roles": roles}, indent=2, sort_keys=True))
         return 0
-    out(f"local models at {url}")
+    out(s.head(f"local models at {url}"))
     out(f"  {'model':<24} {'size':<7} {'quant':<8} {'ctx':<7} {'loaded':<6} {'role':<16} capabilities")
     for name in sorted(models):
         i = models[name]
@@ -238,7 +255,7 @@ def catalog(args) -> int:
             f"{','.join(roles.get(name, [])) or '-':<16} {','.join(i.get('capabilities', [])) or '-'}")
     for model, rs in roles.items():
         if model and model not in models:
-            out(f"  MISSING: {model} ({','.join(rs)}) is not on the endpoint")
+            out(f"  {s.fail('MISSING:')} {model} ({','.join(rs)}) is not on the endpoint")
     return 0
 
 
@@ -247,7 +264,8 @@ def probe(args) -> int:
     if text == "-":
         text = sys.stdin.read()
     if not text.strip():
-        out('usage: make specialist-classify-probe TASK="..." [NO_CALL=1]   (dry-run; nothing dispatched)')
+        out(style().head("usage:") + ' make specialist-classify-probe TASK="..." [NO_CALL=1]   '
+            "(dry-run; nothing dispatched)")
         return 0
     home = hermes_home()
     cfg = router_settings(_require_config(home))
@@ -280,17 +298,37 @@ def probe(args) -> int:
     trace["live_classifier"] = cfg.specialist_classifier
     trace["local_models"] = role_models(cfg)
     trace["elapsed_ms"] = elapsed
-    print(json.dumps(trace, indent=2, sort_keys=True))
-    detail = trace.get("classifier_detail") or {}
-    out(f"--- summary ---\ntask {trace.get('task')}  mode {trace.get('selection_mode')}  privacy {trace.get('privacy')}  "
-        f"gate {trace.get('classifier_gate', '-')}  classifier {trace.get('classifier')}  "
-        f"model {detail.get('model', '-')}  outcome {detail.get('outcome', '-')}  {elapsed} ms")
-    out("routes: " + (", ".join(f"{r['profile']}({','.join(r['reasons'])})" for r in trace["routes"]) or "none"))
-    if not classifier:
-        out("classifier unavailable: " + ("needs CLIPROXY_API_KEY in this shell's environment"
-                                          if kind == "cliproxy" else
-                                          "needs ollama_base_url on a local endpoint and a routine model"))
+    print(json.dumps(trace, indent=2, sort_keys=True), flush=True)  # machine prefix: never painted
+    out(probe_summary(trace, kind, classifier is not None, elapsed, style()))
     return 0
+
+
+def _outcome(text: str, s) -> str:
+    """ok green; unavailable/error/failed yellow; not-called and '-' unpainted."""
+    if text == "ok" or text == "used":
+        return s.ok(text)
+    if text.startswith(("unavailable", "error", "failed", "unconfigured", "empty-pool")):
+        return s.warn(text)
+    return text
+
+
+def probe_summary(trace: Dict[str, Any], kind: str, ready: bool, elapsed: int, s=None) -> str:
+    """Human summary after the probe's JSON trace; stripping the escapes gives the plain text."""
+    s = s or _term_style().Style(on=False)
+    detail = trace.get("classifier_detail") or {}
+    lines = [s.head("--- summary ---"),
+             f"task {trace.get('task')}  mode {trace.get('selection_mode')}  privacy {trace.get('privacy')}  "
+             f"gate {trace.get('classifier_gate', '-')}  classifier {_outcome(str(trace.get('classifier')), s)}  "
+             f"model {detail.get('model', '-')}  outcome {_outcome(str(detail.get('outcome', '-')), s)}  "
+             f"{elapsed} ms"]
+    routes = trace.get("routes") or []
+    lines.append("routes: " + (", ".join(f"{s.ok(r['profile'])}({','.join(r['reasons'])})" for r in routes)
+                               or s.warn("none")))
+    if not ready:
+        lines.append(s.warn("classifier unavailable:") + " " + (
+            "needs CLIPROXY_API_KEY in this shell's environment" if kind == "cliproxy" else
+            "needs ollama_base_url on a local endpoint and a routine model"))
+    return "\n".join(lines)
 
 
 def _follows_main(r: Dict[str, Any]) -> bool:
@@ -344,12 +382,13 @@ def readback(args) -> int:
         if r.returncode != 0:
             raise SystemExit(f"error: render failed: {(r.stderr or r.stdout).strip()[-400:]}")
         expected = native(expected_cfg, home)
-    out(f"local route readback  (live {config} vs. what hermes-install.sh --force renders now)")
+    s = style()
+    out(s.head(f"local route readback  (live {config} vs. what hermes-install.sh --force renders now)"))
     diffs = 0
     for key in COMPARE:
         same = live.get(key) == expected.get(key)
         diffs += not same
-        out(f"  {'ok  ' if same else 'DIFF'} {key}")
+        out(f"  {s.ok('ok') + '  ' if same else s.warn('DIFF')} {key}")
         if not same:
             out(f"       live    : {json.dumps(live.get(key), sort_keys=True)}")
             out(f"       expected: {json.dumps(expected.get(key), sort_keys=True)}")
@@ -357,20 +396,20 @@ def readback(args) -> int:
     main = live.get("main") or {}
     for task, r in live["auxiliary"].items():
         if _follows_main(r) and not any(b.startswith(f"auxiliary.{task}:") for b in bad):
-            out(f"  ok   auxiliary.{task} follows main {main.get('model')} @ "
+            out(f"  {s.ok('ok')}   auxiliary.{task} follows main {main.get('model')} @ "
                 f"{urlsplit(main.get('base_url') or '').netloc} (CLIProxyAPI, cloud by design)")
     for b in bad:
-        out(f"  FAIL invariant: {b}")
+        out(f"  {s.fail('FAIL')} invariant: {b}")
     mr = live.get("model_router") or {}
     if mr.get("privacy_routing") is False:
-        out("  WARN privacy_routing is false: private turns are NOT kept local (MODEL_ROUTER_PRIVACY=true)")
+        out("  " + s.warn("WARN") + " privacy_routing is false: private turns are NOT kept local (MODEL_ROUTER_PRIVACY=true)")
     if diffs or bad:
-        out(f"  result          : {diffs} difference(s), {len(bad)} invariant failure(s)")
+        out("  result          : " + s.fail(f"{diffs} difference(s), {len(bad)} invariant failure(s)"))
         if diffs:
-            out("  next            : HERMES_SKIP_GATEWAY=1 bash scripts/hermes-install.sh --force, "
-                "then make hermes-restart from your own terminal")
+            out("  next            : " + s.hint("HERMES_SKIP_GATEWAY=1 bash scripts/hermes-install.sh --force, "
+                "then make hermes-restart from your own terminal"))
         return 1
-    out("  result          : live config matches the render; local-only invariants hold")
+    out("  result          : " + s.ok("live config matches the render; local-only invariants hold"))
     return 0
 
 
