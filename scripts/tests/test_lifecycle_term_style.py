@@ -162,7 +162,7 @@ class ApplyDevWorkflowTests(Fixture):
         rc0, plain, err0 = run_pipe(argv, base_env(self.tmp))
         self.assertEqual((rc0, err0), (0, b""))
         self.assertNotRegex(plain, ESC)
-        self.assertIn(b"plan: 7 to write", plain)
+        self.assertIn(b"plan: 6 to write", plain)
         rc, tty, _ = run_pty(argv, base_env(self.tmp))
         self.assertEqual(rc, 0)
         self.assert_same_modulo_colour(plain, tty)

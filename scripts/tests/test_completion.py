@@ -498,7 +498,7 @@ class RecoveryTest(Coordinator, unittest.TestCase):
         self.assertEqual(code, 4)
         self.assertTrue(out["block_reason"].startswith("human-approval: production deploy"))
         self.assertEqual(self.w("block-check", reason=out["block_reason"])[0], 0)
-        for reason in ("capability: dev_test_run not listed; needs an approved dev-test profile",
+        for reason in ("capability: go test ./db needs an isolated test database; none is set up",
                        "checkout: lease held by t_x run r1 (alive)", "dependency: t_abc must finish first",
                        "device: Mac simulator runtime missing"):
             self.assertEqual(self.w("block-check", reason=reason)[0], 0, reason)
@@ -615,7 +615,7 @@ class CapabilityAndCliTest(Coordinator, unittest.TestCase):
             self.assertIn(stack, caps["stacks"])
         self.assertEqual(caps["package_scripts"], ["lint", "test"])
         needs = " ".join(caps["approved_capabilities_needed"])
-        for text in ("dev_test_run", "unrestricted Docker access is not granted", "Mac lane"):
+        for text in ("isolated, disposable test database", "unrestricted Docker access is not granted", "Mac lane"):
             self.assertIn(text, needs)
 
     def test_cli(self):

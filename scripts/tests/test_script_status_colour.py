@@ -1,6 +1,5 @@
-"""Offline check of the TTY-only status colour in knowledge-refresh.sh, install-hermes-devtest.sh
-and hermes-runtime-patch.sh: on a pseudo-terminal the human status labels carry SGR codes; through
-a pipe (COLOR=1 included) the bytes are plain, and stripping the codes from the terminal output
+"""Offline check of the TTY-only status colour in knowledge-refresh.sh and hermes-runtime-patch.sh:
+on a pseudo-terminal the human status labels carry SGR codes; through a pipe (COLOR=1 included) the bytes are plain, and stripping the codes from the terminal output
 gives exactly the piped text. Exit codes match. Temp dirs only: no ~/.hermes, no sudo, no network.
 
 tool-pilots.sh and ui-audit-project.sh (PilotColour): the MISSING: label is terminal-only like the
@@ -78,23 +77,6 @@ class StatusColour(unittest.TestCase):
             self.assertNotIn(b"\x1b", tty_off, off)
             self.assertEqual(rc_o, rc_p)
         return rc_p, out, err
-
-    def test_devtest_status_labels(self):
-        rc, out, _ = self.check(
-            ["bash", "scripts/install-hermes-devtest.sh", "status"],
-            {"HERMES_DEVTEST_DEST_RUNNER": str(self.tmp / "runner"), "HERMES_DEVTEST_DEST_DIR": str(self.tmp / "etc")},
-            [b"installed runner:  \x1b[1;31mmissing\x1b[0m\n", b"\x1b[1;31mNOT INSTALLED / not trusted\x1b[0m"])
-        self.assertEqual(rc, 1)
-        self.assertIn(b"state:             NOT INSTALLED / not trusted (dev_test_run unavailable)\n", out)
-
-    def test_devtest_plan_refusal_on_stderr(self):
-        rc, _, err = self.check(
-            ["bash", "scripts/install-hermes-devtest.sh", "plan"],
-            {"HERMES_DEVTEST_DEST_RUNNER": str(self.tmp / "runner"), "HERMES_DEVTEST_DEST_DIR": str(self.tmp / "etc"),
-             "SUDO": "/bin/false"},
-            [b"\x1b[1;31mREJECTED:\x1b[0m ", b"\x1b[1mNothing is installed.\x1b[0m "], order_free=True)
-        self.assertEqual(rc, 1)
-        self.assertIn(b"REJECTED: ", err)
 
     def test_runtime_patch_error_label(self):
         rc, out, err = self.check(

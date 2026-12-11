@@ -2,7 +2,7 @@
 
 > **Superseded (2026-11-04).** This is the historical record of the repair on the old local
 > runtime (`9ebe5777`, a local customized commit, not upstream). The installed runtime is now the
-> official Hermes 71736c9f: the supervised-terminal patch 0001 and 0002–0004 do not apply to it and
+> official Hermes 71736c9f: the supervised-terminal patch 0001 and 0002–0003 do not apply to it and
 > are archived, unreviewed and not an install prerequisite (`hermes/runtime-patches/README.md`).
 > Tirith was removed upstream, so the Tirith settings below are not active. The workflow now uses
 > the native board transport (`docs/discord-kanban-workflow.md`, "Board transport"); statements
@@ -434,13 +434,7 @@ metadata and can be deleted; nothing in any repository was changed by this work.
 The next run adopted its work and then blocked on a Tirith `warn` (`raw_ip_url` +
 `schemeless_to_sink`, MEDIUM) that the single-query deny mode turns into a block, for
 the operator-approved `PGPASSFILE=… EXAMPLE_TEST_DATABASE_URL=postgresql://…@127.0.0.1:55432/…
-go test` command. Repair: runtime patch 0004 (`dev_test_run`, recovery directive,
-`kanban_block` recovery refusal, credential and production-database guards) and the
-root-owned, digest-pinned runner with its Landlock/seccomp sandbox. Root cause, design,
-threat limits, install and smoke: [dev-test-runner.md](dev-test-runner.md). **An independent
-review rejected that candidate's same-uid isolation for install**; it now fails closed
-(runner, installer, runtime tool; all carried in the combined patch 0004, a neutralized
-derivative of `git diff 4f845b43ec..61cbead82d`; there is no patch 0005) and such a card stays blocked until a revision
-of the *proposed* (not approved, not implemented) credential-broker/network-namespace design in
-that page is approved by the operator, implemented, provisioned and attested. A registry that
-merely declares the proposed mode is not readiness.
+go test` command. The typed runner built in response was rejected in review and later
+removed from the kit entirely ([dev-test-removal.md](dev-test-removal.md)). Database tests now
+run only against an isolated, disposable test database from the repository's own test setup; a
+card without one stops with `capability:`.

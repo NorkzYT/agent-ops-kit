@@ -100,7 +100,7 @@ official upstream base: one `git format-patch` file of the reviewed commit plus
 a `hermes-native-patch/v1` manifest (base and base tree, patch SHA-256, the
 reviewed commit and the tree base + patch must yield, `enabled: false`,
 `auto_apply: false`). They are not in the legacy manifest or series and are
-never combined with 0001–0004. The kit ships only an offline, read-only verifier:
+never combined with 0001–0003. The kit ships only an offline, read-only verifier:
 `make hermes-native-patch-verify` (`scripts/hermes-native-patch.py verify`) checks the
 manifest gates, the exact patch SHA-256 and the patch shape, and takes no checkout, runs no
 git and writes nothing. Nothing applies, builds, installs, enables or restarts. Reproducing
@@ -114,15 +114,14 @@ Current: `aux-model-floor`
 These are different facts. Keep both.
 
 - **Pinned upstream base**: the upstream commit the patch set is applied to.
-  For the legacy 0001–0004 set it is `9ebe577798eaab1b3e95b5c44c588c9bb5e43799`,
+  For the legacy 0001–0003 set it is `9ebe577798eaab1b3e95b5c44c588c9bb5e43799`,
   which is a **local, customized, unpushed** commit of the old live checkout
   (upstream ancestor `205645ee`), not an upstream commit; the manifest pins it
   as provenance only. The legacy set is archived and unreviewed, none of it
   applies to the official runtime 71736c9f, and it is not an install
   prerequisite (`hermes/runtime-patches/README.md`).
 - **Patch ancestry**: the private branch commits each patch was exported from
-  (for example 0001–0003 = `9ebe5777..4f845b43ec`, 0004 = `git diff
-  4f845b43ec..61cbead82d`). Ancestry shows provenance. It is not evidence that a
+  (for example 0001–0003 = `9ebe5777..4f845b43ec`). Ancestry shows provenance. It is not evidence that a
   patch was reviewed, and a matching hash doesn't make it reviewed either.
 
 ## Deployment proposal (not implemented, needs approval)
@@ -171,7 +170,7 @@ build a deployable release:
   tampered patch, and any patch not `reviewed` with verdict, reviewer,
   reference, date and a `review.sha256` equal to the patch hash (see
   `hermes/runtime-patches/README.md`); duplicate keys, NaN/Infinity, deep
-  nesting and lone surrogates refuse the manifest. 0001–0004 are
+  nesting and lone surrogates refuse the manifest. 0001–0003 are
   all `unreviewed` (archived legacy; base pinned as provenance only), so
   `apply` refuses the real set. Add review entries only from real review
   records, never from hashes alone. The manifest is a file
@@ -223,7 +222,7 @@ build a deployable release:
   Behaviour change: a target carrying applied patches *plus* other local edits
   used to read `applied`; it now reads `dirty`. Binary, copy, symlink and
   submodule patches are `unsafe` (unsupported). Synthetic fixtures cover these
-  rules; whether the real 0001–0004 apply to a given base is only established
+  rules; whether the real 0001–0003 apply to a given base is only established
   by running `status` against that base.
 - **Base-revision check is exact, the base itself is still unrecorded.**
   `apply`/`check` refuse unless the manifest's `base` is a full commit id equal

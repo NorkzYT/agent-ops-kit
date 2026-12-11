@@ -42,6 +42,6 @@
     "Pinned to upstream base 6b21d056 only; any other base needs a fresh rebase plus a new review. The installed runtime was observed (2026-11-24) at this same commit and tree, but it is still never a patch, build or test target: the kit applies to no checkout, and building or deploying a patched Hermes there needs separate operator authorization.",
     "Off by default; even when built in, it guards auxiliary calls, the iteration-limit summary, plugin side questions and the background-review/curator forks only. The main agent loop is not guarded by it (the model-router plugin's execution seam covers that).",
     "Clients that do not go through Hermes' auxiliary dispatch bypass it: the Claude proxy (claude-max-proxy) and its plugin, and standalone kit clients (knowledge-classify, knowledge-benchmark, the Windows worker) keep their own checks.",
-    "Independent of the legacy hermes/runtime-patches set (0001-0004): different base, not in that manifest or series, never applied together with it."
+    "Independent of the legacy hermes/runtime-patches set (0001-0003): different base, not in that manifest or series, never applied together with it."
   ]
 }

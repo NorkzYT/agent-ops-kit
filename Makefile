@@ -76,7 +76,7 @@ endef
 	    windows-vm-network windows-vm-network-status windows-vm-network-off \
 	    browseros-neo-check browseros-neo-up browseros-neo-down browseros-neo-status browseros-neo-pause browseros-neo-resume browseros-neo-access browseros-neo-hermes-enable browseros-neo-hermes-disable test-browseros-neo \
 	    marketing-video-install marketing-video-render marketing-video-gates test-marketing-video test-anatomy ui-audit-install ui-audit ui-audit-project test-ui-audit-pilot tool-pilots-check tool-pilots-install test-tool-pilots \
-	    hermes-install hermes-config-apply hermes-dev-workflow-plan hermes-dev-workflow-apply hermes-profile knowledge-convert knowledge-stage knowledge-refresh knowledge-inventory knowledge-classify knowledge-benchmark knowledge-apply knowledge-legacy-report knowledge-reconcile knowledge-learn knowledge-learn-status test-knowledge-learn test-knowledge-stage test-knowledge-refresh test-knowledge-classify test-knowledge-apply test-document-converter hermes-restart hermes-logs hermes-ui hermes-ui-status hermes-ui-stop workflow-status workflow-gate test-kanban-workflow test-apply-dev-workflow hermes-runtime-patch-status hermes-runtime-patch-apply test-hermes-runtime-patch hermes-native-patch-verify test-hermes-native-patch hermes-devtest-status hermes-devtest-install test-devtest-runner capability-validate capability-plan capability-select capability-compat capability-activation-check test-capabilities clean
+	    hermes-install hermes-config-apply hermes-dev-workflow-plan hermes-dev-workflow-apply hermes-profile knowledge-convert knowledge-stage knowledge-refresh knowledge-inventory knowledge-classify knowledge-benchmark knowledge-apply knowledge-legacy-report knowledge-reconcile knowledge-learn knowledge-learn-status test-knowledge-learn test-knowledge-stage test-knowledge-refresh test-knowledge-classify test-knowledge-apply test-document-converter hermes-restart hermes-logs hermes-ui hermes-ui-status hermes-ui-stop workflow-status workflow-gate test-kanban-workflow test-apply-dev-workflow hermes-runtime-patch-status hermes-runtime-patch-apply test-hermes-runtime-patch hermes-native-patch-verify test-hermes-native-patch capability-validate capability-plan capability-select capability-compat capability-activation-check test-capabilities clean
 
 # Rendered by scripts/make-help.py: `##@ Title` starts a section, `##> text`
 # is a section note (one paragraph per line), `##| text` lines just above a
@@ -211,20 +211,11 @@ hermes-native-patch-verify: ## Offline, read-only check of the disabled native p
 test-hermes-native-patch: ## Run the native-patch artifact + read-only verifier tests (in-memory; no temp files, git repos or ~/.hermes)
 	@$(TEST_RUN) "test-hermes-native-patch" python3 -m unittest discover -s scripts/tests -p 'test_native_patch.py'
 
-hermes-devtest-status: ## Trusted Go/PostgreSQL dev-test runner: installed vs kit digest, root ownership, pinned SHA-256 (docs/dev-test-runner.md)
-	@bash scripts/install-hermes-devtest.sh status
-
-hermes-devtest-install: ## Validate, then sudo-install the root-owned dev-test runner + profile file that pins its digest (asks for the sudo password; no restart)
-	@bash scripts/install-hermes-devtest.sh install
-
 test-apply-dev-workflow: ## Run the narrow dev-workflow rollout helper tests (temp Hermes homes; never ~/.hermes)
 	@$(TEST_RUN) "test-apply-dev-workflow" python3 -m unittest discover -s scripts/tests -p 'test_apply_dev_workflow.py'
 
 test-hermes-runtime-patch: ## Run the runtime-patch helper tests (throwaway git checkout and fixture patches; never ~/.hermes)
 	@$(TEST_RUN) "test-hermes-runtime-patch" bash scripts/test_hermes_runtime_patch.sh
-
-test-devtest-runner: ## Run the dev-test runner tests (synthetic Go module + canary credential in the real Landlock/seccomp sandbox; never the operator's database)
-	@$(TEST_RUN) "test-devtest-runner" python3 -m unittest discover -s scripts/tests -p 'test_devtest_runner.py'
 
 hermes-logs: ## Tail Hermes gateway logs, records coloured on a terminal (COLOR=0|1)
 	@bash scripts/hermes-logs.sh
@@ -719,8 +710,8 @@ test-capabilities: ## Run the capability registry/planner tests (strict JSON, sc
 	@$(TEST_RUN) "test-capabilities: test_capability_*.py" python3 -m unittest discover -s scripts/tests -p 'test_capability_*.py'
 	@$(TEST_RUN) "test-capabilities: test_specialist_capability_seam.py" python3 -m unittest discover -s scripts/tests -p 'test_specialist_capability_seam.py'
 
-test-kanban-workflow: ## Run the Discord->Kanban workflow tests (fake runner, temp git repos; real hermes CLI on a temp board when installed), the repo_lease tests (leases, writers, manifests), the completion-policy tests and the dev-test mode tests
+test-kanban-workflow: ## Run the Discord->Kanban workflow tests (fake runner, temp git repos; real hermes CLI on a temp board when installed), the repo_lease tests (leases, writers, manifests), the completion-policy tests and the Dev-test-mode removal tests
 	@$(TEST_RUN) "test-kanban-workflow: test_kanban_workflow.py" python3 -m unittest discover -s scripts/tests -p 'test_kanban_workflow.py'
 	@$(TEST_RUN) "test-kanban-workflow: test_repo_lease.py" python3 -m unittest discover -s scripts/tests -p 'test_repo_lease.py'
 	@$(TEST_RUN) "test-kanban-workflow: test_completion.py" python3 -m unittest discover -s scripts/tests -p 'test_completion.py'
-	@$(TEST_RUN) "test-kanban-workflow: test_dev_test_mode.py" python3 -m unittest discover -s scripts/tests -p 'test_dev_test_mode.py'
+	@$(TEST_RUN) "test-kanban-workflow: test_dev_test_mode_retired.py" python3 -m unittest discover -s scripts/tests -p 'test_dev_test_mode_retired.py'

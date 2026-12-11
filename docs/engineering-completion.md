@@ -83,7 +83,7 @@ command, exit code and counts), not a sandboxed re-run.
   counted as an avoidable block.
 - Security gates are not weakened by this work: the approval rules
   (`approvals`, hardline floor, `command_allowlist`), the human gates in every
-  card, protected branches and the fail-closed `dev_test_run` path. Not claimed:
+  card and protected branches. Not claimed:
   Tirith is not active on the official runtime (upstream removed it in
   911da42e9e; config migration v50 enables nothing in its place), and no other
   command scanner is asserted to be active. This removes avoidable
@@ -112,7 +112,8 @@ re-synced from the ledger like every other workflow record.
 compose files, migrations, GitHub workflows, toolchain pins) and reads
 `package.json` script names. It executes nothing. It reports hint commands
 (marked not executed) and the approved capabilities the task would need:
-`dev_test_run` for database tests, an approved isolated runner for Docker (no
+an isolated, disposable test database for database tests (never production
+data or credentials), an approved isolated runner for Docker (no
 unrestricted Docker access), the Mac lane, the deferred Windows lane, GitHub
 Actions read for the exact SHA.
 
@@ -141,7 +142,7 @@ unknown.
 - Patch manager fixture suite (`scripts/test_hermes_runtime_patch.sh`); its
   real manifest is archived legacy: every patch `unreviewed`, the base pinned
   as provenance only to the local customized commit `9ebe577798ea…` (not
-  upstream), thus every real `apply` is refused (by design). None of 0001–0004
+  upstream), thus every real `apply` is refused (by design). None of 0001–0003
   applies to the official runtime 71736c9f and none is an install prerequisite
   (`hermes/runtime-patches/README.md`).
 - Native board transport (native-v1, this milestone): `workflow.py` reads the
@@ -163,9 +164,10 @@ unknown.
    runtime does not provide an unambiguous one (a shared owner process, a
    sibling bound to the same chain) they stop with exit 3 `capability:` while
    the board transport keeps working.
-4. Database tests for example-app: `dev_test_run` was rejected in review and fails
-   closed; the approved broker/netns design needs operator root provisioning.
-   Until then a card that needs them stops with `capability:` (genuine).
+4. Database tests for example-app run only against an isolated, disposable test
+   database from the repository's own test setup; a card that has none stops
+   with `capability:` (genuine). The earlier typed runner was removed
+   ([dev-test-removal.md](dev-test-removal.md)).
 
 ### C. Deferred without weakening safety
 
@@ -216,8 +218,7 @@ reuse. Until then no new implementation chain is created.
 6. Metrics come from ledger records with denominators and unknowns; an
    unrelated pass never counts as a recovery.
 7. Capability detection executes nothing.
-8. No security gate weakened (approvals, `dev_test_run` fail-closed, human
-   gates, protected branches); Tirith is gone upstream and not claimed.
+8. No security gate weakened (approvals, human gates, protected branches); Tirith is gone upstream and not claimed.
 9. The commit stage (thus handoff) fails closed on assume-unchanged or
    skip-worktree index entries.
 

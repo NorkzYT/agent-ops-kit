@@ -88,9 +88,17 @@ class EntrypointTest(unittest.TestCase):
         fake = self.tmp / "hermes"
         fake.write_text(FAKE_HERMES.format(python=sys.executable))
         fake.chmod(0o700)
-        self.env = {k: v for k, v in os.environ.items() if k not in ("COLOR", "NO_COLOR", "TERM", "FORCE_COLOR", "CLICOLOR_FORCE")}
+        home = self.tmp / "hermes-home"
+        home.mkdir()
+        # No ambient Hermes or removed-setting variable reaches the child (an operator's
+        # HERMES_HOME config.yaml, kanban home/DB/board, AOK_* in any case): every Hermes path it
+        # can read is set explicitly below, inside this test's private temp dir.
+        self.env = {k: v for k, v in os.environ.items()
+                    if k not in ("COLOR", "NO_COLOR", "TERM", "FORCE_COLOR", "CLICOLOR_FORCE")
+                    and not k.upper().startswith(("HERMES_", "AOK_", "KANBAN_"))}
         self.env.update({"HERMES_BIN": str(fake), "FAKE_BOARD": str(self.tmp / "board.json"),
                          "HERMES_WORKFLOW_STATE": str(self.tmp / "state"), "HOME": str(self.tmp / "home"),
+                         "HERMES_HOME": str(home), "HERMES_KANBAN_HOME": str(home),
                          "TERM": "xterm-256color", "PYTHONDONTWRITEBYTECODE": "1"})
 
     def env_with(self, **extra):
@@ -139,6 +147,28 @@ class EntrypointTest(unittest.TestCase):
         self.assertEqual(tout, pout)
         self.assertEqual(terr, perr)
         return tc, tout
+
+    def test_subprocess_never_inherits_the_ambient_home_or_removed_settings(self):
+        """The child gets only private fixture paths: no ambient HERMES_HOME / HERMES_KANBAN_*
+        (an operator's config.yaml or board) and no removed environment name in any case."""
+        dirty = Path(tempfile.mkdtemp(prefix="wf-colour-dirty-home-"))
+        self.addCleanup(shutil.rmtree, dirty, True)
+        section, key = wf.OBSOLETE_CONFIG
+        (dirty / "config.yaml").write_text(f"{section}:\n  {key}:\n    backend: compose\n")
+        ambient = {"HERMES_HOME": str(dirty), "HERMES_KANBAN_HOME": str(dirty),
+                   "HERMES_KANBAN_DB": str(dirty / "kanban.db"), "HERMES_KANBAN_BOARD": "ambient",
+                   "HERMES_DELEGATED_CHILD_CONTEXT": "1", wf.OBSOLETE_ENV[1]: "compose",
+                   wf.OBSOLETE_ENV[0].lower(): "1"}
+        with mock.patch.dict(os.environ, ambient):
+            self.setUp()
+        leaked = {k: v for k, v in self.env.items() if str(dirty) in v or k.upper().startswith("AOK_")
+                  or k in ("HERMES_KANBAN_DB", "HERMES_KANBAN_BOARD", "HERMES_DELEGATED_CHILD_CONTEXT")}
+        self.assertEqual(leaked, {})
+        for key in ("HERMES_HOME", "HERMES_KANBAN_HOME", "HERMES_WORKFLOW_STATE", "HOME"):
+            self.assertTrue(Path(self.env[key]).is_relative_to(self.tmp), key)
+        self.assertEqual(list(Path(self.env["HERMES_HOME"]).iterdir()), [])
+        code, out, err = self.piped(["status", "t_rp"])
+        self.assertEqual((code, err), (0, b""))
 
     # -------------------------------------------------------------- pipes ---
 

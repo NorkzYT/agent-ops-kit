@@ -6,7 +6,7 @@ coloured today, and which route still owns the rest. Rows are what is on this
 branch; colour work that lives on other, unmerged branches is not counted here
 and stays listed as a gap until it lands.
 
-Basis: the Makefile (113 targets) plus a static read of each producer script
+Basis: the Makefile (110 targets) plus a static read of each producer script
 (stream, use of `scripts/lib.sh` / `scripts/make-ui.py` /
 `scripts/router-log-colour.py`, `scripts/term_style.py`,
 `scripts/lifecycle_term_style.py`, the rule copy embedded in
@@ -71,7 +71,7 @@ policies apply it differently and are deliberately different:
 | Python human output (`term_style.py`, `lifecycle_term_style.py`; `capability-plan.py` carries a self-contained copy of the rule because the activation bundle ships it without `term_style.py`, and a test pins the copy equal) | local-route.py (incl. `probe`), specialist-route.py, specialist-activate.py, knowledge-learn.py, knowledge-apply.py (incl. `--legacy-report`), knowledge-classify.py, knowledge-reconcile.py, knowledge-benchmark.py, capability-plan.py (`--format summary` and stderr errors), apply-dev-workflow.py, model-floor-migrate.py, hermes-native-patch.py (human modes only; JSON output and written files never styled) | coloured | plain | coloured |
 | UI-audit runner labels (`tools/ui-audit-pilot/scripts/lib/term-style.mjs`, a self-contained copy of the rule because the pilot is a standalone npm workspace; same tokens; no test pins it equal to `term_style.py`) | `run-axe.mjs`, `run-lhci.mjs`, `run-impeccable.mjs` (`ui-audit`, `ui-audit-project`); report files and captured tool output never styled | coloured | plain | coloured |
 | Record stage (`router-log-colour.py`) | `router-logs`, `router-logs-follow`, `specialist-logs`, `specialist-logs-follow`, `hermes-logs` | records painted | plain bytes from the producer | painted; stripping the SGR codes gives the plain bytes |
-| Terminal-only labels (`st_paint`: `ui_paint` only if the fd is a terminal) | `knowledge-refresh.sh`, `install-hermes-devtest.sh`, `hermes-runtime-patch.sh`, `knowledge-stage.sh` summary counts and `next:`, `tool-pilots.sh` `MISSING:` | labels painted | plain | **plain** (escape codes never reach a pipe or file; `lib.sh` prefixes still follow the Make status policy) |
+| Terminal-only labels (`st_paint`: `ui_paint` only if the fd is a terminal) | `knowledge-refresh.sh`, `hermes-runtime-patch.sh`, `knowledge-stage.sh` summary counts and `next:`, `tool-pilots.sh` `MISSING:` | labels painted | plain | **plain** (escape codes never reach a pipe or file; `lib.sh` prefixes still follow the Make status policy) |
 
 Log-target stream policies:
 
@@ -132,8 +132,7 @@ These are not gaps. No colour is to be added to them, under any policy:
 - `honcho-health` (curl body).
 - `hermes-runtime-patch-status` / `-apply` stdout: the tab-separated,
   delivery-checked report and `--json`. Only stderr diagnostics are labelled.
-- `install-hermes-devtest.sh` check-config JSON and the
-  `knowledge-refresh.sh --uncategorized` porcelain.
+- The `knowledge-refresh.sh --uncategorized` porcelain.
 - `doc2md.py --json` (both streams, even with `COLOR=1`; knowledge-apply
   captures it) and the converted Markdown files.
 - UI-audit report files (axe JSON, LHCI upload dir, Impeccable summary JSON
@@ -171,11 +170,6 @@ These are not gaps. No colour is to be added to them, under any policy:
     always red), section
     headings by count (yellow when non-zero, green at zero), `Next:` /
     `Inventory only:`.
-  - `install-hermes-devtest.sh` (`hermes-devtest-status`,
-    `hermes-devtest-install`): status values (`missing`, `runnable` /
-    `NOT RUNNABLE`, digest `matches` / `MISMATCH`, `same` / `differs`, `state`)
-    on stdout; `REJECTED:` / `NOT IMPLEMENTED:` / `INVALID:` and
-    `Nothing is installed.` on stderr.
   - `hermes-runtime-patch.sh` (`hermes-runtime-patch-status`,
     `hermes-runtime-patch-apply`): stderr diagnostics only (errors,
     `refused:`, `warning:`).
@@ -499,7 +493,6 @@ that runs.
 | hermes-restart | mixed | `fail` on refusal | label ✔ (model-floor-migrate.py --check; verified) + native (hermes gateway) | R-3p |
 | hermes-runtime-patch-status, hermes-runtime-patch-apply | human stderr + structured stdout | none | label on stderr diagnostics ✔ (verified) + native git | stdout report and `--json` protected |
 | hermes-native-patch-verify | human | none | label ✔ (hermes-native-patch.py; verified) | none known |
-| hermes-devtest-status, hermes-devtest-install | human, sudo prompt | none | label ✔ (status values stdout, refusals stderr; verified) | unlabelled prose → R-shell; sudo prompt → R-3p |
 | hermes-logs | streaming, file log | none | record (`--hermes`) on a terminal ✔ (verified); exec'd tail when off | lines that are not Hermes records pass plain (by design) |
 | workflow-status | human (`--json` not exposed) | usage `fail` ✔ | status/state fields ✔ on a terminal only, `COLOR=1` does not force pipes (workflow.py; verified) | none known |
 | workflow-gate | hybrid: human `OK`/`FAIL` lines + `review gate: PASS/FAIL` on stdout, captured by the report card; exit 0/1, 2 on error | usage `fail` ✔ | none: plain even on a terminal with `COLOR=1`, `FORCE_COLOR` or `CLICOLOR_FORCE` (workflow.py; verified) | stdout and exit protected (no colour by design); stderr `kanban-workflow:` error plain → R-py |
@@ -567,7 +560,7 @@ that runs.
 | Target | Tool output | Producer colour | Remaining gap |
 |---|---|---|---|
 | test-make-ui | unittest + bash harnesses (`test_knowledge_profile_color.sh`, `test_network_status_colour.sh`: plain `ok`/`FAIL`/`SKIP`) | none | R-3p (unittest), R-shell (harness) |
-| test-hermes-native-patch, test-apply-dev-workflow, test-devtest-runner, test-anatomy, test-router, test-local-route, test-private-honcho, test-specialists, test-specialist-activate, test-knowledge-learn, test-knowledge-classify, test-knowledge-apply, test-document-converter, test-capabilities, test-kanban-workflow | unittest (stderr dots, tracebacks, summary) | none | R-3p (stdlib unittest has no colour; a coloured runner is a design decision) |
+| test-hermes-native-patch, test-apply-dev-workflow, test-anatomy, test-router, test-local-route, test-private-honcho, test-specialists, test-specialist-activate, test-knowledge-learn, test-knowledge-classify, test-knowledge-apply, test-document-converter, test-capabilities, test-kanban-workflow | unittest (stderr dots, tracebacks, summary) | none | R-3p (stdlib unittest has no colour; a coloured runner is a design decision) |
 | test-hermes-runtime-patch, test-tool-pilots, test-knowledge-refresh, test-knowledge-stage, test-browseros-neo | bash harness, plain `ok`/`FAIL` | none | R-shell (harness `ok`/`bad` helpers) |
 | test-marketing-video | node --test (engine suite), bash harness (dispatcher), verbose unittest (`test_node_marketing_colour.py`) | none | R-3p (node/unittest), R-shell (harness) |
 | test-ui-audit-pilot | npm test (node runner; real axe/LHCI/Impeccable, needs Chrome; includes the browser-free `colour.test.mjs` and `env.test.mjs`) | native | R-3p; the full suite is not run in CI, only the two browser-free files are (see [Checks](#checks)) |
@@ -590,9 +583,8 @@ Protected machine streams (above) are excluded; these are real gaps.
    `echo`/`printf` lines remain in stack-init, doctor checks,
    hermes-ui, hermes-profile (outside the ready block), knowledge-stage
    (outside the summary), the pilot scripts (outside `tool-pilots.sh`'s
-   `MISSING:` label and the `lib.sh` prefixes), the bash test harnesses, the
-   unlabelled prose in install-hermes-devtest.sh and the per-book detail in
-   knowledge-refresh.sh. `router-logs.sh`'s own usage line (direct invocation
+   `MISSING:` label and the `lib.sh` prefixes), the bash test harnesses and
+   the per-book detail in knowledge-refresh.sh. `router-logs.sh`'s own usage line (direct invocation
    only) is plain.
 3. **Hermes file logs not displayed by the kit (R-file).** knowledge-learn
    per-unit logs. (The gateway log via `hermes-logs` and the agent-log

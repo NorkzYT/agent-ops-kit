@@ -337,16 +337,23 @@ def evidence(status="pass", task="t_2", sha=SHA, fenced=False, **extra):
 
 
 class StateDirMixin:
-    """A temp run ledger per test, never the live ~/.hermes."""
+    """A temp run ledger and an empty throwaway HERMES_HOME per test, never the live ~/.hermes:
+    workflow.py main reads the home's config.yaml and the process environment (the removed
+    Dev-test settings are refused), so neither may leak in from the ambient process."""
 
     def setUp(self):
         super().setUp()
         self._state = tempfile.mkdtemp(prefix="kanban-workflow-state-")
-        patcher = mock.patch.dict(os.environ, {"HERMES_WORKFLOW_STATE": self._state,
+        home = os.path.join(self._state, "hermes-home")
+        os.makedirs(home)
+        patcher = mock.patch.dict(os.environ, {"HERMES_WORKFLOW_STATE": self._state, "HERMES_HOME": home,
                                                "KANBAN_BROWSERSTACK_CONFIG": os.path.join(self._state, "bs.env")},
                                   clear=False)
         patcher.start()
         os.environ.pop("HERMES_DELEGATED_CHILD_CONTEXT", None)
+        os.environ.pop("HERMES_KANBAN_HOME", None)
+        for name in [k for k in os.environ if k.upper() in wf.OBSOLETE_ENV]:
+            os.environ.pop(name)
         self.addCleanup(patcher.stop)
         self.addCleanup(shutil.rmtree, self._state, True)
 
@@ -2544,20 +2551,22 @@ class WorkerPolicyTextTest(unittest.TestCase):
         ctx = wf.Ctx(key="k", title="T", repo=REPO_URL, branch="feat/x", base="main", lanes={}, coder="coder",
                      reviewer="reviewer", orchestrator="orchestrator", checkout="/opt/repos/app")
         text = wf.code_body(ctx, 1, "the ask", "")
-        self.assertIn("run only through the\n   dev_test_run tool", text)
-        self.assertIn("never a terminal command carrying a\n   database URL or a credential file", text)
+        self.assertIn("isolated, disposable test database", text)
+        self.assertIn("never put a database URL or a credential file on a terminal command line",
+                      " ".join(text.split()))
         self.assertIn("7. A command the security scanner rejects is not a blocker", text)
-        self.assertIn("make that call once as a new request, verify its result and\n   continue", text)
-        self.assertIn("Never retry the rejected command, wrap it in a script, encode it", text)
+        flat = " ".join(text.split())
+        self.assertIn("make that call once as a new request, verify its result and continue", flat)
+        self.assertIn("Never retry the rejected command, wrap it in a script, encode it", flat)
         self.assertIn('kanban_block(reason="capability: <the exact command>; <the scanner finding>; missing <the '
                       'capability>")', text)
         self.assertNotIn("single_query_mode: approve", text)
         skill = (REPO / "hermes" / "skills" / "kanban-workflow" / "SKILL.md").read_text()
-        self.assertIn("call the `dev_test_run` tool", skill)
-        self.assertIn("`kanban_block` refuses until you tried it", skill)
+        self.assertIn("isolated, disposable test database: the repository's own test setup", skill)
+        self.assertNotIn("`kanban_block` refuses until you tried it", skill)
         self.assertNotIn("PGPASSFILE=<path> EXAMPLE_TEST_DATABASE_URL", skill)
         for soul in ("hermes/SOUL.md", "hermes/profiles/coder/SOUL.md"):
-            self.assertIn("dev_test_run", (REPO / soul).read_text(), soul)
+            self.assertIn("RECOVERY:", (REPO / soul).read_text(), soul)
 
 
 class DesignatedCheckoutLeaseTest(CheckoutRepo, unittest.TestCase):

@@ -3,7 +3,7 @@
 > **Status: candidate, not activated.** `manifest.json` has `enabled: false` and
 > `auto_apply: false`. Nothing in the kit applies, installs or enables this patch, renders
 > its config key, or restarts anything. It is separate from the archived
-> `hermes/runtime-patches/` set (0001–0004): different base, not in that manifest or
+> `hermes/runtime-patches/` set (0001–0003): different base, not in that manifest or
 > series, never applied together with it, and `make hermes-runtime-patch-*` never sees it.
 
 ## What it is

@@ -184,7 +184,7 @@ class TestRecipesStatic(unittest.TestCase):
 
     def test_every_test_recipe_line_goes_through_test_run_without_a_pipe(self):
         recipes = self.recipes()
-        self.assertGreaterEqual(len(recipes), 23)
+        self.assertGreaterEqual(len(recipes), 22)
         for target, lines in recipes.items():
             for line in lines:
                 with self.subTest(target=target, line=line):

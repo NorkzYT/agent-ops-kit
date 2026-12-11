@@ -345,10 +345,7 @@ repo is not proof that it is live.
   sends them on the normal cloud route; in both cases marked turns stay out of
   the specialist classifier and compression.
 - **Fail closed.** Gated installs, unready tools and missing evidence stop the
-  work instead of guessing. The `dev_test_run` runner stays disabled until its
-  isolation design is approved; [docs/dev-test-runner.md](docs/dev-test-runner.md)
-  is the reference for that design. Approved tests against isolated Compose
-  services use [dev-test mode](docs/dev-test-mode.md).
+  work instead of guessing.
 - **Evidence over claims.** Tests run, pages open, files read back, and the
   workflow gate checks the exact SHA.
 

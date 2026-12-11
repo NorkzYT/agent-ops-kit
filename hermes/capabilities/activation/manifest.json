@@ -1,5 +1,5 @@
 {
-  "bundle_digest": "0de7ff9b771f98c5e1a551d2528dd9cfd7eb4a21694a2af4d1a6db37ac1ba880",
+  "bundle_digest": "d63e97097f91cb7f97a5eb35802acfe31261549c652b13379ba534f22f2811a7",
   "capability_ids": [
     "gstack.design-consultation",
     "gstack.design-review",
@@ -38,7 +38,7 @@
       "destination": "agent-ops-kit/capability-root/hermes/capabilities/registry.json",
       "mode": "0644",
       "role": "capability-root",
-      "sha256": "6020365e20da177be47d0d1aa26d3aeeeba1dc5855245e9f3228fb407627d504",
+      "sha256": "4d6428d8e1dd38826e16dd7a567939dc67d1118823f63d5b9e5ad24729f1178a",
       "size": 82863,
       "source": "hermes/capabilities/registry.json"
     },
@@ -47,7 +47,7 @@
       "destination": "agent-ops-kit/capability-root/hermes/capabilities/routing-catalog.json",
       "mode": "0644",
       "role": "capability-root",
-      "sha256": "0a344e4d53e6454d47df34f8e989065011ce0d28e19c2ef85921c534be0e5c00",
+      "sha256": "47df67d9357db5a2edb5136803077bad8773509e1c3cdecadc0b2e750a85681a",
       "size": 6502,
       "source": "hermes/capabilities/routing-catalog.json"
     },
@@ -550,8 +550,8 @@
       "destination": "agent-ops-kit/capability-root/hermes/skills/kanban-workflow/SKILL.md",
       "mode": "0644",
       "role": "capability-root",
-      "sha256": "05d0e5cca2765f133ed628b20b6b7aea27e20bd5897223d3dbf27ddbf0e8bf6e",
-      "size": 19341,
+      "sha256": "09f673eb31c48d8d29ae2e2e2bb52ae043e312e15765b74b23e35b9ac0fe0e0a",
+      "size": 18353,
       "source": "hermes/skills/kanban-workflow/SKILL.md"
     },
     {

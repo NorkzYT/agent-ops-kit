@@ -469,8 +469,8 @@ fresh; $I apply --src "$r" --patches "$sp/new" >/dev/null
 out="$($I status --src "$r" --patches "$sp/new")"
 ck "uncommitted creation reported applied"         "grep -q '^  applied' <<< \"\$out\""
 
-# A patch exported on top of the previous one (its context contains the first change, like
-# 0004 over 0002 in tools/approval.py) chains on its exact base; resume works mid-chain.
+# A patch exported on top of the previous one (its context contains the first change, e.g. two
+# patches touching one function) chains on its exact base; resume works mid-chain.
 chn="$tmp/chain"; w="$tmp/chainw"; git clone -q "$base" "$w"
 cw() { git -C "$w" -c user.email=t@example.com -c user.name=t -c commit.gpgsign=false "$@"; }
 sed -i '1s/.*/one/' "$w/mod.py"; cw commit -q -am c1; sed -i '2s/.*/two/' "$w/mod.py"; cw commit -q -am c2
