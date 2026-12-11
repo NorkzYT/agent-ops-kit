@@ -208,8 +208,10 @@ every step as a Kanban card so it survives restarts:
    and return evidence. They never edit, commit or push.
 3. A failed lane starts the next fix round. When every lane passes, an
    independent reviewer checks the exact diff and the evidence.
-4. The report goes back to the originating chat thread. Merges, releases and
-   store submissions wait for your approval.
+4. The report goes back to the originating chat thread. Workers and cards
+   never merge, release or submit to a store; those steps wait for your
+   approval, or Hermes carries out the ones you explicitly authorized, subject
+   to the gates.
 
 iOS and iPad apps add simulator, BrowserStack and real-device stages.
 
@@ -326,15 +328,29 @@ repo is not proof that it is live.
 
 ## Safety model
 
-- **You own the boundary.** Logins, MFA, purchases, merges, releases and
-  anything public wait for your approval.
+- **You set the scope.** Carry out the actions the operator explicitly requests.
+  Make routine decisions and run appropriate tests within the task scope. Ask
+  when the requested action or its consequences are unclear, a required login or
+  permission is missing, or an action falls outside the authorization given.
+- **One explicit request counts once.** A merge, deploy, release or sign-in you
+  specifically authorize, with a known scope, goes ahead where the setup supports
+  it; you enter credentials and MFA yourself. Your conditions and the enforced
+  gates still apply, and a material change in scope needs fresh approval.
+  Purchases and anything public happen only when you ask for them. Workers never
+  merge, deploy, release or sign in.
+- **Handoff, approval and block differ.** A worker or card that stops at such a
+  step hands it back to Hermes. Hermes carries it out if you authorized it and the
+  gates allow it; otherwise it reports an open approval. A gate refusal is a
+  technical block, never a reason to ask you to approve around it.
 - **Private stays local, when enabled.** With `MODEL_ROUTER_PRIVACY=true`,
   `#private` turns run on local Ollama or are refused. The shipped `false`
   sends them on the normal cloud route; in both cases marked turns stay out of
   the specialist classifier and compression.
 - **Fail closed.** Gated installs, unready tools and missing evidence stop the
-  work. The dev-test runner stays disabled until its isolation design is
-  approved ([docs/dev-test-runner.md](docs/dev-test-runner.md)).
+  work instead of guessing. The `dev_test_run` runner stays disabled until its
+  isolation design is approved; [docs/dev-test-runner.md](docs/dev-test-runner.md)
+  is the reference for that design. Approved tests against isolated Compose
+  services use [dev-test mode](docs/dev-test-mode.md).
 - **Evidence over claims.** Tests run, pages open, files read back, and the
   workflow gate checks the exact SHA.
 
@@ -384,7 +400,8 @@ Details in [docs/workflow.md](docs/workflow.md) and `.claude/CLAUDE.md`.
 
 1. One controller. Hermes decides; everything else is a tool or a worker.
 2. Subscriptions, not API keys. The proxies are adapters and can be swapped.
-3. You own logins, MFA, purchases and anything public. The agents wait.
+3. You own logins, MFA, purchases and anything public. The agents act on them
+   only at your explicit request, and you enter credentials and MFA yourself.
 4. Verify before "done". Tests run, pages open, files read back.
 5. Smallest change that satisfies the task. Feature branches, never `main`.
 

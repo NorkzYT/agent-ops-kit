@@ -129,6 +129,20 @@ and the round card (header line only); both validation cards and the report card
 unchanged. The held code card stays `blocked`; unblocking it is a separate operator
 decision.
 
+## Compose safety rules
+
+The code card carries the full rules (`COMPOSE_RULES` in `workflow.py`). In short:
+
+- Use the project's existing Compose development services only after inspection confirms
+  no production database, production credential or destructive host resource.
+- Test against an isolated test database, never the main development database or production.
+- Never `compose down`/`stop`, `--force-recreate`, `make dev-deps`, volume removal,
+  `DROP`/`dropdb` or migration resets. Never read `.env` files or container environments,
+  run plain `compose config` or an unformatted `docker inspect`.
+- A mode mismatch (exit 3) is a block, never the default. Never wrap, encode or script
+  around a scanner rejection, and never ask to weaken the scanner or approvals. A `RECOVERY:`
+  equivalent is retried once; on a compose card a `RECOVERY:` naming `dev_test_run` is not one.
+
 ## Database-test evidence
 
 - `db-tests` is a check the coordinator selects in its criteria when the change touches
