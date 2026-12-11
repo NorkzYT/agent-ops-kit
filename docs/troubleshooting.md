@@ -62,17 +62,6 @@ fixes it. Then find the symptom below.
 | gateway task won't register (`The parameter is incorrect …:UserId`) | old script hand-rolled a bare-username logon trigger | update and re-run `install-worker.ps1`, or from an elevated desktop session: `hermes gateway install --start-on-login --start-now` (see [Windows VM worker](windows-vm-worker.md)) |
 | `DISCORD_BOT_TOKEN` missing though it was written | `HERMES_HOME` mismatch (`%LOCALAPPDATA%\hermes` vs `%USERPROFILE%\.hermes`) | set `$env:HERMES_HOME="$env:USERPROFILE\.hermes"` for the `hermes` shell, then `hermes doctor` |
 
-## Claude Code kit
-
-| Symptom | Cause | Fix |
-|---------|-------|-----|
-| hook blocks a needed command | guard pattern | add an allowlist rule in `.claude/hooks/guard_bash.py` |
-| edit blocked | protected file marker | see `.claude/hooks/protect_files.py` |
-| hooks not running | settings file mismatch | confirm `.claude/settings.local.json` is the one Claude loads |
-
-Validate the bundle itself with `bash .claude/extras/doctor.sh` and
-`python3 .claude/scripts/test_guard.py`.
-
 ## Reset everything
 
 ```bash

@@ -1,36 +1,17 @@
 *logs
 
-# Session state (three-file pattern) - local working memory
-# Keep templates, ignore actual session directories
-.claude/context/*
-!.claude/context/templates/
-!.claude/context/.gitkeep
+# Local Claude Code state (settings, logs, session context): untracked, and
+# anything Claude Code writes here stays local.
+.claude/
 
-# Python bytecode (created when hooks run)
+# Python bytecode (created when scripts and tests run)
 __pycache__/
 *.pyc
-
-# Vendored external repos (cloned by .claude/extras/install-extras.sh)
-.claude/vendor/
-
-# Synced commands from wshobson/commands (keep these out of git)
-.claude/commands/tools/
-.claude/commands/workflows/
-
-# Synced skills from external repos
-.claude/skills/wshobson-*
-
-# Ephemeral local state files
-.claude/checkpoint-state.local.json
-.claude/terminal-identity.local.json
 
 # Local environment files
 .env
 .env.local
 .env.*.local
-
-# Note: .claude/settings.local.json IS tracked in this repo (it's part of the bundle)
-# Users may override with their own settings after installation
 
 tmp
 
@@ -40,9 +21,8 @@ tmp
 .agents/
 
 # Local agent runtime state and identity files (never commit).
-# NOTE: this is the kit's SOURCE repo — .claude/, AGENTS.md and hermes/ are
-# tracked content here and must never be ignored. The installer-appended block
-# (which does ignore .claude/) is for target repos only; install.sh skips it here.
+# NOTE: this is the kit's SOURCE repo — AGENTS.md and hermes/ are tracked
+# content here and must never be ignored.
 .hermes/
 # Leftovers from the previous OpenClaw/CrewAI setup on older checkouts; safe to delete.
 .openclaw/
@@ -59,10 +39,6 @@ BOOTSTRAP.md
 MEMORY.md
 memory/
 PROJECT.md
-
-# Eval harness run outputs (keep the dir, ignore generated results)
-.claude/eval/results/*
-!.claude/eval/results/.gitkeep
 
 # Stack runtime (rendered configs, OAuth state, docker data)
 data/

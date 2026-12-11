@@ -5,26 +5,19 @@
 
 ## Project overview
 
-Two things live here:
+**The stack.** `docker-compose.yml` (Honcho, Ollama, CLIProxyAPI),
+`scripts/claude-max-proxy/` (the Claude proxy as a host systemd user
+service), `Makefile`, `scripts/` and `hermes/` install and configure
+a Hermes agent that runs from Discord. Hermes is installed on the host by
+`scripts/hermes-install.sh`; the compose file is the HTTP half. Coding
+subagents follow the Hermes `coder` profile (`hermes/profiles/coder/SOUL.md`).
 
-1. **The stack.** `docker-compose.yml` (Honcho, Ollama, CLIProxyAPI),
-   `scripts/claude-max-proxy/` (the Claude proxy as a host systemd user
-   service), `Makefile`, `scripts/` and `hermes/` install and configure
-   a Hermes agent that runs from Discord. Hermes is installed on the host by
-   `scripts/hermes-install.sh`; the compose file is the HTTP half.
-2. **The Claude Code kit.** `.claude/` is a portable bundle (Python hooks,
-   Markdown agents and skills, bash scripts) that `install.sh` copies into other
-   repos. It is what the coding subagents follow.
-
-There is no application build. Hooks are Python 3 stdlib only; scripts are
-bash; agents, skills and profiles are Markdown with YAML frontmatter.
+There is no application build. Scripts are bash or Python 3; skills and
+profiles are Markdown with YAML frontmatter.
 
 ## Validate changes
 
 ```bash
-bash .claude/extras/doctor.sh                 # kit structure, settings JSON, hook syntax
-python3 .claude/scripts/test_guard.py         # bash guard allow/block behaviour
-bash .claude/scripts/test_self_update.sh      # installer manifest replay
 docker compose config -q                      # after editing docker-compose.yml (needs .env)
 bash -n scripts/*.sh scripts/claude-max-proxy/*.sh   # after editing scripts
 bash scripts/claude-max-proxy/install.sh --render-only   # unit + proxy.env render (needs .env)
@@ -40,8 +33,6 @@ the Hermes templates and an offline render of `scripts/stack-init.sh`.
 - **Scripts:** bash, `set -euo pipefail`, idempotent; share helpers through
   `scripts/lib.sh`. Templates use `__UPPER_SNAKE__` placeholders rendered by
   `render_template`.
-- **Hooks:** read one JSON event from stdin, exit `0` to allow or `2` to block,
-  keep them fast, no new dependencies.
 - **Hermes config:** every key in `hermes/config.yaml.tmpl` must exist in the
   Hermes docs. Secrets never go in `config.yaml`; they go in `~/.hermes/.env`
   and are referenced as `${VAR}`. Apply `.env` changes with
@@ -52,13 +43,16 @@ the Hermes templates and an offline render of `scripts/stack-init.sh`.
   the fast path; detail lives in `docs/`.
 - **Commits:** Conventional Commits (`feat(hermes): …`, `fix(compose): …`,
   `docs: …`). Feature branches, never `main`. No `Co-Authored-By` trailers; the
-  generated `commit-msg` hook rejects them.
+  `commit-msg` hook (`scripts/git-hooks/commit-msg-no-coauthors.sh`) rejects
+  them. Install it with `scripts/git-hooks/install-commit-msg-hook.sh`; it
+  resolves the path with `git rev-parse --git-path hooks/commit-msg` (works in
+  linked worktrees), and refuses when `core.hooksPath` is set or a different
+  `commit-msg` hook already exists.
 
 ## Policy files, in order
 
-1. `.claude/CLAUDE.md` — the constitution the coding worker follows
-2. `hermes/SOUL.md` — the orchestrator's rules (delegation, boundaries, memory)
-3. `hermes/profiles/coder/SOUL.md` — the pipeline every coding subagent runs
+1. `hermes/SOUL.md` — the orchestrator's rules (delegation, boundaries, memory)
+2. `hermes/profiles/coder/SOUL.md` — the pipeline every coding subagent runs
 
 ## Task completion protocol
 

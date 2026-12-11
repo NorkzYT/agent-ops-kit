@@ -114,8 +114,7 @@ compose files, migrations, GitHub workflows, toolchain pins) and reads
 (marked not executed) and the approved capabilities the task would need:
 `dev_test_run` for database tests, an approved isolated runner for Docker (no
 unrestricted Docker access), the Mac lane, the deferred Windows lane, GitHub
-Actions read for the exact SHA. `.claude/bootstrap/analyze_repo.sh` is a Claude
-Code bootstrap that runs tools and writes files, thus it isn't reused here.
+Actions read for the exact SHA.
 
 ### Metrics
 

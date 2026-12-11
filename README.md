@@ -63,7 +63,6 @@ flowchart LR
 | **Memory** | Self-hosted Honcho keeps what it learns about you across sessions. |
 | **Desktop + devices** | A Windows worker with computer use, a Mac worker for Xcode and simulators. |
 | **Media + audits** | Gated marketing videos, interactive visual explainers, opt-in UI audits, a BrowserOS pilot. |
-| **Claude Code kit** | `.claude/` hooks, agents and skills that make Claude Code a careful worker in any repo. |
 
 ## Quick start
 
@@ -311,7 +310,6 @@ repo is not proof that it is live.
 | claude-max-proxy | host, systemd user service `:3456` | Claude Max subscription as an OpenAI-compatible API; subagents get your repos, toolchains, docker and gh |
 | Browser Use | host (or Cloud) | the browser backend Hermes drives |
 | Mac / Windows workers | your machines | their own Hermes; build, test and computer use |
-| `.claude/` kit | any repo | hooks, agents and skills for Claude Code |
 
 ## How a task flows
 
@@ -368,7 +366,6 @@ hermes/companies, projects  company/project manifest contracts with synthetic ex
 docker/                   CLIProxyAPI config, Honcho init, Ollama entrypoint, BrowserOS neo pilot
 tools/                    opt-in pilots: hyperframes-marketing, remotion-marketing, ui-audit-pilot
 docs/                     guides for every part of the stack
-.claude/                  the Claude Code kit (installable into other repos)
 ```
 
 ## Documentation
@@ -382,19 +379,6 @@ docs/                     guides for every part of the stack
 - Agents: [docs/profiles-and-teams.md](docs/profiles-and-teams.md), [docs/windows-vm-worker.md](docs/windows-vm-worker.md), [docs/windows-operator-workflows.md](docs/windows-operator-workflows.md)
 - Make output: [docs/make-output-coverage.md](docs/make-output-coverage.md)
 - Upstream: [Hermes](https://hermes-agent.nousresearch.com/docs), [Orca](https://github.com/stablyai/orca), [Honcho](https://honcho.dev/docs), [Browser Use](https://docs.browser-use.com), [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI), [claude-max-api-proxy](https://github.com/mattschwen/claude-max-api-proxy), [gstack](https://github.com/garrytan/gstack), [PM Skills](https://github.com/phuryn/pm-skills), [HyperFrames](https://github.com/heygen-com/hyperframes), [axe-core](https://github.com/dequelabs/axe-core), [Lighthouse CI](https://github.com/GoogleChrome/lighthouse-ci), [Impeccable](https://github.com/pbakaus/impeccable), [Anatomy](https://github.com/wheresryan22/anatomy)
-
-## The Claude Code kit
-
-`.claude/` is the coding worker's rulebook: a bash guard, protected files,
-auto-format, session logging, staged agents (autopilot, triage, fixer,
-closer), skills and an eval harness. Install it into any repo:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/NorkzYT/agent-ops-kit/main/install.sh \
-  | bash -s -- --repo NorkzYT/agent-ops-kit --ref main --force
-```
-
-Details in [docs/workflow.md](docs/workflow.md) and `.claude/CLAUDE.md`.
 
 ## Principles
 

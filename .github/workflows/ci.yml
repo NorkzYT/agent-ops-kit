@@ -1,8 +1,7 @@
 name: ci
 
-# The kit imposes a build/test/confirm loop on target repos — this applies the
-# same loop to the kit itself: every bash entrypoint must parse, and the two
-# E2E suites (eval harness plumbing, wt worktree manager) must pass.
+# Build/test/confirm loop for the kit itself: every bash entrypoint must parse,
+# and the stack, proxy, Hermes and tool suites below must pass.
 on:
   push:
     branches: [main]
@@ -26,35 +25,6 @@ jobs:
           done < <(find . -path ./.git -prune -o -type f -print0)
           exit "$fail"
 
-  eval-harness:
-    name: Eval harness E2E (test_eval.sh)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: bash .claude/eval/test_eval.sh
-
-  worktree:
-    name: wt worktree manager E2E (test_worktree.sh)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: bash .claude/scripts/test_worktree.sh
-
-  self-update:
-    name: self-update E2E (test_self_update.sh)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: bash .claude/scripts/test_self_update.sh
-
-  guard:
-    name: bash guard hook (test_guard.py)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: python3 .claude/scripts/test_guard.py
-
   stack:
     name: Stack config (compose, Hermes templates, JSON)
     runs-on: ubuntu-latest
@@ -72,8 +42,6 @@ jobs:
           for f in ["hermes/config.yaml.tmpl", "docker/cliproxyapi/config.example.yaml"]:
               yaml.safe_load(re.sub(r"__[A-Z0-9_]+__", "x", pathlib.Path(f).read_text()))
           json.loads(re.sub(r"__[A-Z0-9_]+__", "x", pathlib.Path("hermes/honcho.json.tmpl").read_text()))
-          json.loads(pathlib.Path(".claude/settings.local.json").read_text())
-          json.loads(pathlib.Path(".claude/settings.json").read_text())
           print("templates ok")
           PY
       - name: stack-init renders config offline and generates the proxy key
@@ -175,8 +143,7 @@ jobs:
             scripts/test_windows_chrome_devtools_mcp.sh \
             scripts/tool-pilots.sh scripts/test_tool_pilots.sh scripts/ui-audit-project.sh \
             scripts/browseros-neo.sh scripts/test_browseros_neo.sh scripts/test_browseros_neo_hermes_registration.sh scripts/test_browseros_neo_hermes_enable.sh scripts/test_browseros_neo_hermes_txn.sh \
-            install.sh .claude/scripts/test_install.sh \
-            .claude/bootstrap/linux_devtools.sh
+            scripts/git-hooks/commit-msg-no-coauthors.sh scripts/git-hooks/install-commit-msg-hook.sh scripts/test_commit_msg_hook.sh
 
   shell-tests:
     name: Make targets, installer, healthcheck, render, hermes-install
@@ -189,6 +156,7 @@ jobs:
       - run: bash scripts/test_healthcheck.sh
       - run: bash scripts/test_stack_render.sh
       - run: bash scripts/test_hermes_install.sh
+      - run: bash scripts/test_commit_msg_hook.sh
       - run: bash scripts/test_knowledge_sync.sh
       - run: bash scripts/test_knowledge_stage.sh
       - run: bash scripts/test_knowledge_refresh.sh
@@ -207,7 +175,6 @@ jobs:
       - run: bash scripts/test_windows_chrome_devtools_mcp.sh
       - run: bash scripts/test_browseros_neo.sh
       - run: bash scripts/test_browseros_neo_hermes_txn.sh
-      - run: bash .claude/scripts/test_install.sh
 
   document-converter:
     name: document-converter skill (synthetic EPUB/PDF fixtures)

@@ -5,8 +5,7 @@ fixtures, or your own static pages (`--project`), served from `127.0.0.1` on
 an ephemeral port. Nothing is installed
 globally, no installer scripts run, nothing is uploaded, and no hook or plugin
 is added to Claude Code or Hermes. It produces local evidence to attach to a
-design review (`hermes/skills/gstack-design-review`); it complements, and does
-not replace, `.claude/docs/accessibility-testing.md`.
+design review (`hermes/skills/gstack-design-review`).
 
 ## Pinned packages
 

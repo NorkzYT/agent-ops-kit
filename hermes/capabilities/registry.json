@@ -2104,7 +2104,7 @@
           "hermes/skills/autonomous-engineering/SKILL.md",
           "hermes/skills/kanban-workflow/SKILL.md"
         ],
-        "digest": "9a78bdfa3cceaa31d990eaf324d87cb58cca8a779a1db27b13c9b3532d76c429"
+        "digest": "eefb756625819946fd0118184b09ee2e1aa0025d17af7880f961a4574390f0aa"
       },
       "governance": {
         "local_modifications": "Existing kit skills; this record only catalogs them.",

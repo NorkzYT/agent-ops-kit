@@ -33,14 +33,3 @@ The root `README.md` is the fast path. These pages hold the detail.
 | [windows-vm-worker.md](windows-vm-worker.md) | The desktop worker inside the Windows VM (computer use) |
 | [troubleshooting.md](troubleshooting.md) | Symptoms, causes, fixes |
 | [make-output-coverage.md](make-output-coverage.md) | `make` output colour, target by target: colour rule and per-stream policies, log-target stream policies, protected machine streams, what is covered (verified by `make test-make-ui`; doc2md colour by `make test-document-converter`) and the remaining gaps |
-
-## The Claude Code kit (`.claude/`)
-
-Claude Code is the coding worker behind claude-max-proxy. The `.claude/` bundle
-installs into any repo and gives Claude Code its hooks, agents and skills.
-
-| Page | What it covers |
-|------|----------------|
-| [workflow.md](workflow.md) | Session persistence, notifications, guardrails, plan mode |
-| [editor.md](editor.md) | External editor (`Ctrl+G`) and VS Code remote notes |
-| `../.claude/CLAUDE.md` | The constitution the coding worker follows |

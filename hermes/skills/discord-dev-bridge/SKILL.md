@@ -20,7 +20,7 @@ as the task.
 | `!work <mac\|windows\|both\|ios> <task>` | Run the `kanban-workflow` skill: the coordinator writes the code, the named workers test the exact SHA, fix/retest rounds, review gate, report in this thread. `ios` is `--lane mac --mobile ios` (iPhone + iPad simulators, then BrowserStack real devices once the operator activates it; Windows deferred). Reply with the card ids. |
 | `!test` | Run the repo's test suite (`npm test`, `pytest`, `go test ./...`, whatever `TOOLS.md`/`Makefile` says); report pass/fail counts and failing names. |
 | `!review <PR#>` | `gh pr diff <PR#>`, review for correctness and risk; report summary, issues, recommendation. |
-| `!status` | `git status`, current branch, ahead/behind, open tasks in `.claude/context/`, Kanban tasks assigned to you. |
+| `!status` | `git status`, current branch, ahead/behind, open tasks in `${HERMES_HOME:-~/.hermes}/context/<repo>/`, Kanban tasks assigned to you. |
 | `!deploy` | Deployment readiness only: tests pass, clean tree, branch up to date. Never deploy. |
 | `!ask <question>` | Answer from the codebase with file references. |
 | `!browse <url>` | Open the page with the browser tools and return a screenshot plus a two-line summary. |

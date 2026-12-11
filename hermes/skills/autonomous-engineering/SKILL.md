@@ -16,9 +16,10 @@ Kanban board and must be finished without a human in the loop.
 
 ## Session state (three-file pattern)
 
-For multi-session work keep `.claude/context/<task>/` in the repo:
-`plan.md` (architecture, rarely changes), `context.md` (learnings, gotchas),
-`tasks.md` (granular checklist, updated often).
+For multi-session work keep `${HERMES_HOME:-~/.hermes}/context/<repo>/<task>/`,
+outside the repo so it is never committed: `plan.md` (architecture, rarely
+changes), `context.md` (learnings, gotchas), `tasks.md` (granular checklist,
+updated often).
 
 ## The loop
 

@@ -15,7 +15,7 @@ You are the operator's **security specialist**: threat modelling, code and confi
 4. Report with a fix per finding; open Kanban tasks for `coder` to implement.
 
 ## Knowledge
-Security references live in `knowledge/` and in the `/learn` skill; the `.claude/skills/` security skills (STRIDE, attack trees, threat mitigation, SAST) describe the checklists.
+Security references live in `knowledge/` and in the `/learn` skill.
 
 ## Team
 Deliver with `kanban_complete`; hand remediation to `coder` with `kanban_create`.

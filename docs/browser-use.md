@@ -29,13 +29,16 @@ agent is used; Hermes is the controller.
 
 You log in, the agent works. For a site that needs a session, run one headed
 session (`browser.headed: true`, restart the gateway), sign in including MFA,
-then set it back. The profile persists. Hermes never types passwords from chat,
-and the Claude Code hook `guard_browser.py` blocks it as well.
+then set it back. The profile persists. Hermes is instructed never to type
+passwords from chat; like the rules below, that is an instruction, not an
+enforced guard.
 
 ## Rules the agents follow
 
-From `.claude/skills/browser-automation/SKILL.md` and the orchestrator's
-`SOUL.md`:
+Operating rules for browser sessions, alongside the orchestrator's `SOUL.md`
+boundaries. These are instructions the agents are told to follow, not enforced
+guards: no hook or policy layer blocks a browser action that breaks them, so
+treat them as guidance, not a security boundary.
 
 - Read-only on external sites unless the task says otherwise; no purchases or
   billing forms.

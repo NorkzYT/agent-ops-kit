@@ -176,16 +176,3 @@ make clean                                             # stop and delete Honcho 
 systemctl --user disable --now claude-max-proxy.service
 hermes gateway uninstall
 ```
-
-## The Claude Code kit only
-
-If you only want the `.claude/` bundle (hooks, agents, skills) in another repo:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/NorkzYT/agent-ops-kit/main/install.sh \
-  | bash -s -- --repo NorkzYT/agent-ops-kit --ref main --force
-```
-
-`--bootstrap-linux` adds developer tooling and the external agent packs;
-`--no-extras` skips the packs. Every install writes `.claude/install.manifest`,
-and `bash .claude/scripts/self-update.sh` replays it later.
