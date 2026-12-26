@@ -59,26 +59,46 @@ class Ci(unittest.TestCase):
     def check(self):
         return ci.check(self.p, {}, POLICY)
 
-    def test_hold_only_while_ci_runs_on_the_published_commit(self):
+    def test_hold_while_ci_runs_and_after_it_failed(self):
         hold = dict(POLICY, ci=dict(POLICY["ci"], hold=True))
-        held = lambda policy=hold: ci.holding(self.p, {}, policy)
-        self.assertFalse(held())  # no report yet
+        work = dict(change=dict(lane="web"), repair=dict(lane="ci"))
+        merging = lambda policy=hold: list(ci.mergeable(self.p, {}, policy, work))
+        everything = list(work)
+        self.assertEqual(merging(), everything)  # no report yet
         self.result(None, status="in_progress")
         self.check()
-        self.assertTrue(held())
-        self.assertFalse(held(POLICY))
-        self.assertFalse(held({}))
+        self.assertEqual(merging(), [])
+        self.assertEqual(merging(POLICY), everything)
+        self.assertEqual(merging({}), everything)
         self.sha = NEXT  # the report is about an older commit
-        self.assertFalse(held())
+        self.assertEqual(merging(), everything)
         self.sha = SHA
         self.now += ci.STALL_SECONDS + 1
         self.check()
-        self.assertFalse(held())
-        for conclusion in ("failure", "success"):
+        self.assertEqual(merging(), everything)
+        self.result("failure", [self.job("web", "failure", "Bundle size"), self.job("images", "cancelled")])
+        self.assertEqual(self.check()["status"], "failed")
+        self.assertEqual(merging(), ["repair"])
+        self.assertEqual(merging(POLICY), everything)
+        self.result("success")  # a rerun on GitHub is enough
+        self.check()
+        self.assertEqual(merging(), everything)
+
+    def test_interrupted_run_is_reported_and_holds_nothing(self):
+        hold = dict(POLICY, ci=dict(POLICY["ci"], hold=True))
+        work = dict(change=dict(lane="web"))
+        for conclusion, jobs in (("cancelled", []), ("cancelled", [self.job("web", "cancelled")]),
+                                 ("failure", [self.job("web", "success"), self.job("lost", "failure")])):
             self.publish(SHA)
-            self.result(conclusion, [self.job("web", conclusion, "Bundle size")])
-            self.check()
-            self.assertFalse(held())
+            self.result(conclusion, jobs)
+            self.assertEqual(self.check()["status"], "interrupted")
+            self.assertEqual(ci.mergeable(self.p, {}, hold, work), work)
+            self.assertTrue(ci.alert(self.p))
+            self.assertEqual(self.tasks(), {})
+        for conclusion, jobs in (("startup_failure", []), ("failure", [self.job("web", "timed_out")])):
+            self.result(conclusion, jobs)
+            self.assertEqual(self.check()["status"], "failed")
+            self.assertEqual(ci.mergeable(self.p, {}, hold, work), {})
 
     def tasks(self):
         return json.loads((self.p / "state.json").read_text())["tasks"]
@@ -118,7 +138,10 @@ class Ci(unittest.TestCase):
 
     def test_unfinished_repair_blocks_another(self):
         key = self.check()["failures"][0]["repair"]
+        told = ci.alert(self.p)
         self.finish(key, "blocked")
+        self.assertEqual(self.check()["failures"][0]["note"], "repair blocked")
+        self.assertNotEqual(ci.alert(self.p), told)  # Engineering wakes again, since nothing else can merge
         self.publish(NEXT)
         self.assertEqual(self.check()["failures"][0]["repair"], key)
         self.assertEqual(len(self.tasks()), 1)

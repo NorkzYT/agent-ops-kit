@@ -60,6 +60,20 @@ class Handoff(unittest.TestCase):
             h.run(self.p)
         self.assertNotEqual(self.git(self.w, "rev-parse", "HEAD"), self.base)
 
+    def test_only_a_repair_merges_after_ci_failed(self):
+        policy = json.loads((self.p / "handoff.json").read_text())
+        h.save(self.p / "handoff.json", dict(policy, ci=dict(hold=True)))
+        h.save(self.p / "ci-status.json", dict(revision=self.base, status="failed"))
+        with patch.object(h.fleet_ci, "check", return_value={}):
+            h.run(self.p)
+            self.assertEqual((self.git(self.w, "rev-parse", "HEAD"), self.status()), (self.base, "review"))
+            state = h.read(self.p / "state.json")
+            state["tasks"]["test"]["lane"] = "ci"
+            h.save(self.p / "state.json", state)
+            h.run(self.p)
+        self.assertEqual(self.status(), "done")
+        self.assertNotEqual(self.git(self.w, "rev-parse", "HEAD"), self.base)
+
     def script(self, name, body):
         path = self.p / name
         path.write_text("#!/bin/sh\n"+body+"\n")

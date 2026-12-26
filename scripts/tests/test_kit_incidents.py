@@ -179,10 +179,10 @@ class Incidents(unittest.TestCase):
         self.write("handoff-alert.json", dict(at=NOW - 3, attempts=1, error="Staging verification missing"))
         self.write("handoff-last-alert.json", dict(at=NOW - 9, attempts=2, error="Something else"))
         self.write("company-state.json", dict(checks=dict(api=dict(open=True, at=NOW - 1), web=dict(open=False, at=NOW))))
-        self.write("ci-status.json", dict(status="stalled", revision=SHA, failures=[]))
+        self.write("ci-status.json", dict(status="interrupted", revision=SHA, failures=[]))
         found = self.found("service-alert")
         self.assertEqual({k: v["count"] for k, v in found.items()},
-                         {"handoff ValueError": 1, "handoff": 1, "signed-out check": 1, "CI stalled": 1})
+                         {"handoff ValueError": 1, "handoff": 1, "signed-out check": 1, "CI interrupted": 1})
         self.assertEqual(found["handoff ValueError"]["last"], NOW - 3)
 
     def test_two_passes_are_two_stops_and_an_adapter_error_belongs_to_its_pass(self):

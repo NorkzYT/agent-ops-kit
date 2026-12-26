@@ -326,7 +326,7 @@ class Project:
             self.stop(stop)
 
         status = self.book.load(self.folder / "ci-status.json").get("status")
-        if status in ("failed", "stalled", "unavailable"):
+        if status in ("failed", "interrupted", "stalled", "unavailable"):
             at = int((self.folder / "ci-status.json").stat().st_mtime)
             self.add("service-alert", "CI " + status, "ci-status.json:1", at=at)
 

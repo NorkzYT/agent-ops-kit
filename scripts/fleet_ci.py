@@ -9,7 +9,7 @@ import fleet
 from fleet import require, save
 from fleet_supervisor import locked
 
-ATTENTION = ("failed", "stalled", "unavailable")
+ATTENTION = ("failed", "interrupted", "stalled", "unavailable")
 REPAIRS = 2  # per failing step since CI last passed
 STALL_SECONDS = 7200
 MISSES = 5
@@ -38,16 +38,19 @@ def observe(ci, published, now):
         return "passed", []
     result = api(repository, f"actions/runs/{int(run['id'])}/jobs?filter=latest&per_page=100")
     require(result["total_count"] <= len(result["jobs"]), "Incomplete job list")
-    failures = []
+    failures, broken = [], False
     for job in result["jobs"]:
         if job["conclusion"] in ("success", "skipped", "neutral"):
             continue
         # A cancelled or lost job has no failing step, so no code repair is queued.
         steps = [s["name"] for s in job.get("steps", []) if s["conclusion"] == "failure"]
+        broken |= job["conclusion"] != "cancelled" and (bool(steps) or job["conclusion"] != "failure")
         step = steps[0] if job["conclusion"] == "failure" and steps else None
         safe = LABEL.fullmatch(job["name"]) and (step is None or LABEL.fullmatch(step))
         failures.append([job["name"], step] if safe else ["unrecognized job", None])
-    return "failed", failures
+    # A run that only lost jobs says nothing about the commit.
+    lost = not broken and (failures or run["conclusion"] == "cancelled")
+    return "interrupted" if lost else "failed", failures
 
 
 def queue(tasks, sha, failures, policy, since):
@@ -62,7 +65,8 @@ def queue(tasks, sha, failures, policy, since):
         prior = [k for k, t in tasks.items() if t.get("ci") == ref and t["created"] > since]
         pending = [k for k in prior if tasks[k]["state"] != "done"]
         if pending:
-            row.update(repair=pending[0], note="repair queued")
+            stuck = tasks[pending[0]]["state"] == "blocked"
+            row.update(repair=pending[0], note="repair blocked" if stuck else "repair queued")
             continue
         if len(prior) >= REPAIRS:
             row["note"] = "repairs exhausted"
@@ -122,14 +126,17 @@ def check(folder, config, policy):
     return new
 
 
-def holding(folder, config, policy):
-    """Whether to keep reviewed work back, because a new push would cancel the running CI."""
+def mergeable(folder, config, policy, tasks):
+    """The reviewed tasks that may merge now, given CI for the published commit."""
     if (policy.get("ci") or {}).get("hold") is not True:
-        return False
+        return tasks
     path = folder / "ci-status.json"
     report = json.loads(path.read_text()) if path.exists() else {}
-    # A stalled or unavailable run stops holding, so a lost runner cannot block delivery.
-    return report.get("status") == "pending" and report["revision"] == fleet.roadmap.baseline(folder, config)
+    status = report.get("status")
+    if status not in ("pending", "failed") or report["revision"] != fleet.roadmap.baseline(folder, config):
+        return tasks  # an interrupted, stalled or unavailable run holds nothing, so a lost runner cannot block delivery
+    # A push would cancel the running CI. After a failure only repairs merge, so nothing is built on a broken commit.
+    return {k: t for k, t in tasks.items() if status == "failed" and t["lane"] == "ci"}
 
 
 def alert(folder):

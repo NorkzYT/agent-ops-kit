@@ -538,7 +538,7 @@ def advance(folder):
             save(pending, batch)
             fleet_candidate.run(folder, batch["revision"], apply=True)
         finish(folder, config, batch)
-    elif tasks and not fleet_ci.holding(folder, config, policy):
+    elif tasks := fleet_ci.mergeable(folder, config, policy, tasks):
         base = fleet.roadmap.baseline(folder, config)
         require(base, "No verified integration baseline")
         # Integration tests can take long. Fill free worker places first, while the baseline is clean.

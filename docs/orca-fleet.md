@@ -785,14 +785,22 @@ repairs until CI passes again. An unfinished or blocked repair prevents another.
 If CI takes longer than the gap between publications and the workflow cancels
 superseded runs, no commit ever gets a result. Add `"hold":true` inside `ci` to
 keep reviewed work back while CI runs on the published commit. The next
-integration then batches everything that is ready. A failed, stalled or
-unavailable run stops holding. Workers keep running meanwhile.
+integration then batches everything that is ready. If CI fails, only changes in
+the `ci` lane merge until it passes. An interrupted, stalled or unavailable run
+holds nothing. Workers keep running meanwhile, but a change that waits keeps its
+lane.
 
-Inspect `ci-status.json`. Engineering wakes once for each new `failed`, `stalled`
-(two hours without a result) or `unavailable` (five failed reads) report.
-Cancelled jobs and exhausted repairs need an operator. The service never reruns
-or edits a workflow. Make `check-patch` run the same command as any CI step that
-staging does not cover, so a repair is proven before publication.
+If the repair is blocked or its two tries are used up, nothing merges. To go on,
+rerun the job on GitHub if the failure was a fluke, queue your own repair in the
+`ci` lane, or set `hold` to false.
+
+Inspect `ci-status.json`. Engineering wakes once for each new report of
+`failed`, `interrupted` (jobs were cancelled or lost, none failed), `stalled`
+(two hours without a result) or `unavailable` (five failed reads), and again when
+a repair is blocked. Interrupted runs and exhausted repairs need an operator. The
+service never reruns or edits a workflow. Make `check-patch` run the same command
+as any CI step that staging does not cover, so a repair is proven before
+publication.
 
 ```bash
 make fleet-pause PROJECT=sample
