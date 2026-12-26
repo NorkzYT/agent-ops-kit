@@ -1,7 +1,7 @@
 ---
 name: kanban-workflow
-description: Standard engineering path for Discord work the Mac/Windows workers must build or test — the coordinator writes and pushes an exact SHA (Claude Opus/Fable), peers test it and return evidence, automatic fix/retest rounds, independent review, final Discord report
-version: 2.5.0
+description: Use for Orca engineering tasks requiring Mac or Windows builds and tests. The Linux writer pushes a commit. Build workers return evidence for fixes and review.
+version: 2.6.0
 metadata:
   hermes:
     tags: [kanban, discord, workers, review, workflow]
@@ -11,12 +11,27 @@ metadata:
 
 # Kanban workflow
 
-One central writer, evidence-only peers:
+## Build-only mode
+
+Use the Linux coordinator for every edit. For registered iOS apps use
+`--lane mac --mobile ios` and a stable `--key` for this Orca request.
+Use `--build-project <recipe>` to select a specific registered target.
+Confirm the selected simulator families and check the
+dry-run transport is `build-runner`. A missing worker or recipe is a blocker.
+Never fall back to AI peers, SSH, Windows desktop control or a different app.
+
+The runner receives the pushed app source at the exact SHA. It has no chat
+or coding role. The local relay only runs the generated dispatch and wait
+commands. A failed build goes back to the Linux writer. Report in the
+originating chat. The peer setup and dual-simulator rules below apply only
+to legacy installations without build-only mode.
+
+One central writer, evidence-only workers:
 
 ```
-Discord request (e.g. the existing Notion CSV task set)
+Orca request
   -> [code N]  coordinator: Claude Opus/Fable writes the code, commit, push, record the exact SHA
-  -> [mac N] [win N]  relays: the workers' own Hermes check out that SHA, build, test, install, launch -> evidence
+  -> [mac N] [win N]  relays: workers validate that SHA, build, test, install, launch -> evidence
   -> [round N]  every lane passed -> Review: (independent reviewer, exact diff + evidence)
                 any lane failed   -> [code N+1] with the failure evidence -> retest ... (no operator step)
   -> Report:  gate on the final SHA + approval -> report in the same Discord thread
@@ -37,9 +52,8 @@ Script: `~/.hermes/skills/agent-ops-kit/kanban-workflow/scripts/workflow.py`
 - iOS/iPadOS app work: the staged mobile run (`--mobile ios`, Mac only).
 
 Keep the old paths for everything else: a coding task that only needs this host
-goes to `delegate_task`; GUI-only Windows work (computer use, BrowserStack) goes
-to the `windows-operator` desktop worker. Never route coding to a local Ollama
-profile; Ollama stays for explicit `#privacy` turns only.
+goes to `delegate_task`. No worker drives a Windows desktop; leave GUI-only
+Windows steps to the operator. Never route coding to a local Ollama profile.
 
 ## Intake (one command, from the Discord turn)
 

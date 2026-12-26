@@ -1,0 +1,141 @@
+"""Watch CI for the published integration commit and queue bounded repairs. Reads GitHub only."""
+import hashlib
+import json
+import re
+import subprocess
+import time
+
+import fleet
+from fleet import require, save
+from fleet_supervisor import locked
+
+ATTENTION = ("failed", "stalled", "unavailable")
+REPAIRS = 2  # per failing step since CI last passed
+STALL_SECONDS = 7200
+MISSES = 5
+# The reviewer sees only the diff, so ask for nothing it cannot verify there.
+ACCEPTANCE = ("The diff plausibly fixes the root cause of the named step without side effects on what users see. It "
+              "never raises a budget or threshold, skips or weakens a test, or edits CI configuration. It adds a "
+              "test for any changed behaviour. Operator checks and CI rerun the step after this review, so its "
+              "output is not part of the diff and is not required here.")
+LABEL = re.compile(r"[\w .,:;()/&+@#=-]{1,120}")
+
+
+def api(repository, path):
+    return json.loads(subprocess.check_output(["gh", "api", f"repos/{repository}/{path}"], text=True,
+                                              stderr=subprocess.PIPE, timeout=30))
+
+
+def observe(ci, published, now):
+    """Return a status and [job, step] pairs. Logs are never read."""
+    sha, repository = published["revision"], ci["repository"]
+    runs = [r for r in api(repository, f"actions/runs?head_sha={sha}&per_page=100")["workflow_runs"]
+            if r["path"] == ci["workflow"] and r["head_sha"] == sha]
+    run = max(runs, key=lambda r: r["id"]) if runs else {"status": "missing"}
+    if run["status"] != "completed":
+        return "stalled" if now - published["at"] > STALL_SECONDS else "pending", []
+    if run["conclusion"] == "success":
+        return "passed", []
+    result = api(repository, f"actions/runs/{int(run['id'])}/jobs?filter=latest&per_page=100")
+    require(result["total_count"] <= len(result["jobs"]), "Incomplete job list")
+    failures = []
+    for job in result["jobs"]:
+        if job["conclusion"] in ("success", "skipped", "neutral"):
+            continue
+        # A cancelled or lost job has no failing step, so no code repair is queued.
+        steps = [s["name"] for s in job.get("steps", []) if s["conclusion"] == "failure"]
+        step = steps[0] if job["conclusion"] == "failure" and steps else None
+        safe = LABEL.fullmatch(job["name"]) and (step is None or LABEL.fullmatch(step))
+        failures.append([job["name"], step] if safe else ["unrecognized job", None])
+    return "failed", failures
+
+
+def queue(tasks, sha, failures, policy, since):
+    """Add one repair per failing step. Return what happened to each failure."""
+    rows = []
+    for job, step in failures:
+        row = dict(job=job, step=step, repair=None, note="needs operator inspection")
+        rows.append(row)
+        if step is None:
+            continue
+        ref = hashlib.sha256(json.dumps([job, step]).encode()).hexdigest()[:12]
+        prior = [k for k, t in tasks.items() if t.get("ci") == ref and t["created"] > since]
+        pending = [k for k in prior if tasks[k]["state"] != "done"]
+        if pending:
+            row.update(repair=pending[0], note="repair queued")
+            continue
+        if len(prior) >= REPAIRS:
+            row["note"] = "repairs exhausted"
+            continue
+        key = f"ci-{ref}-{sha[:8]}"
+        fleet.add(tasks, dict(
+            id=key, lane="ci", priority="P0",
+            objective=f'CI job "{job}" failed at step "{step}" for integration commit {sha}. Find that step in '
+                      f"{policy['ci']['workflow']}. Run its command and any prerequisite builds locally, then fix "
+                      f"the root cause with the smallest change. Edit only {' '.join(policy['extensions'])} files "
+                      f"under {' '.join(policy['prefixes'])}. Report the step's output before and after. If the "
+                      "failure does not reproduce or its cause is outside those files, change nothing and report "
+                      "the evidence.",
+            acceptance=ACCEPTANCE))
+        tasks[key]["ci"] = ref
+        row.update(repair=key, note="repair queued")
+    return rows
+
+
+def check(folder, config, policy):
+    ci = policy["ci"]
+    require(re.fullmatch(r"[\w.-]+/[\w.-]+", ci["repository"])
+            and re.fullmatch(r"\.github/workflows/[\w.-]+\.ya?ml", ci["workflow"]), "Check CI settings")
+    path = folder / "ci-status.json"
+    old = json.loads(path.read_text()) if path.exists() else {}
+    receipt = folder / "published.json"
+    published = json.loads(receipt.read_text()) if receipt.exists() else {}
+    sha = published.get("revision")
+    # Repairs start from the integration tip, so only judge CI for that commit.
+    if not sha or fleet.roadmap.baseline(folder, config) != sha:
+        return old
+    known = old if old.get("revision") == sha else {}
+    if known.get("status") == "passed":
+        return old
+    now = int(time.time())
+    new = dict(revision=sha, status=known.get("status", "pending"), failures=known.get("failures", []),
+               passed_at=old.get("passed_at", 0), misses=0)
+    try:
+        new["status"], failures = observe(ci, published, now)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        new["misses"] = min(known.get("misses", 0) + 1, MISSES)
+        if new["misses"] == MISSES:
+            new["status"] = "unavailable"
+    else:
+        new["failures"] = []
+        if new["status"] == "passed":
+            new["passed_at"] = now
+        with locked(folder) as state:
+            if state["paused"]:
+                return old
+            before = len(state["tasks"])
+            new["failures"] = queue(state["tasks"], sha, failures, policy, new["passed_at"])
+            if len(state["tasks"]) != before:
+                save(folder / "state.json", state)
+    if new != old:
+        save(path, new)
+    return new
+
+
+def holding(folder, config, policy):
+    """Whether to keep reviewed work back, because a new push would cancel the running CI."""
+    if (policy.get("ci") or {}).get("hold") is not True:
+        return False
+    path = folder / "ci-status.json"
+    report = json.loads(path.read_text()) if path.exists() else {}
+    # A stalled or unavailable run stops holding, so a lost runner cannot block delivery.
+    return report.get("status") == "pending" and report["revision"] == fleet.roadmap.baseline(folder, config)
+
+
+def alert(folder):
+    """Digest of a CI problem for the Engineering inbox, or None."""
+    path = folder / "ci-status.json"
+    report = json.loads(path.read_text()) if path.exists() else {}
+    if report.get("status") not in ATTENTION:
+        return None
+    return hashlib.sha256(json.dumps([report["revision"], report["status"], report["failures"]]).encode()).hexdigest()

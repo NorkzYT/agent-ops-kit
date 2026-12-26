@@ -1,0 +1,14 @@
+[Unit]
+Description=Agent Ops Kit build queue for paired Tailscale workers
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 -IB %h/.local/share/agent-ops-kit/builds/server.py
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET
+
+[Install]
+WantedBy=default.target

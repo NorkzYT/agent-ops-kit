@@ -1,0 +1,13 @@
+[Unit]
+Description=Private Hermes connection to the BrowserOS Neo gate
+
+[Socket]
+ListenStream=%h/.local/share/agent-ops-kit/orca-local/neo/gate.sock
+Accept=yes
+SocketMode=0600
+DirectoryMode=0700
+RemoveOnStop=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

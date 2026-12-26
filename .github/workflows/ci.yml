@@ -25,6 +25,14 @@ jobs:
           done < <(find . -path ./.git -prune -o -type f -print0)
           exit "$fail"
 
+  public-kit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/check-public-files.py
+      - run: bash scripts/test_kit_update.sh
+      - run: python3 -m unittest discover -s scripts/tests -p test_on_demand.py
+
   stack:
     name: Stack config (compose, Hermes templates, JSON)
     runs-on: ubuntu-latest
@@ -133,14 +141,12 @@ jobs:
       - name: Lint
         run: |
           shellcheck -x --severity=warning \
-            scripts/lib.sh scripts/stack-init.sh scripts/doctor.sh scripts/hermes-install.sh \
+            scripts/kit-update.sh scripts/test_kit_update.sh scripts/lib.sh scripts/stack-init.sh scripts/doctor.sh scripts/hermes-install.sh \
             scripts/envval.sh scripts/models.sh scripts/hermes-ui.sh scripts/auth-claude-proxy.sh \
             scripts/hermes-profile.sh scripts/knowledge-sync.sh scripts/knowledge-stage.sh scripts/knowledge-refresh.sh scripts/claude-max-proxy/install.sh \
             scripts/test_hermes_ui.sh scripts/test_healthcheck.sh scripts/test_hermes_install.sh \
             scripts/test_stack_render.sh scripts/test_knowledge_sync.sh scripts/test_knowledge_stage.sh scripts/test_knowledge_refresh.sh scripts/test_hermes_profile.sh \
             scripts/test_knowledge_profile_color.sh \
-            scripts/test_windows_worker_install.sh \
-            scripts/test_windows_chrome_devtools_mcp.sh \
             scripts/tool-pilots.sh scripts/test_tool_pilots.sh scripts/ui-audit-project.sh \
             scripts/browseros-neo.sh scripts/test_browseros_neo.sh scripts/test_browseros_neo_hermes_registration.sh scripts/test_browseros_neo_hermes_enable.sh scripts/test_browseros_neo_hermes_txn.sh \
             scripts/git-hooks/commit-msg-no-coauthors.sh scripts/git-hooks/install-commit-msg-hook.sh scripts/test_commit_msg_hook.sh
@@ -163,7 +169,12 @@ jobs:
       - run: python3 -m unittest discover -s scripts/tests -p 'test_knowledge_*.py' -v
       - run: python3 -m unittest discover -s scripts/tests -p 'test_specialist*.py' -v
       - run: python3 -m unittest discover -s scripts/tests -p 'test_local_route.py' -v
-      - run: python3 -m unittest discover -s scripts/tests -p 'test_aux_guard.py' -v
+      - run: python3 -m unittest discover -s scripts/tests -p 'test_orca*.py' -v
+      - run: python3 -m unittest discover -s scripts/tests -p 'test_notion_*.py' -v
+      - run: python3 -m unittest discover -s scripts/tests -p 'test_fleet*.py' -v
+      - run: python3 -m unittest discover -s scripts/tests -p 'test_work_push.py' -v
+      - run: python3 -m unittest discover -s scripts/tests -p 'test_build_runners.py' -v
+      - run: python3 -m unittest discover -s scripts/tests -p 'test_kanban_workflow.py' -k BuildQueue -v
       - run: python3 -m unittest discover -s scripts/tests -p 'test_model_catalog.py' -v
       - run: python3 -m unittest discover -s scripts/tests -p 'test_model_router.py' -v
       - run: python3 -m unittest discover -s scripts/tests -p 'test_model_floor.py' -v
@@ -171,8 +182,6 @@ jobs:
       - name: Make human-output colour regressions (make test-make-ui)
         run: make test-make-ui
       - run: bash scripts/test_hermes_profile.sh
-      - run: bash scripts/test_windows_worker_install.sh
-      - run: bash scripts/test_windows_chrome_devtools_mcp.sh
       - run: bash scripts/test_browseros_neo.sh
       - run: bash scripts/test_browseros_neo_hermes_txn.sh
 

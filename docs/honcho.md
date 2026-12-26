@@ -83,7 +83,7 @@ setting existed keeps its old auth until you either run `make clean && make up`
   use the same value and share what they learn about you. `me` or your handle,
   it does not matter, but set it before the first install: a new name is a new
   peer with empty memory.
-- `aiPeer` is the agent. Profiles get their own (`hermes.windows-operator`).
+- `aiPeer` is the agent. Profiles get their own (`hermes.marketing`).
 - `workspace` scopes everything. Keep one workspace for one operator.
 
 Values come from `HONCHO_PEER_NAME` and `HONCHO_WORKSPACE` in `.env`.

@@ -223,7 +223,7 @@ EXPECTED_NATIVE = {
                   "title_generation": dict(_route("", "", "auto"), fallback_chain=[])},
     "auxiliary_allow_cloud_fallback": False,
     "plugins_enabled": ["model-router"],
-    "model_router": {"privacy_routing": True, "ollama_base_url": LOCAL},
+    "model_router": {"ollama_base_url": LOCAL},
 }
 STUB_PY = """#!/bin/sh
 # stub Hermes venv python: answers hermes-native-check.py --config PATH with synthetic JSON
@@ -251,7 +251,7 @@ class LocalRouteStatusReadbackTest(unittest.TestCase):
         self.config = self.home / "config.yaml"
         self.config.write_text(
             "plugins:\n  enabled:\n  - model-router\n  entries:\n    model-router:\n      settings:\n"
-            f"        privacy_routing: false\n        ollama_base_url: {self.url}\n"
+            f"        ollama_base_url: {self.url}\n"
             "        ollama_routine_model: qwen-route:8b\n        ollama_agent_model: absent:27b\n")
         agent = self.tmp / "agent"
         (agent / "venv" / "bin").mkdir(parents=True)
@@ -299,7 +299,7 @@ class LocalRouteStatusReadbackTest(unittest.TestCase):
         self.assertIn("role agent      : absent:27b  [MISSING on endpoint]", plain)
         self.assertIn("fallback chain  : gpt-6.1-terra@127.0.0.1:8317 -> opus@127.0.0.1:3456", plain)
         for token, word in (("head", f"local route status  (HERMES_HOME={self.home})"),
-                            ("warn", "WARN: #privacy turns are NOT kept local"), ("ok", "yes, 2 models"),
+                            ("ok", "yes, 2 models"),
                             ("ok", "present"), ("fail", "MISSING on endpoint")):
             self.assertIn(self.paint(token, word), text)
 
@@ -312,13 +312,12 @@ class LocalRouteStatusReadbackTest(unittest.TestCase):
     def test_readback_drift_on_tty(self):
         live = json.loads(json.dumps(EXPECTED_NATIVE))
         live["auxiliary"]["compression"] = dict(_route("qwen-route:8b", "", "auto"), fallback_chain=[])
-        live["model_router"]["privacy_routing"] = False
         self.live.write_text(json.dumps(live))
         plain, text = self.both("readback", rc=1)
         self.assertIn("  DIFF auxiliary\n", plain)
         self.assertIn("  FAIL invariant: auxiliary.compression: provider auto", plain)
-        for token, word in (("warn", "DIFF"), ("fail", "FAIL"), ("warn", "WARN"),
-                            ("fail", "2 difference(s), 1 invariant failure(s)"),
+        for token, word in (("warn", "DIFF"), ("fail", "FAIL"),
+                            ("fail", "1 difference(s), 1 invariant failure(s)"),
                             ("hint", "HERMES_SKIP_GATEWAY=1 bash scripts/hermes-install.sh --force, "
                                      "then make hermes-restart from your own terminal")):
             self.assertIn(self.paint(token, word), text)

@@ -241,6 +241,17 @@ class ConfigApplyTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(out.strip(), "HERMES_SKIP_GATEWAY=1 bash scripts/hermes-install.sh --force")
 
+    def test_update_both_is_explicit(self):
+        for args in ([], ["APPLY=1"], ["DRY_RUN=1", "APPLY=1", "BOTH=1"]):
+            code, out = make("-n", "knowledge-update", "NAME=alpha", *args)
+            self.assertEqual(code, 0)
+            self.assertNotIn("knowledge-learn.py", out)
+            self.assertNotIn("sync_specialists.py", out)
+        code, out = make("-n", "knowledge-update", "NAME=alpha", "APPLY=1", "BOTH=1")
+        self.assertEqual(code, 0)
+        self.assertIn("knowledge-learn.py", out)
+        self.assertIn("sync_specialists.py --activate --wait", out)
+
     def test_knowledge_recipes_are_unchanged(self):
         self.assertEqual(make("-n", "knowledge-convert", "SRC=s", "DEST=d")[1].splitlines()[-1].strip(),
                          'python3 hermes/skills/document-converter/scripts/doc2md.py --source "s" --dest "d"')

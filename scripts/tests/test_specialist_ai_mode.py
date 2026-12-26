@@ -106,7 +106,7 @@ class AiModeTest(unittest.TestCase):
         t3 = sp.route_text(NEUTRAL, settings(max_profiles=3), readiness=ready, classifier=Recorder(picks))
         self.assertEqual(len(names(t3)), 3)
 
-    def test_unknown_disabled_not_installed_private_and_duplicate_outputs_are_rejected(self):
+    def test_unknown_disabled_not_installed_and_duplicate_outputs_are_rejected(self):
         def rdy(name):
             return sp.Readiness("not-installed") if name == "survival" else ready(name)
 
@@ -155,20 +155,6 @@ class AiModeTest(unittest.TestCase):
         t = sp.route_text(MARKETING, settings(classifier="cliproxy"), readiness=ready, classifier=None)
         self.assertEqual((t["routes"], t["classifier"]), ([], "unconfigured"))
 
-    def test_private_task_never_calls_cliproxy_and_fails_closed(self):
-        fake = Recorder(["philosophy"])
-        t = sp.route_text("#privacy " + NEUTRAL, settings(classifier="cliproxy"), readiness=ready, classifier=fake)
-        self.assertEqual(fake.calls, [])
-        self.assertEqual(t["privacy"], "local-only")
-        self.assertEqual(t["classifier"], "skipped:private")
-        self.assertEqual(t["routes"], [])
-        # a local classifier may run, on the local-eligible pool only (none today -> nothing to ask)
-        local = Recorder(["philosophy"])
-        t = sp.route_text("#privacy " + NEUTRAL, settings(classifier="local"), readiness=ready, classifier=local)
-        self.assertEqual(local.calls, [])
-        self.assertEqual(t["classifier"], "skipped:empty-pool")
-        self.assertEqual(t["routes"], [])
-
     def test_status_continuation_and_non_substantive_turns_do_not_call_the_model(self):
         fake = Recorder(["philosophy"])
         for text in ("thanks", "any update on that?", "hi"):
@@ -203,7 +189,7 @@ class DynamicCatalogTest(unittest.TestCase):
         self.install("psychology", knowledge=True, soul="# SOUL.md\n\nYou are **Psychology**.\n\n## Scope\n\n"
                      "Purpose: Psychological theories, personality and self-understanding.\n\n## Knowledge\n")
         # installed, not book-backed (no knowledge folder, no seed): never in the catalog
-        self.install("windows-operator", knowledge=False, soul="# SOUL.md\n\nDesktop operator.\n")
+        self.install("desktop-operator", knowledge=False, soul="# SOUL.md\n\nDesktop operator.\n")
         # a registry profile installed too
         self.install("strategy", knowledge=True, soul="# SOUL.md\n")
         (self.root / "_template").mkdir()
@@ -225,7 +211,7 @@ class DynamicCatalogTest(unittest.TestCase):
         cat = sp.catalog(settings(profiles_root=self.root, seeds_root=self.seeds))
         self.assertIn("cloud-security", cat)
         self.assertIn("psychology", cat)
-        self.assertNotIn("windows-operator", cat)
+        self.assertNotIn("desktop-operator", cat)
         self.assertNotIn("_template", cat)
         self.assertEqual(cat["cloud-security"].purpose, "Cloud security posture, IAM and logging review.")
         self.assertEqual(cat["psychology"].purpose, "Psychological theories, personality and self-understanding.")
@@ -237,7 +223,7 @@ class DynamicCatalogTest(unittest.TestCase):
         self.seed("gardening", explicit)
         self.install("gardening", True, "# SOUL.md\n")
         g = sp.catalog(settings(profiles_root=self.root, seeds_root=self.seeds))["gardening"]
-        self.assertEqual((g.purpose, g.implementer, g.local), ("Gardening tips.", False, False))
+        self.assertEqual((g.purpose, g.implementer), ("Gardening tips.", False))
         self.install("cooking", True, "# SOUL.md\n\n## Scope\n\nPurpose: Home cooking and recipes.\n")
         self.assertEqual(sp.catalog(settings(profiles_root=self.root, seeds_root=self.seeds))["cooking"].purpose,
                          "Home cooking and recipes.")

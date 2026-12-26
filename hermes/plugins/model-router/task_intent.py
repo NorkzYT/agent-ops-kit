@@ -28,8 +28,6 @@ Rules implemented here (all deterministic, no network, no LLM calls):
     task (Sol at most); they never grant Astra.
   * A leading standalone ``#sol`` line forces the hard (Sol) tier for that
     task — the newest eligible Sol on the orchestrator — without granting Astra.
-  * A standalone ``#privacy`` (or ``#private``) line may sit above the control line (the
-    privacy marker itself is checked in ``privacy_marker.py``).
   * Tags inside fenced code blocks or ``>``-quoted lines are inert.
   * Classification never returns the task text — callers get a tier, an
     effort, stable reason labels, and an opaque hash for correlation.
@@ -187,6 +185,9 @@ def _sender_region(text: str) -> Tuple[str, int, str]:
     m = _APPENDED_CUT_RE.search(t)
     if m:
         t = t[: m.start()]
+    # The Caveman pre-call hint rides in the user sidecar. Strip only the
+    # trailing single-line hint. A pasted tag cannot hide a later control line.
+    t = re.sub(r"(?m)^<caveman-guidance>[^#<>\n]+</caveman-guidance>\s*\Z", "", t)
     idx = t.rfind(NEW_MESSAGE_MARKER)
     if idx != -1:
         start = idx + len(NEW_MESSAGE_MARKER)
@@ -291,6 +292,7 @@ class CurrentTask:
     hard_hint: bool
     forced_coding: str = ""  # '' | 'opus' | 'fable' — leading #opus/#fable control
     forced_sol: bool = False  # leading standalone #sol control
+    control: str = ""
 
 
 @dataclass(frozen=True)
@@ -404,8 +406,6 @@ def task_from_sender_text(text: str) -> CurrentTask:
         if not stripped:
             continue
         low = stripped.lower()
-        if low in ("#privacy", "#private"):
-            continue  # the privacy marker may sit above the control line
         # Precedence on the single control line: coding force (#opus/#fable)
         # first, then max authorization, then Sol force, then routine force.
         if low in CONTROL_CODING:
@@ -414,9 +414,11 @@ def task_from_sender_text(text: str) -> CurrentTask:
             authorized, control_index = True, i
         elif low in CONTROL_SOL:
             forced_sol, control_index = True, i
+        elif low == "#pin":
+            control_index = i
         elif low in CONTROL_MIN:
             forced, control_index = True, i
-        break  # only the first non-empty line (after #privacy) can be a control line
+        break  # only the first non-empty line can be a control line
     body = "\n".join(l for i, l in enumerate(lines) if i != control_index) if control_index is not None else text
     visible = _strip_quoted(body)
     if not forced and _FORCE_MIN_RE.search(visible):
@@ -425,7 +427,7 @@ def task_from_sender_text(text: str) -> CurrentTask:
     normalized = " ".join(text.split()).lower()
     task_hash = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16] if normalized else ""
     return CurrentTask(True, text, visible, task_hash, authorized, forced, hard_hint, forced_coding,
-                       forced_sol)
+                       forced_sol, lines[control_index].strip().lower() if control_index is not None else "")
 
 
 # --------------------------------------------------------------------------- #

@@ -62,7 +62,8 @@ log "installed $pdir/SOUL.md"
 penv="$pdir/.env"
 touch "$penv"; chmod 600 "$penv"
 env_file_set CLIPROXY_API_KEY "$(env_file_get CLIPROXY_API_KEY "$env_file")" "$penv"
-env_file_set CLAUDE_MAX_PROXY_API_KEY local "$penv"
+# The proxy and the Hermes bridge refuse any other value once a key is set.
+env_file_set CLAUDE_MAX_PROXY_API_KEY "$(env_file_get CLAUDE_MAX_PROXY_API_KEY "$env_file" 2>/dev/null || echo local)" "$penv"
 bu="$(env_file_get BROWSER_USE_API_KEY "$env_file" 2>/dev/null || true)"
 [[ -n "$bu" ]] && env_file_set BROWSER_USE_API_KEY "$bu" "$penv"
 if [[ -n "${PROFILE_DISCORD_BOT_TOKEN:-}" ]]; then

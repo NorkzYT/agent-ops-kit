@@ -58,7 +58,9 @@ case "$*" in
     if [[ "${STUB_COMPOSE_INVALID:-0}" == 1 ]]; then
       echo "yaml: line 3: mapping values are not allowed" >&2; echo "second stderr line" >&2; exit 15
     fi ;;
-  inspect*) echo "running healthy" ;;
+  "compose ps --all --format "*)
+    if [[ "${STUB_MISSING_DB:-0}" == 1 && "${!#}" == honcho-db ]]; then exit 0; fi
+    echo "running healthy" ;;
   "exec ollama ollama list") echo "nomic-embed-text:latest  0a109f422b47" ;;
   *) echo "FORBIDDEN docker $*" >>"$STUB_DIR/calls"; exit 99 ;;
 esac
@@ -347,6 +349,11 @@ class DoctorSummaryTest(DoctorFixture):
         self.assertEqual(self.leftovers(), [])
         self.assertIn("docker compose config -q", self.calls())
         self.assertIn("hermes doctor", self.calls())
+
+    def test_missing_compose_service(self):
+        plain = self.check_modes(1, b"1 failure(s), 0 warning(s)", RED, b"[FAIL]", RED,
+                                 STUB_MISSING_DB="1")
+        self.assertIn(b"[FAIL] honcho-db: not created (make up)", plain)
 
     def test_warn_keeps_private_hermes_output_and_prints_path(self):
         plain = self.check_modes(0, b"0 failure(s), 1 warning(s)", YEL, b"[WARN]", YEL,

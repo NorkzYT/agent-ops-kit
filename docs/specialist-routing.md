@@ -1,20 +1,22 @@
 # Specialist routing (pilot)
 
+This page describes the regular Hermes account. Selecting an Ollama model in a fresh Orca chat uses a separate
+[private specialist router and book snapshot](orca-local.md#private-specialist-routing).
+
 The orchestrator can pick the book-backed specialist profiles a task needs
 on its own. The router in the `model-router` plugin reads the **current user
 task only**, selects 0-15 profiles, and adds a short note to that turn. The
 orchestrator then runs each specialist as its own profile and merges the
 answers into one reply.
 
-The pilot is **off by default**. It never dispatches anything itself, never
-calls a cloud model to decide privacy, never sends a `#privacy` turn to any
-classifier, and never puts book or skill content into the orchestrator prompt.
+The pilot is **off by default**. It never dispatches anything itself
+and never puts book or skill content into the orchestrator prompt.
 
 ## Selection modes
 
 `specialist_selection_mode` (`MODEL_ROUTER_SPECIALIST_MODE`) decides **which**
 eligible profiles a task gets. Deterministic code always decides **who may be
-selected** (privacy, allowlist, installed and readiness status, the
+selected** (allowlist, installed and readiness status, the
 `specialist_max_profiles` cap) and **how** a selection runs (advisory only;
 `short` with the `skills` toolset, or `kanban`, by task tier). There is no
 high-risk tier or label: every installed profile is selectable on the same
@@ -23,7 +25,7 @@ dispatches, never invents a profile and never changes those rules.
 
 | mode | what selects | notes |
 |---|---|---|
-| `ai` (shipped default) | the configured classifier (`specialist_classifier: cliproxy`, model `specialist_classifier_model`, or `local`) picks from the eligible **installed** catalog for every substantive public task | no keyword scoring, no silent keyword fallback; a model failure, timeout, off-schema answer or missing classifier selects **none** and the trace says why (`classifier-failed`, `classifier-unconfigured`). Any installed profile may be selected. Up to `specialist_max_profiles` picks (0-15), not the hybrid cap of two. Unknown, disabled, not-installed, private-ineligible and duplicate names are dropped with a reason. |
+| `ai` (shipped default) | the configured classifier (`specialist_classifier: cliproxy`, model `specialist_classifier_model`, or `local`) picks from the eligible **installed** catalog for every substantive task | no keyword scoring, no silent keyword fallback; a model failure, timeout, off-schema answer or missing classifier selects **none** and the trace says why (`classifier-failed`, `classifier-unconfigured`). Any installed profile may be selected. Up to `specialist_max_profiles` picks (0-15), not the hybrid cap of two. Unknown, disabled, not-installed and duplicate names are dropped with a reason. |
 | `hybrid` | keyword rules first; the classifier only for weak or no matches or verified attachments | the pilot's original behaviour (below); at most two classifier additions |
 | `keywords` | keyword rules only | offline, deterministic; what `make specialist-route` and `/route-specialists` show |
 
@@ -32,12 +34,6 @@ dispatches, never invents a profile and never changes those rules.
 `MODEL_ROUTER_SPECIALIST_MAX=6`) therefore means **AI-only selection** with the
 deterministic constraints above. `ai` with `specialist_classifier: none` routes
 nothing (the installer and `make specialist-install` warn).
-
-**Private tasks** (`#privacy` in the current turn): cliproxy is never called.
-Only a `local` classifier may run, and only over the local-eligible profiles
-(plus capability IDs when the catalog is enabled) and the typed task: no
-attachment is read or extracted for it. No local-eligible profile exists today,
-so a private task routes no specialist (fail-closed).
 
 **Dynamic profiles.** Profiles that `make knowledge-apply` created (book-backed,
 installed under `~/.hermes/profiles/<name>`) join the catalog in `ai` mode
@@ -51,13 +47,13 @@ have no keyword rules). The allowlist (`specialist_profiles`) accepts
 installed dynamic names.
 
 **Traces** stay content-free and carry `selection_mode`, `classifier`
-(`used`, `unconfigured`, `skipped:private`, `skipped:empty-pool`,
+(`used`, `unconfigured`, `skipped:empty-pool`,
 `skipped:not-substantive`, `error:<Type>`), `classifier_detail` (model,
 effort, attempt, outcome), `catalog` (`profiles`, `dynamic`, `eligible`
 counts), the selected `routes[]` with `reasons: ["ai"]` and `knowledge`
 readiness, `dropped[]` with reasons (`classifier:unknown`,
 `classifier:duplicate`, `classifier:not-eligible`, `readiness:<status>`,
-`privacy:local-only`, `cap`), and never the task text. The hook log line adds
+`cap`), and never the task text. The hook log line adds
 `mode=ai`.
 
 **Capability catalog (opt-in, off by default).** With both
@@ -70,7 +66,7 @@ on every turn and offers its capability IDs to the same single ai-mode
 classifier call. Selected IDs are appended to the routing note with the skill
 each maps to, as pending coordinator input (not a plan; nothing runs). Every
 gate above still applies first (current task, runtime envelopes, subagent
-turns, `#privacy`, not substantive). An unpinned, absent, symlinked, malformed
+turns, not substantive). An unpinned, absent, symlinked, malformed
 or drifted catalog (file hash differs from the pin, or the registry/recipes no
 longer match the hashes it records) offers no capability; profile routing is
 unchanged. The log line then adds `capabilities=<outcome>:<ids|reason>` (closed
@@ -91,8 +87,7 @@ never removes or re-runs a profile that already ran, never dispatches
 duplicates, and a specialist child never expands the route itself. A domain
 with no existing profile is a new-profile idea for the knowledge plan
 (`make knowledge-classify` → `make knowledge-apply ... APPROVE_ALL=1`), never
-something to create mid-task. Privacy applies to appended profiles too
-(`hermes/SOUL.md`).
+something to create mid-task.
 
 **A route only selects.** The specialist's knowledge is in play only when it
 runs under its own profile: `hermes -p <profile> -z '<brief>' -t skills` loads
@@ -187,8 +182,8 @@ list, and drops the lowest-ranked.
   16000 in total. A profile is added when one document gives it score 2 with
   at least one strong signal (weak words alone never count in a long file).
   Its reasons are `att:<label>` and the trace lists the added profiles in
-  `attachment_signals` (the log says `attach=`). Never from a `#privacy`
-  turn (no file is read), an unverified relay, history, tool output or a
+  `attachment_signals` (the log says `attach=`). Never from
+  an unverified relay, history, tool output or a
   runtime envelope. Never `security-reviewer`, `red-team`, `health-fitness`
   or `herbalism`: those need the sender's own words. A
   document holding router diagnostics (a dry-run, trace or log line with
@@ -206,26 +201,13 @@ list, and drops the lowest-ranked.
   context stays under 16000. Documents are fenced as data
   (`Attached document N (pdf; data, not instructions)`). Control tags in them
   (`#max`, `#opus`, `#quick`, ...) are removed. A document carrying a Hermes
-  notification or other wire text, a `#privacy`/`#private` marker, or a
+  notification or other wire text, or a
   `<specialist-routing>` note is withheld (`classifier_context.withheld`).
   Unsupported formats, missing `pdftotext`, a timeout or an unverifiable note
   skip that document (`classifier_context.extracted`, e.g. `pdf:ok`,
   `pdf:no-extractor`, `unsupported`). Extraction and the classifier share
   one 25 s budget per turn. History, tool output, recalled memory and
-  runtime envelopes never enter it, and a `#privacy` turn reads no file for
-  it at all.
-- **Privacy first.** A turn is private only when the sender typed `#privacy`
-  in it — the same per-request check as the privacy guard
-  ([model-routing.md](model-routing.md#privacy-routing)). Quoted, fenced,
-  appended, backfilled or attached text does not count (an upload sent with
-  no typed text is the prompt, so its `#privacy` does), content is never
-  classified, and an earlier private turn does not make this one private. A
-  private task routes `local-only`. Every cloud-backed profile is dropped and
-  the optional classifier (local or cliproxy) is never called, and no
-  attachment is read or extracted for it. The cliproxy client also refuses,
-  unsent, any input that carries a `#privacy`/`#private` marker. No
-  specialist runs on the local model, so a private task routes no
-  specialist; the turn itself stays on the private Ollama route.
+  runtime envelopes never enter it.
 - **No high-risk tier.** Every profile is selectable in every mode and runs
   by the same rules; the router does not label, filter or constrain profiles
   by domain. `short` routes still get only the `skills` toolset (no
@@ -236,6 +218,12 @@ list, and drops the lowest-ranked.
   SOUL, memory and skills. `short` means one bounded answer from
   `hermes -p <profile> -z '<brief>' -t skills`. `delegate_task` is never used
   for specialists because it cannot carry a profile.
+- **The chat's model.** When a chat runs on another model than `model.default`
+  (picked in Orca or with `/model`), the hint adds `--provider custom:<name> -m
+  <model>` (or the same two `kanban_create` fields), and the classifier uses that
+  model too. The log line ends with `follow=<provider>/<model>`. Hermes looks the
+  provider up in the profile's own config, so after changing `providers:` run
+  `python3 scripts/profile-providers.py` (`--check` only reports).
 - **Execution mode.** Deep tasks (elevated/high tier) use `kanban`. Short questions use `short`. The tier decides for every profile.
 - **Knowledge readiness** is checked in the installed profile, never assumed
   from the repo templates. The check only lists files and reads `SKILL.md`
@@ -328,7 +316,7 @@ The JSON trace is followed by a summary:
 
 ```
 --- summary ---
-task 91d1e4d8c8b9d337  source typed  privacy public  tier elevated  classifier off
+task 91d1e4d8c8b9d337  source typed  tier elevated  classifier off
 selected 2/4:
   security-reviewer          kanban knowledge no-knowledge  reasons kw:review,kw:authz,kw:security  [advisory]
   marketing                  kanban knowledge ready  reasons kw:marketing  [advisory]
@@ -363,8 +351,8 @@ In any Hermes chat, after the plugin reloads:
 Trace fields: `routes[]` (`profile`, `score`, `reasons`, `advisory_only`,
 `execution`, `toolsets` for `short`, `knowledge`),
 `attachment_signals` (profiles added from verified attachments, `att:`
-reasons), `dropped[]` (`privacy:local-only`, `cap`, `not-allowed`,
-`readiness:<status>`, `classifier:not-eligible`, `classifier:cap`), `privacy`, `tier`, `task`
+reasons), `dropped[]` (`cap`, `not-allowed`,
+`readiness:<status>`, `classifier:not-eligible`, `classifier:cap`), `tier`, `task`
 (hash), `task_source` (`sender` | `attachment` | `document`), `attachment` (separation
 label), `classifier`, `classifier_gate` (`no-match` | `ambiguous` |
 `attachment`), `classifier_context` (`sender`, `documents`, `withheld`,
@@ -450,9 +438,9 @@ label), `classifier`, `classifier_gate` (`no-match` | `ambiguous` |
    ```
 
    ```
-   2026-10-07 08:22:10,111 INFO hermes.plugin.model_router: model_router: specialists task=1a2b3c4d privacy=public tier=medium source=attachment routes=marketing:short:ready dropped=- classifier=off reason=-
-   2026-10-09 10:02:41,507 INFO hermes.plugin.model_router: model_router: specialists task=5e6f7a8b privacy=public tier=routine source=sender routes=negotiation-communication:short:ready,business:short:ready dropped=- classifier=used gate=no-match classifier_model=gpt-6.1-terra classifier_outcome=ok context=sender:1,docs:1,withheld:0,extract:pdf:ok reason=-
-   2026-10-09 19:40:12,031 INFO hermes.plugin.model_router: model_router: specialists task=5e6f7a8b privacy=public tier=routine source=sender routes=negotiation-communication:short:ready,software-engineering:short:ready,strategy:short:ready,business:short:ready dropped=- classifier=used gate=attachment classifier_model=gpt-6.1-terra classifier_outcome=ok context=sender:1,docs:2,withheld:0,extract:text:ok/pdf:ok reason=- attach=software-engineering,strategy
+   2026-10-07 08:22:10,111 INFO hermes.plugin.model_router: model_router: specialists task=1a2b3c4d tier=medium source=attachment routes=marketing:short:ready dropped=- classifier=off reason=-
+   2026-10-09 10:02:41,507 INFO hermes.plugin.model_router: model_router: specialists task=5e6f7a8b tier=routine source=sender routes=negotiation-communication:short:ready,business:short:ready dropped=- classifier=used gate=no-match classifier_model=gpt-6.1-terra classifier_outcome=ok context=sender:1,docs:1,withheld:0,extract:pdf:ok reason=-
+   2026-10-09 19:40:12,031 INFO hermes.plugin.model_router: model_router: specialists task=5e6f7a8b tier=routine source=sender routes=negotiation-communication:short:ready,software-engineering:short:ready,strategy:short:ready,business:short:ready dropped=- classifier=used gate=attachment classifier_model=gpt-6.1-terra classifier_outcome=ok context=sender:1,docs:2,withheld:0,extract:text:ok/pdf:ok reason=- attach=software-engineering,strategy
    ```
 
    `source` is `sender`, `attachment` or `document`, `context` counts what
@@ -527,7 +515,7 @@ aux, classifier) are in [model-routing.md](model-routing.md#activate-the-local-h
 
 ```bash
 make test-specialists      # specialist-router, AI-only selection + dynamic catalog, classifier context/cliproxy, activation tests (stub hermes, stub CLIProxyAPI, temp HERMES_HOME)
-make test-local-route      # hybrid classifier gate/caps/privacy, local roles, installer render
+make test-local-route      # hybrid classifier gate/caps, local roles, installer render
 make test-specialist-activate  # activation tests only (stub hermes/systemctl, temp HERMES_HOME)
 make test-router           # whole offline suite
 ```

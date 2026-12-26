@@ -1,0 +1,12 @@
+[Unit]
+Description=One restricted Orca pane operation
+PartOf=orca-local-pane.socket
+
+[Service]
+ExecStart=/usr/bin/python3 -I -B %h/.local/share/agent-ops-kit/orca-local/pane.py --host
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+NoNewPrivileges=yes
+RuntimeMaxSec=80
+UMask=0077

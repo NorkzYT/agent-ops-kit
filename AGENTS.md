@@ -8,7 +8,8 @@
 **The stack.** `docker-compose.yml` (Honcho, Ollama, CLIProxyAPI),
 `scripts/claude-max-proxy/` (the Claude proxy as a host systemd user
 service), `Makefile`, `scripts/` and `hermes/` install and configure
-a Hermes agent that runs from Discord. Hermes is installed on the host by
+a Hermes agent for Orca Chat (`hermes acp`). Discord is optional.
+Hermes is installed on the host by
 `scripts/hermes-install.sh`; the compose file is the HTTP half. Coding
 subagents follow the Hermes `coder` profile (`hermes/profiles/coder/SOUL.md`).
 
@@ -30,6 +31,9 @@ the Hermes templates and an offline render of `scripts/stack-init.sh`.
 ## Conventions
 
 - **Smallest change that satisfies the task.** No drive-by refactors.
+- **Keep downstream projects private.** Use synthetic identifiers in code,
+  tests, docs and commit messages. Keep real app names, domains, bundle IDs,
+  device names and checkout paths in operator configuration outside this repo.
 - **Scripts:** bash, `set -euo pipefail`, idempotent; share helpers through
   `scripts/lib.sh`. Templates use `__UPPER_SNAKE__` placeholders rendered by
   `render_template`.
@@ -90,7 +94,7 @@ the job id. If scheduling fails, say so and ask to be pinged.
   existing installs; `--check` gates `make hermes-restart` because auxiliary
   calls bypass the router seams; docs/model-routing.md, GPT model floor). Reasoning
   effort is rewritten per task up to the `agent.reasoning_effort` ceiling
-  (`high`); auxiliary entries keep their own `reasoning_effort`.
+  (`medium`); auxiliary entries keep their own `reasoning_effort`.
 - Coding subagents: Claude Max through claude-max-proxy (`HERMES_CODING_MODEL`,
   Opus by default; Fable only for genuinely difficult engineering). Claude
   effort is set per task: routine→medium, complex→high, unusually hard
@@ -99,28 +103,19 @@ the job id. If scheduling fails, say so and ask to be pinged.
   ceiling; the proxy maps the label to the CLI thinking budget. A leading
   standalone `#opus`/`#fable` line forces that coding model for the request
   (coding-family seam only; refused on the orchestrator seam, never faked with a
-  GPT alias; privacy takes precedence).
-- Task routing + fail-closed privacy live in the `model-router` plugin
-  (`hermes/plugins/model-router/`). A request whose current user turn carries
-  `#privacy` (or the equivalent `#private`) never reaches a cloud provider —
-  local Ollama or refuse. Only that marker counts (no content detection,
-  `#local` inert, not sticky);
-  earlier marked turns are withheld from later public requests. Needs
-  `MODEL_ROUTER_PRIVACY=true`; `.env.example` currently ships the `false`
-  opt-out (main-loop guard off; the aux guard and specialist router still
-  keep marked turns off the cloud).
+  GPT alias).
+- Task routing lives in the `model-router` plugin
+  (`hermes/plugins/model-router/`). There is no privacy routing: the operator
+  picks a local model for private work, and no message content or tag moves a
+  request to another provider.
 - Local Ollama roles (one endpoint, `OLLAMA_*_MODEL`): routine `qwen3.5:27b`
-  (ordinary private turns, local specialist classifier; titles only with
-  `AUX_BASE_URL`), agent `qwen3.8:27b`
-  (difficult private turns, private coding, fallback agent), fallback
-  `qwen3.6:27b` (one retry, then refuse). Private routing never falls back to
-  cloud. `make local-route-status` / `local-route-readback` show the result.
-- Native fallback chains (non-private only): orchestrator CLIProxyAPI →
+  (local specialist classifier; titles only with `AUX_BASE_URL`), agent
+  `qwen3.8:27b` (fallback agent), fallback `qwen3.6:27b` (one retry). `make local-route-status` / `local-route-readback` show the result.
+- Native fallback chains: orchestrator CLIProxyAPI →
   claude-max-proxy → Ollama agent → Ollama fallback; delegation
   claude-max-proxy → Ollama agent → Ollama fallback.
 - Compression: CLIProxyAPI `gpt-6.1-terra`, no fallback
   (`AUX_COMPRESSION_*`; `AUX_COMPRESSION_ROUTE=aux` pins it to the title route).
-  The plugin's aux guard refuses `#privacy`/`#private` payloads to it.
 - Session titles: the main route (CLIProxyAPI, `HERMES_MODEL`); no `AUX_*` title vars.
 - Honcho reasoning: CLIProxyAPI. Embeddings: local Ollama.
 - No vendor API keys anywhere in the stack.
@@ -129,8 +124,7 @@ the job id. If scheduling fails, say so and ask to be pinged.
 - Specialist routing (pilot; plugin default off, `.env.example` on with the
   `cliproxy` classifier, `gpt-6.1-terra`): `specialist_routing` in the same
   plugin suggests 0-15 book-backed profiles per current task (15 is the hard
-  cap; verified attachment signals count before it); private tasks never
-  reach cloud-backed profiles; every profile is advisory, none is labelled
+  cap; verified attachment signals count before it); every profile is advisory, none is labelled
   high-risk. Dry-run:
   `TASK="..." make specialist-route`; live decisions: `make specialist-logs`.
   A bare uploaded prompt file routes on its verified content

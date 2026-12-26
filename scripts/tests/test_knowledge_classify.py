@@ -418,8 +418,8 @@ class ClassifyE2E(unittest.TestCase):
         self.assertIn("private-excerpt", items["edu/Card Ledger"]["review_reasons"])
         self.assertEqual(self.cloud.requests, [])
 
-    def test_router_privacy_is_not_relaxed(self):
-        """The exemption lives in knowledge-classify only; model-router detectors still flag the text."""
+    def test_scanner_is_not_relaxed(self):
+        """The exemption lives in knowledge-classify only; the scanner still flags the text."""
         mod = kc.privacy_module()
         for text in ("card 4111 1111 1111 1111", "SSN 078-05-1120"):
             d = mod.scan_request({"messages": [{"role": "user", "content": text}]})
@@ -429,9 +429,9 @@ class ClassifyE2E(unittest.TestCase):
             src = f.read_text().lower()
             self.assertNotIn("exempt", src, f)
             self.assertNotIn("knowledge_library", src, f)
-            # The specialist router reports profile knowledge readiness, so only
-            # the privacy decision path itself must never mention knowledge.
-            if f.name in ("privacy.py", "router.py", "local_backend.py"):
+            # The specialist router reports profile knowledge readiness; the
+            # request path itself must never mention knowledge.
+            if f.name in ("router.py", "local_backend.py"):
                 self.assertNotIn("knowledge", src, f)
         # knowledge-classify only calls the detectors; it never patches them.
         script = SCRIPT.read_text()

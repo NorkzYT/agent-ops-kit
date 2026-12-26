@@ -97,6 +97,27 @@ class PlanTests(Base):
 
 
 class ApplyTests(Base):
+    def test_build_only_rollout(self):
+        lane = self.home / "profiles/mac-worker"
+        lane.mkdir(parents=True)
+        (lane / "SOUL.md").write_text("# SOUL.md — mac-worker\n\ncustom path rules\n")
+        self.assertNotEqual(self.run_cli("--build-only", "--apply").returncode, 0)
+        registry = Path(self.tmp.name) / ".local/state/agent-ops-kit/builds/projects.json"
+        registry.parent.mkdir(parents=True)
+        registry.write_text("{}")
+        before = snapshot(self.home)
+        self.assertEqual(self.run_cli("--build-only", "--plan").returncode, 0)
+        self.assertEqual(before, snapshot(self.home))
+        self.assertEqual(self.run_cli("--build-only", "--apply").returncode, 0)
+        self.assertTrue((self.home / "kanban/workflow-runs/build-only").exists())
+        self.assertTrue((lane / SKILL_REL / "scripts/build_queue.py").exists())
+        text = (lane / "SOUL.md").read_text()
+        self.assertIn("Transport: build-runner", text)
+        self.assertIn("custom path rules", text)
+        after = snapshot(self.home)
+        self.assertEqual(self.run_cli("--build-only", "--apply").returncode, 0)
+        self.assertEqual(after, snapshot(self.home))
+
     def test_apply_copies_exact_bytes_without_bytecode_and_is_idempotent(self):
         r = self.run_cli("--apply")
         self.assertEqual(r.returncode, 0, r.stderr)

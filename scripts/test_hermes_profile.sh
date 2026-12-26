@@ -30,7 +30,7 @@ chmod +x "$home/.local/bin/hermes"
 
 # Temp dotenv with the keys hermes-profile.sh reads, and HERMES_HOME in temp.
 envf="$tmp/env"
-{ echo "CLIPROXY_API_KEY=test-key"; echo "HERMES_HOME=$home/.hermes"; } > "$envf"
+{ echo "CLIPROXY_API_KEY=test-key"; echo "CLAUDE_MAX_PROXY_API_KEY=claude-key"; echo "HERMES_HOME=$home/.hermes"; } > "$envf"
 
 # Temp knowledge root with a strategy corpus (nested + spaces).
 kroot="$tmp/knowledge"; mkdir -p "$kroot/strategy/part one"
@@ -48,6 +48,7 @@ grep -q 'strategy' "$pdir/SOUL.md" 2>/dev/null  && ok "SOUL.md is the strategy p
 [[ -f "$pdir/knowledge/part one/notes.txt" ]]   && ok "nested knowledge with spaces synced" || bad "nested knowledge missing"
 [[ ! -e "$pdir/knowledge/scan.pdf" ]]           && ok "non-text book ignored"              || bad ".pdf leaked into knowledge"
 [[ -f "$pdir/.env" ]]                           && ok "profile .env written"               || bad "profile .env missing"
+grep -qx 'CLAUDE_MAX_PROXY_API_KEY=claude-key' "$pdir/.env" && ok "profile gets the real proxy key" || bad "profile proxy key is a placeholder"
 
 # Rerun is idempotent and still succeeds (profile already exists path).
 HOME="$home" ENV_FILE="$envf" KNOWLEDGE_ROOT="$kroot" \

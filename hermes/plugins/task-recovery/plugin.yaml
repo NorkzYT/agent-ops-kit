@@ -1,0 +1,8 @@
+name: task-recovery
+version: 1.0.0
+kind: standalone
+description: Validate Orca recovery turns and reduce replay of old tool exchanges.
+provides_hooks:
+  - pre_llm_call
+provides_middleware:
+  - llm_request

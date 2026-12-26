@@ -219,7 +219,7 @@ class MakeLogTargetTest(unittest.TestCase):
         path = f"{bindir}:{BASE_ENV['PATH']}"
         r = self.make("claude-proxy-logs", PATH=path)
         self.assertEqual((r.returncode, r.stdout), (0, b"SYSTEMD_COLORS=unset\n"))
-        self.assertEqual(self.args.read_text(), "--user -u claude-max-proxy.service -n 200 -f\n")
+        self.assertEqual(self.args.read_text(), "--user -u claude-max-proxy.service -u claude-hermes-bridge.service -n 200 -f\n")
         for value in ("0", " ", "\t"):
             with self.subTest(NO_COLOR=value):
                 r = self.make("claude-proxy-logs", PATH=path, NO_COLOR=value)
@@ -428,7 +428,7 @@ PREFIX = b"hermes.plugin.model_router: model_router:"
 ROUTER_RECORDS = [
     b"2026-01-01 01:02:03,456 INFO [synthetic] " + PREFIX + b" route rid=synthetic model=example->alternate "
     b"outcome=rewritten\n",
-    b"2026-12-06 09:59:59,000 INFO hermes.plugin.model_router: model_router registered (privacy=on complexity=on "
+    b"2026-12-06 09:59:59,000 INFO hermes.plugin.model_router: model_router registered (complexity=on "
     b"local=on specialists=on mode=ai) local_models=routine:a,fallback:b,agent:c classifier=local gpt_catalog=ok\n",
     b"2026-12-06 10:00:01,100 INFO " + PREFIX + b" route rid=r1 sid=ab12cd34 task=1a2b3c4d family=coding "
     b"tier=force auth=0 model=m-a->m-a effort=- reasons=force:x outcome=no-candidate\n",
@@ -439,7 +439,7 @@ ROUTER_RECORDS = [
     b"2026-12-06 10:00:05,500 DEBUG " + PREFIX + b" gpt catalog ok ids=7\n",
 ]
 SPECIALIST_RECORDS = [
-    b"2026-12-06 10:01:00,001 INFO " + PREFIX + b" specialists task=95c684dd mode=ai privacy=public tier=medium "
+    b"2026-12-06 10:01:00,001 INFO " + PREFIX + b" specialists task=95c684dd mode=ai tier=medium "
     b"source=attachment routes=marketing:short:ready dropped=- classifier=off reason=-\n",
     b"2026-12-06 10:01:01,002 WARNING " + PREFIX + b" specialist routing skipped (RuntimeError)\n",
 ]
@@ -738,6 +738,8 @@ class CoverageInventoryTest(unittest.TestCase):
     def makefile_targets():
         names = []
         for line in (REPO / "Makefile").read_text().splitlines():
+            if re.match(r"[A-Za-z0-9_.-]+:\s*(?:override\s+|export\s+)*[A-Z_]+\s*:=", line):
+                continue  # sets a variable for a target, does not define it
             m = re.match(r"([A-Za-z0-9][A-Za-z0-9_. -]*):(?!=)", line)
             if m:
                 names += m.group(1).split()

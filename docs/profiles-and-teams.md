@@ -16,7 +16,7 @@ as its instructions, creates a `knowledge/` folder, and writes its `.env`.
 Talk to it with `marketing chat` or `hermes -p marketing chat`.
 
 Shipped profiles: `coder`, `marketing`, `strategy`, `security`, `research`,
-`windows-operator`, and the workflow lanes `mac-worker`, `windows-worker` and
+and the workflow lanes `mac-worker`, `windows-worker` and
 `reviewer` (see [discord-kanban-workflow.md](discord-kanban-workflow.md)). Start a new one by copying `hermes/profiles/_template`.
 
 ## Give it knowledge from books

@@ -4,9 +4,13 @@
 Copies exactly these tracked files from this checkout into an installed Hermes home:
 
   hermes/skills/kanban-workflow/{SKILL.md, scripts/browserstack.py, scripts/completion.py,
-    scripts/workflow.py, scripts/repo_lease.py}
+    scripts/workflow.py, scripts/repo_lease.py, scripts/build_queue.py, scripts/build_runner.py}
                                      -> <home>/skills/agent-ops-kit/kanban-workflow/...
   hermes/profiles/coder/SOUL.md      -> <coder-home>/SOUL.md
+
+With --build-only, also refresh installed relay and reviewer skill copies,
+prepend build-only instructions to existing relays, and enable the queue for
+the shared workflow. Leave the coder profile alone.
 
 The skill files are a fixed allowlist, not a directory walk: an untracked or
 stray file under the skill directory is never copied.
@@ -45,7 +49,7 @@ SKILL_SRC = Path("hermes/skills/kanban-workflow")
 SKILL_DEST = ("skills", "agent-ops-kit", "kanban-workflow")
 CODER_SOUL_SRC = Path("hermes/profiles/coder/SOUL.md")
 # The tracked skill files this helper deploys. Anything else under SKILL_SRC is ignored.
-SKILL_FILES = ("SKILL.md", "scripts/browserstack.py", "scripts/completion.py", "scripts/workflow.py",
+SKILL_FILES = ("scripts/build_runner.py", "scripts/build_queue.py", "SKILL.md", "scripts/browserstack.py", "scripts/completion.py", "scripts/workflow.py",
                "scripts/repo_lease.py")
 
 
@@ -254,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--plan", action="store_true", help="inspect only (default)")
     mode.add_argument("--apply", action="store_true", help="write the changed files")
+    ap.add_argument("--build-only", action="store_true", help="activate the build queue for this home and relays")
     ap.add_argument("--hermes-home", type=Path,
                     default=Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes"))
     ap.add_argument("--coder-home", type=Path, default=None,
@@ -271,14 +276,34 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         items = source_items(REPO)
-        parts = coder_parts(home, args.coder_home)
+        parts = None if args.build_only else coder_parts(home, args.coder_home)
         if parts is not None:
             items.append(Item(REPO / CODER_SOUL_SRC, parts + ("SOUL.md",)))
-        else:
+        elif not args.build_only:
             print(f"{out.hint('skip')} {home / 'profiles' / 'coder' / 'SOUL.md'} (no coder profile)")
         for item in items:
             read_source(item)
         dest = Dest(home)
+        if args.build_only:
+            if not (Path.home() / ".local/state/agent-ops-kit/builds/projects.json").is_file():
+                raise Refused("Install the approved queue and project registry first")
+            shared = list(items)
+            for profile in ("mac-worker", "windows-worker", "reviewer"):
+                base = ("profiles", profile)
+                fd = dest.dir_fd(base, create=False)
+                if fd is None:
+                    continue
+                items.extend(Item(i.src, base + i.parts, i.data, i.mode) for i in shared)
+                if profile != "reviewer":
+                    original = dest.read_existing(fd, "SOUL.md", str(home.joinpath(*base, "SOUL.md")))
+                    source = REPO / "hermes" / "profiles" / profile / "SOUL.md"
+                    prefix = source.read_bytes().split(b"\n\nYou are", 1)[0]
+                    if original and not original.startswith(prefix):
+                        data = prefix + b"\n\n" + original.partition(b"\n\n")[2]
+                        if not original.startswith(prefix.split(b"\n\n", 1)[0] + b"\n\n"):
+                            data = prefix + b"\n\n" + original
+                        items.append(Item(source, base + ("SOUL.md",), data, 0o600))
+            items.append(Item(REPO, ("kanban", "workflow-runs", "build-only"), b"enabled\n", 0o600))
     except FileNotFoundError as exc:
         return refused(f"{exc.filename} does not exist")
     except Refused as exc:

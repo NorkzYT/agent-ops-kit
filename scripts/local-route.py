@@ -2,7 +2,7 @@
 """local-route — status, model catalog, classifier probe and readback for the
 local (Ollama) model roles of the model-router plugin.
 
-  status    Read-only. Live plugin settings (local roles, privacy, specialist
+  status    Read-only. Live plugin settings (local roles, specialist
             knobs), the native fallback chains and auxiliary routes as Hermes
             resolves them, and whether each role model exists on the endpoint.
   catalog   Read-only. Models on the local endpoint: capabilities (tools,
@@ -21,7 +21,7 @@ local (Ollama) model roles of the model-router plugin.
             provider auto must follow the main CLIProxyAPI route). Exit 1 on
             any difference.
 
-Never reads secrets, never prints private_terms/private_paths, never restarts
+Never reads secrets, never restarts
 anything. Metadata calls (/v1/models, /api/tags, /api/ps, /api/show) go only to
 the configured local endpoint; probe sends the task text only to that endpoint
 (or, with --classifier cliproxy, to CLIProxyAPI using CLIPROXY_API_KEY from the
@@ -192,9 +192,6 @@ def status(args) -> int:
     cfg = router_settings(config)
     s = style()
     out(s.head(f"local route status  (HERMES_HOME={home})"))
-    out(f"  privacy_routing : {cfg.privacy_routing}"
-        + ("" if cfg.privacy_routing else "   " + s.warn("WARN: #privacy turns are NOT kept local") +
-           " (set MODEL_ROUTER_PRIVACY=true)"))
     url = cfg.ollama_base_url
     out(f"  local endpoint  : {url or '(unset)'}  local={s.ok('yes') if lb.is_local_endpoint(url) else s.fail('NO')}")
     models, err = catalog_of(url) if url else (None, "unset")
@@ -317,7 +314,7 @@ def probe_summary(trace: Dict[str, Any], kind: str, ready: bool, elapsed: int, s
     s = s or _term_style().Style(on=False)
     detail = trace.get("classifier_detail") or {}
     lines = [s.head("--- summary ---"),
-             f"task {trace.get('task')}  mode {trace.get('selection_mode')}  privacy {trace.get('privacy')}  "
+             f"task {trace.get('task')}  mode {trace.get('selection_mode')}  "
              f"gate {trace.get('classifier_gate', '-')}  classifier {_outcome(str(trace.get('classifier')), s)}  "
              f"model {detail.get('model', '-')}  outcome {_outcome(str(detail.get('outcome', '-')), s)}  "
              f"{elapsed} ms"]
@@ -332,9 +329,8 @@ def probe_summary(trace: Dict[str, Any], kind: str, ready: bool, elapsed: int, s
 
 
 def _follows_main(r: Dict[str, Any]) -> bool:
-    """provider auto with no model/base_url: Hermes uses the main provider and
-    model (an empty YAML model comes back as the string "None")."""
-    return r["provider"] == "auto" and r["model"] in (None, "", "None") and not r["base_url"]
+    """An unset model inherits the main route. A literal 'None' goes on the wire."""
+    return r["provider"] == "auto" and r["model"] in (None, "") and not r["base_url"]
 
 
 def _invariants(nat: Dict[str, Any], lb, cliproxy_url: str) -> List[str]:
@@ -351,7 +347,9 @@ def _invariants(nat: Dict[str, Any], lb, cliproxy_url: str) -> List[str]:
             bad.append(f"fallback hop {r['model']}@{r['base_url']} is not local")
     main = nat.get("main") or {}
     for task, r in nat["auxiliary"].items():
-        if _follows_main(r):
+        if r["model"] == "None":
+            bad.append(f'auxiliary.{task}: literal model "None" from YAML null; use an empty string to inherit')
+        elif _follows_main(r):
             if main.get("provider") != "custom" or not cliproxy_url or \
                     (main.get("base_url") or "").rstrip("/") != cliproxy_url.rstrip("/"):
                 bad.append(f"auxiliary.{task}: follows the main provider {main.get('provider')} "
@@ -400,9 +398,6 @@ def readback(args) -> int:
                 f"{urlsplit(main.get('base_url') or '').netloc} (CLIProxyAPI, cloud by design)")
     for b in bad:
         out(f"  {s.fail('FAIL')} invariant: {b}")
-    mr = live.get("model_router") or {}
-    if mr.get("privacy_routing") is False:
-        out("  " + s.warn("WARN") + " privacy_routing is false: private turns are NOT kept local (MODEL_ROUTER_PRIVACY=true)")
     if diffs or bad:
         out("  result          : " + s.fail(f"{diffs} difference(s), {len(bad)} invariant failure(s)"))
         if diffs:

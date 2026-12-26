@@ -1,0 +1,23 @@
+# ~/.config/systemd/user/claude-hermes-bridge.service — rendered by
+# scripts/claude-max-proxy/install.sh (make claude-proxy-install). Do not edit;
+# change .env and re-run the target.
+[Unit]
+Description=claude-hermes-bridge (Claude Max as a model for Hermes, with Hermes's own tools)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# The same login, key and Claude state directory as claude-max-proxy.
+EnvironmentFile=__ENV_FILE__
+Environment=PATH=__SERVICE_PATH__
+ExecStart=/usr/bin/env python3 __BRIDGE_PY__
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=15
+MemoryMax=__MEMORY_MAX__
+TasksMax=__TASKS_MAX__
+
+[Install]
+WantedBy=default.target

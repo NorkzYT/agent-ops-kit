@@ -28,12 +28,12 @@ MAKE = ["make", "-C", str(REPO), "--no-print-directory"]
 
 PREFIX = "INFO hermes.plugin.model_router: model_router:"
 LOG_LINES = [
-    f"2026-10-07 08:20:54,986 {PREFIX} specialists task=95c684dd privacy=public tier=elevated "
+    f"2026-10-07 08:20:54,986 {PREFIX} specialists task=95c684dd tier=elevated "
     "routes=- dropped=- classifier=off",
     f"2026-10-07 08:21:00,001 {PREFIX} tier decision tier=medium reasons=default",
     "2026-10-07 08:21:01,002 INFO gateway.run: inbound [operator] model_router: specialists task=SECRET "
     "Write the Zorblax plan",
-    f"2026-10-07 08:22:10,111 {PREFIX} specialists task=1a2b3c4d privacy=public tier=medium "
+    f"2026-10-07 08:22:10,111 {PREFIX} specialists task=1a2b3c4d tier=medium "
     "source=attachment routes=marketing:short:ready dropped=- classifier=off reason=-",
     f"2026-10-07 08:22:11,222 WARNING hermes.plugin.model_router: model_router: specialist routing "
     "skipped (RuntimeError)",

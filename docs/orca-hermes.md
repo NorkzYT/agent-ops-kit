@@ -1,25 +1,244 @@
 # Operate Hermes from Orca
 
-[Orca](https://github.com/stablyai/orca) ([site](https://www.onorca.dev)) is
-the recommended IDE for day-to-day work with this stack: you open the repo,
-run Hermes in an Orca terminal and reach the same host from a desktop or
-phone over your tailnet. Orca changes where you type. The stack behind it
-stays the same: the same Hermes install, the same `~/.hermes` config and
-profile, the same proxies, router and Honcho memory.
+[Orca Chat](https://orca.dev/docs/agents/hermes) runs `hermes acp` on the host.
+It uses the same Hermes profile as the terminal. Chat works without Discord.
 
-What Orca does **not** do:
+## Control GPT effort in a Hermes chat
 
-- It does not replace the Discord gateway or the Discord → Kanban engineering
-  workflow. Workflow cards still report to their Discord thread, and the
-  existing bootstrap (`make hermes-install`, the gateway unit) is unchanged.
-  Orca only makes Discord optional for your own day-to-day requests.
-- It is not transport parity with Discord. An Orca terminal is a local
-  interactive Hermes session; it is not a gateway, has no `@mention`,
-  thread or home-channel semantics, and does not receive gateway deliveries.
-- It does not change model routing or privacy. `#private` behaves exactly as
-  described in [model-routing.md](model-routing.md) (it needs
-  `MODEL_ROUTER_PRIVACY=true`); reaching the host over Tailscale is not a
-  private-model guarantee.
+Leave the default public endpoint selected for automatic routing. Send
+`/reasoning low` as a separate message to cap GPT effort for this session.
+Check with `/reasoning` and clear the override with `/reasoning reset`.
+For one routine task put `#low` alone on the first line. For Astra at low
+effort, set the session cap first and put `#astra` alone above the task.
+The picker sets a starting model. The [router](model-routing.md) picks the
+model per task. Delegates and auxiliary calls have separate settings.
+
+If a GPT selection reports `custom:ollama` in `/model`, start a fresh
+chat after updating the isolated launcher. A public GPT selection should
+report provider `custom`. On an existing kit installation, after review
+and approval, update only the launcher with
+
+```bash
+python3 docker/orca-local/bind.py "$HOME/.local/share/agent-ops-kit/orca-local" update-launcher
+```
+
+This backs up the previous stock launcher and leaves open processes alone.
+New installations already include the fix. Reopen existing tabs to use
+the new launcher. With [hosted inference](orca-local.md#optional-hosted-refuseless-chats)
+installed, idle chats can switch between Ollama and Refuseless. Each keeps its
+own history. Start a new chat when crossing to or from the regular account.
+
+## Choose a Claude model
+
+Search the picker for `opus` and choose `claude-opus-5-6` under **Claude with
+Hermes tools** (`custom:claude-hermes:claude-opus-5-6`) before your first message.
+It uses the Claude subscription, and Hermes keeps its tools, skills, specialists,
+memory and approvals. The same id under **Claude Max** answers with Claude Code's
+own tools instead; keep it for delegation ([proxies](proxies.md)). Rows named
+`Anthropic · …` are Hermes's own provider and bypass the proxy. For harder work
+send `/reasoning xhigh` in the chat. The proxy maps every id to its family, so an
+id does not pin a version. After `make claude-cli-update` changes a version,
+update `models` in `hermes/config.yaml.tmpl` and the same block in
+`~/.hermes/config.yaml`. New chats read the file. No gateway restart is needed.
+
+## Choose an Ollama model
+
+Open a new Chat, choose Hermes, then search the model picker for the
+Ollama tag before your first message. Orca can show the tag alone, such as
+`qwen3.8:27b`. The default for other chats stays the same. If the list is
+stale, start a fresh Hermes chat and check the active profile on that host.
+
+The kit renders a [named provider](https://hermesagent.com/docs/integrations/providers)
+under `providers.ollama` in `config.yaml`. Hermes reports each distinct agent,
+routine and fallback tag as `custom:ollama:<tag>`. Add other installed chat
+tags to `OLLAMA_EXTRA_CHAT_MODELS` in the kit's `.env` separated by commas.
+This list leaves routing unchanged and keeps embedding models out of Chat.
+Verify tags with `make local-models`. Follow the [config instructions](install.md)
+to apply changes. A full forced render also replaces other profile settings.
+
+The named provider alone changes the main model and can leave
+cloud-backed services active. With the [isolated launcher](orca-local.md)
+installed, choose Ollama before the first message in a new Hermes Chat to use
+separate local memory, compression and specialist profiles. Check the launcher
+after upgrades. See [model routing](model-routing.md) for other entry points.
+
+## Recover interrupted engineering tasks
+
+On a Linux Orca host with systemd user services, install Hermes and any
+[private Ollama stack](orca-local.md) first. Use the account that owns
+Orca and Hermes. The preview checks the existing setup. After approval
+run the activation command. Repeat after adding a private account.
+
+```bash
+python3 -m unittest discover -s scripts/tests -p 'test_orca*.py'
+python3 scripts/orca-recovery/install.py
+python3 scripts/orca-recovery/install.py --activate
+```
+
+Activation backs up changed files, updates both installed coordinators,
+reloads plugin hooks without restarting the gateways and enables a user
+timer. Custom coordinator files require review. New sessions pick up
+the updated instructions. Existing work at first activation is excluded.
+
+Use an ordinary Hermes chat in an Orca Git worktree. Keep the server and
+user services running. Recovery watches for failures automatically. A
+normal reply ends the turn even if the checklist still has open items.
+
+For work that should continue across replies, send a [Hermes goal](hermes.md)
+in the same chat. Start the message with `/goal` and include the checks
+and scope. For example, send this as one message.
+
+```text
+/goal Reproduce the reported form bug and fix it on the current feature branch.
+Verification: Show a failing regression test, then run it and the related suite on the final revision.
+Boundaries: Use isolated fixtures. Leave live services and held cards alone.
+Stop when: No independent authorized work remains. Report any missing evidence.
+```
+
+Check for the goal acknowledgement and turn budget. Use `/goal status`
+to check progress, `/goal pause` to pause and `/goal resume` to continue
+a paused goal. A parked goal can still have a running worker. Wait for
+delivery before assigning the same job again. The judge can stop on a blocker. The turn budget also
+limits the run. Give each writer its own checkout.
+
+With task recovery enabled, two similar automatic goal replies in a row
+without tool use prompt Hermes to try another authorized step. If the third
+reply repeats the same status, the next automatic turn parks for up to
+three minutes for a running worker or background process. Otherwise it
+pauses the goal. Check `/goal status` and resolve the blocker before
+`/goal resume`. A user message, tool action or new result breaks the streak.
+Existing approvals apply only to their original scope. Tool checks still run.
+
+Every 30 seconds the timer records progress for new tool-using requests.
+It stores turn and message IDs, counts, timestamps, retry state and up to
+12 recent milestone references per turn under
+`~/.local/state/agent-ops-kit/recovery/{regular,private}/`. The checklist,
+edits, commands and results stay in the respective Hermes transcripts.
+Keep these records together. A checkpoint cannot restore deleted history.
+When upgrading from the original supervisor, activation starts a new
+eligibility boundary so old failed prompts stay untouched. By default activation requires both
+accounts to be idle. Add `--wait` to update each account when it becomes
+idle, then update the shared supervisor.
+
+To see aggregate private counts and the timer state without opening chat or
+memory databases, run this from the kit checkout.
+
+```bash
+make orca-private-recovery-status
+```
+
+Counts refer to recorded turns. Edits and tests are tool signals. Verify
+results in the project. An unconfirmed delivery requires manual inspection.
+
+During a turn the plugin checks each model request for repeated inspections
+(8 of 12 results), consecutive tool failures (3), or 30 minutes without
+an observed edit or test. It suggests a change of approach. After 24 reads
+in 30 results or 6 consecutive failures it asks Hermes to identify the
+blocker and continue independent work. These are estimates. A test command
+alone cannot prove a pass. A warning never sends a message or starts a job.
+
+Above 96 KiB of tool text the plugin omits older outputs from the outgoing
+request, preserving the latest two results and all tool IDs. The private
+relay applies its own limits afterward. For manual compaction, send
+`/compact` alone in an idle Orca chat and wait for confirmation.
+
+For a confirmed context failure or a retryable timeout, overload, server
+error, empty reply or gateway connection failure, the supervisor waits
+one minute and checks that the same chat is done. It requests continuation
+in that chat. Hermes rechecks the failed turn and keeps user instructions,
+summaries and new work while omitting old tool exchanges from the recovery
+request. A second failure gets one more attempt after two minutes. After
+an ambiguous delivery, inspect the chat before resuming manually.
+
+The timer defers to active or paused goals, turn leases and pending child
+results. A generic `admitted_turn_failed` cannot authorize a retry. A typed
+preflight failure still needs an identifiable original user row and tool
+activity in the same live session. The timer skips stops, approval waits,
+changed or ended sessions, unmatched model
+routes and failures over an hour old. It cannot infer a failure from silence, revive a missing server,
+or restart work whose outcome is unknown. It depends on the local Orca
+and Hermes database formats. Check after upgrades.
+
+```bash
+systemctl --user list-timers hermes-task-recovery.timer
+journalctl --user -u hermes-task-recovery.service -n 10
+```
+
+To disable automatic continuation and stop future polling, run
+
+```bash
+systemctl --user disable --now hermes-task-recovery.timer
+```
+
+This leaves current chats running. Use Stop in Orca to cancel an active turn.
+
+## Browser panes on a remote server
+
+[Orca browser panes](https://orca.dev/docs/browser/overview) need the full
+desktop build on the server. The smaller server-only package omits them.
+Use the matching Linux desktop package, its `orca-ide` launcher and
+`ORCA_SERVE_RUNTIME=electron` for the user service. Keep the same user,
+profile, address, port and pairing flags. Test with a separate profile
+on loopback first. Switch only while idle. Clients briefly disconnect.
+The full build needs a working Chromium sandbox and Xvfb on a headless host.
+Keep the original service command available for rollback.
+
+Check `orca-ide serve service status --json` and open a browser tab in the
+workspace. On a [paired phone](https://orca.dev/docs/mobile), open the
+same workspace and choose the browser tab. The Web / Mobile control selects
+the viewport. These tabs belong to Orca. To watch the separate Neo browser,
+use the [Neo viewer](browseros-neo.md#reach-the-viewer-private-authenticated).
+
+For new host Hermes chats the kit's SOUL directs ordinary browser requests
+to a visible tab in the current Orca worktree. Name Neo to request it instead.
+This is an instruction to the model. Private Ollama chats need the
+[restricted pane connection](orca-local.md#enable-visible-orca-panes).
+To check the pane directly, run the
+following from the worktree and use the returned page ID for later actions.
+
+```bash
+orca-ide tab create --worktree "path:$PWD" --url https://example.com --focus --json
+```
+
+On the reference workstation the full build lives under
+`~/.local/share/agent-ops-kit/orca-desktop/1.4.304/Orca` and uses the
+system Chrome sandbox helper. The `30-browser.conf` user service override
+selects its `resources/bin/orca-ide` launcher. The original server-only
+unit remains in place. To roll back this specific switch when idle, move
+the override out of the unit directory, reload the user manager, restart
+`orca-serve.service` and repeat the service check below. A service restart
+can interrupt active chats.
+
+## Update the Linux browser server
+
+Run the check from the kit. For changes, finish active turns and use a
+separate Linux terminal or SSH session as the workstation user. Save any
+terminal work first. Orca reports agent states and cannot detect every
+background job. A restart disconnects clients. Let systemd finish even if shutdown takes
+the full 90 seconds. Interrupting the CLI can leave a restart in progress.
+
+```bash
+make orca-upgrade-check
+make orca-upgrade APPLY=1
+```
+
+The updater verifies the stable GitHub Debian package against the published
+SHA-256 digest and extracts it without root. It retains the system sandbox,
+service arguments, previous build and launcher backups. It refuses incomplete
+agent status, unfinished agents or pending user unit edits. A failed service
+check triggers a switch back. Reconnect and verify a browser pane.
+
+To switch back to the last build while idle, run
+
+```bash
+make orca-rollback
+```
+
+This switches binaries only. It does not restore or downgrade profile data.
+Use `DRY_RUN=1` to preview either operation. These commands leave the original
+server-only installation, remote desktop clients and Hermes installations alone.
+
+## Server setup
 
 Commands below use the server-only Orca CLI at `/opt/orca-server/bin/orca-ide`
 (Orca 1.4.304 on the reference host). Use that full path: on Linux desktops

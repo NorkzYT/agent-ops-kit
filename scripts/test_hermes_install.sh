@@ -101,7 +101,7 @@ ck "orchestrator model = gpt-6.2-sol"     "grep -q 'default: gpt-6.2-sol' '$cfg'
 ck "compression model = gpt-6.1-terra"    "grep -A3 '^  compression:' '$cfg' | grep -qE '^    model: gpt-6.1-terra\$'"
 ck "compression has no default fallback"  "grep -A10 '^  compression:' '$cfg' | grep -qE '^    fallback_chain: \[\]\$'"
 ck "no below-floor GPT id rendered"       "! grep -qE 'gpt-5\.|gpt-6-astra|luna' '$cfg'"
-ck "orchestrator reasoning effort = high" "grep -qE '^  reasoning_effort: high\$' '$cfg'"
+ck "orchestrator reasoning effort = medium" "grep -qE '^  reasoning_effort: medium\$' '$cfg'"
 ck "title reasoning effort = low"         "grep -A4 '^  title_generation:' '$cfg' | grep -qE '^    reasoning_effort: low\$'"
 ck "config schema version = 44"           "grep -qE '^_config_version: 44\$' '$cfg'"
 ck "kanban auto_decompose = true"         "grep -qE '^  auto_decompose: true\$' '$cfg'"
@@ -170,6 +170,8 @@ cp "$tmp/manifest.orig" "$man"
 # (05a3d4f): copy over, no backup, stale extra files kept. Installing the router is not
 # activation: the capability seam is inert until both opt-in settings below are added by hand.
 ck "fresh home: model-router installed"     "[[ -f '$hh/plugins/model-router/__init__.py' && -f '$hh/plugins/model-router/plugin.yaml' ]]"
+ck "fresh home: recovery hooks installed"   "[[ -f '$hh/plugins/task-recovery/__init__.py' && -f '$hh/plugins/task-recovery/recovery.py' ]] && grep -q '^    - task-recovery$' '$cfg'"
+ck "fresh home: goal guard matches source"  "cmp -s hermes/plugins/task-recovery/goal_guard.py '$hh/plugins/task-recovery/goal_guard.py'"
 ck "fresh home: router files match source"  "router_matches_source '$hh'"
 ck "fresh home: installer lists model-router" "grep -q 'installed plugins: .*model-router' '$tmp/out.log'"
 ck "no specialist-install deflection"       "! grep -q 'model-router not installed here' '$tmp/out.log'"
@@ -186,7 +188,7 @@ rcp=$?
 ck "existing router: installer exits 0 (rc=$rcp)" "[[ $rcp -eq 0 ]]"
 ck "existing router: overwritten with source" "router_matches_source '$hhp'"
 ck "existing router: stale extra file kept (cp, no prune)" "[[ \"\$(cat '$hhp/plugins/model-router/stale_extra.py')\" == STALE ]]"
-ck "existing router: no backup made (same as before)" "! compgen -G '$hhp/plugins/model-router*.bak*' >/dev/null && [[ \$(ls '$hhp/plugins') == model-router ]]"
+ck "existing router: no backup made (same as before)" "! compgen -G '$hhp/plugins/model-router*.bak*' >/dev/null && [[ \$(LC_ALL=C ls '$hhp/plugins') == \$'kit-window\\nmodel-router\\ntask-recovery' ]]"
 ck "existing router: capability skills gated" "no_capskills '$hhp'"
 # Gateway path with every service command stubbed: on a fresh home the router plugin is on disk
 # before `hermes gateway install/restart`, and doctor runs after; nothing reaches curl.
@@ -262,14 +264,12 @@ floor_case honcho         "HONCHO_MODEL=gpt-5.6-terra"
 floor_case classifier     "MODEL_ROUTER_SPECIALIST_CLASSIFIER_MODEL=gpt-5.6-sol"
 floor_case gpt-list       "MODEL_ROUTER_GPT_MODELS=gpt-6.1-terra,gpt-6-astra"
 floor_case aux-title      "AUX_MODEL=gpt-5.6-luna"
-# Router knobs unset in .env must default to ON (privacy is fail-closed by
-# default; complexity rewrite on by default). Both fixtures above omit them.
-ck "default complexity_routing = true"    "grep -qE '^        complexity_routing: true\$' '$cfg2'"
-ck "default privacy_routing = true"       "grep -qE '^        privacy_routing: true\$' '$cfg2'"
-# Balanced-routing knobs unset in .env must render their defaults: effort
-# rewrite on, Astra opt-in per task, 30-minute task state TTL.
-ck "default effort_routing = true"        "grep -qE '^        effort_routing: true\$' '$cfg2'"
-ck "default coding_effort_routing = true" "grep -qE '^        coding_effort_routing: true\$' '$cfg2'"
+# The default preserves the picker.
+ck "default request limit" "grep -qE '^        goal_request_limit: 100$' '$cfg2'"
+ck "default failure escalation off" "grep -qE '^        failure_escalation: false$' '$cfg2'"
+ck "default complexity_routing = false"    "grep -qE '^        complexity_routing: false\$' '$cfg2'"
+ck "default effort_routing = false"        "grep -qE '^        effort_routing: false\$' '$cfg2'"
+ck "default coding_effort_routing = false" "grep -qE '^        coding_effort_routing: false\$' '$cfg2'"
 ck "default coding_effort_ceiling = max"  "grep -qE '^        coding_effort_ceiling: max\$' '$cfg2'"
 ck "default astra_policy = task"          "grep -qE '^        astra_policy: task\$' '$cfg2'"
 ck "default task_ttl_seconds = 1800"      "grep -qE '^        task_ttl_seconds: 1800\$' '$cfg2'"
@@ -279,7 +279,7 @@ ck "default specialist_max_profiles = 4"  "grep -qE '^        specialist_max_pro
 ck "default specialist_selection_mode = ai" "grep -qE '^        specialist_selection_mode: ai\$' '$cfg2'"
 
 # --- explicit-false scenario: MODEL_ROUTER_* set to false in .env must render
-# as false (the risky opt-out), NOT be silently forced back to true. This is the
+# as false, NOT be silently forced back to true. This is the
 # regression the hardcoded template caused: a --force install overwrote an
 # operator's deliberate `false` back to `true`.
 hh3="$tmp/hermes-routing-off"
@@ -287,7 +287,6 @@ envf3="$tmp/fixture-routing-off.env"
 sed "s#^HERMES_HOME=.*#HERMES_HOME=$hh3#" "$envf" > "$envf3"
 cat >> "$envf3" <<EOF
 MODEL_ROUTER_COMPLEXITY=false
-MODEL_ROUTER_PRIVACY=false
 MODEL_ROUTER_EFFORT=false
 MODEL_ROUTER_CODING_EFFORT=false
 MODEL_ROUTER_CODING_EFFORT_CEILING=high
@@ -304,7 +303,6 @@ rc3=$?
 cfg3="$hh3/config.yaml"
 ck "routing-off installer exits 0 (rc=$rc3)"  "[[ $rc3 -eq 0 ]]"
 ck "explicit complexity_routing = false"      "grep -qE '^        complexity_routing: false\$' '$cfg3'"
-ck "explicit privacy_routing = false"         "grep -qE '^        privacy_routing: false\$' '$cfg3'"
 ck "explicit effort_routing = false"          "grep -qE '^        effort_routing: false\$' '$cfg3'"
 ck "explicit coding_effort_routing = false" "grep -qE '^        coding_effort_routing: false\$' '$cfg3'"
 ck "explicit coding_effort_ceiling = high"  "grep -qE '^        coding_effort_ceiling: high\$' '$cfg3'"

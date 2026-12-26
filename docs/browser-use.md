@@ -1,4 +1,6 @@
-# Browser Use
+# Browser Use outside Orca
+
+In Orca Chat, Hermes is instructed to use the [visible workspace pane](orca-hermes.md#browser-panes-on-a-remote-server) first. If it fails, report the failure before switching. Browser Use runs a separate session for native Hermes tools, including terminal and unattended work. Do not assume cookies carry over. Leave the cloud key blank for local Chromium.
 
 Hermes's browser tools (`browser_navigate`, `browser_snapshot`, `browser_click`,
 `browser_type`, `browser_scroll`, `browser_vision`, `browser_exec`) run on the
@@ -46,8 +48,3 @@ treat them as guidance, not a security boundary.
 - Re-snapshot after navigation; element references go stale.
 - Two to five seconds between page loads; report after a 30 s timeout.
 - Local services: `http://localhost:<port>` works with local Chromium only.
-
-## Windows worker
-
-The worker in the VM runs headed (`headed: true`) so you can watch it and take
-over a login. Everything else is the same configuration.

@@ -56,11 +56,6 @@ fixes it. Then find the symptom below.
 | cannot reach the model from the VM | Docker on loopback but not published to the tailnet | keep Docker on `127.0.0.1`; on the host run `make windows-vm-network` (Tailscale Serve forwards :8317/:8000), then `make windows-vm-network-status`; confirm the VM is allowed by your Tailscale ACLs |
 | `make doctor` / host Hermes can't reach a service after opening it to the VM | Docker was bound to a Tailscale IP or `0.0.0.0` instead of loopback | set `CLIPROXY_BIND_ADDR`/`HONCHO_BIND_ADDR` back to `127.0.0.1`, `make up`, then `make windows-vm-network` (loopback + Serve is the supported path) |
 | `tailscale serve` says "access denied" | Tailscale operator not set | run once: `sudo tailscale set --operator=$USER` (or let `make windows-vm-network` escalate via sudo) |
-| computer use does nothing | desktop locked or RDP disconnected | keep the console session open; disable lock/sleep |
-| cannot click an admin window | Windows integrity levels | run the gateway task elevated for that job, or do the admin step yourself |
-| scheduled task not starting | registered under another user | re-run `install-worker.ps1` from the agent's account |
-| gateway task won't register (`The parameter is incorrect …:UserId`) | old script hand-rolled a bare-username logon trigger | update and re-run `install-worker.ps1`, or from an elevated desktop session: `hermes gateway install --start-on-login --start-now` (see [Windows VM worker](windows-vm-worker.md)) |
-| `DISCORD_BOT_TOKEN` missing though it was written | `HERMES_HOME` mismatch (`%LOCALAPPDATA%\hermes` vs `%USERPROFILE%\.hermes`) | set `$env:HERMES_HOME="$env:USERPROFILE\.hermes"` for the `hermes` shell, then `hermes doctor` |
 
 ## Reset everything
 

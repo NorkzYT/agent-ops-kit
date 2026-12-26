@@ -69,11 +69,15 @@ if have docker; then
     else bad "docker-compose.yml invalid: $(head -n1 -- "$cerr")"; fi
     [[ -z "$cerr" ]] || doctor_rm "$cerr"
     for s in honcho-db honcho-redis ollama cliproxyapi honcho-api honcho-deriver; do
-      st="$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$s" 2>/dev/null || echo missing)"
+      # Compose may retain a prefixed container name after a recreation.
+      if ! st="$(docker compose ps --all --format '{{.State}} {{.Health}}' "$s" 2>/dev/null)"; then
+        bad "$s: cannot query compose status"
+        continue
+      fi
       case "$st" in
         "running healthy"|"running ") ok "$s: $st";;
         running*) warn_ "$s: $st";;
-        missing) bad "$s: not created (make up)";;
+        "") bad "$s: not created (make up)";;
         *) bad "$s: $st";;
       esac
     done

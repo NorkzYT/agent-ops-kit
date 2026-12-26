@@ -1,5 +1,5 @@
 {
-  "bundle_digest": "d63e97097f91cb7f97a5eb35802acfe31261549c652b13379ba534f22f2811a7",
+  "bundle_digest": "014a9ee64e2e4a94ec0f3ceda511dabc85b7f6b6c96aa0567ae37dd8f5ac38bb",
   "capability_ids": [
     "gstack.design-consultation",
     "gstack.design-review",
@@ -38,7 +38,7 @@
       "destination": "agent-ops-kit/capability-root/hermes/capabilities/registry.json",
       "mode": "0644",
       "role": "capability-root",
-      "sha256": "4d6428d8e1dd38826e16dd7a567939dc67d1118823f63d5b9e5ad24729f1178a",
+      "sha256": "11e968989f41b6793e0403239491eebb97f195ec5d05408eda073a033cc27590",
       "size": 82863,
       "source": "hermes/capabilities/registry.json"
     },
@@ -47,7 +47,7 @@
       "destination": "agent-ops-kit/capability-root/hermes/capabilities/routing-catalog.json",
       "mode": "0644",
       "role": "capability-root",
-      "sha256": "47df67d9357db5a2edb5136803077bad8773509e1c3cdecadc0b2e750a85681a",
+      "sha256": "4a8ecaaf5a4aa0c515b5a9b2ab4b20c8f6ca9a43e1eae980445b353419e70a12",
       "size": 6502,
       "source": "hermes/capabilities/routing-catalog.json"
     },
@@ -275,8 +275,8 @@
       "destination": "agent-ops-kit/capability-root/hermes/skills/autonomous-engineering/SKILL.md",
       "mode": "0644",
       "role": "capability-root",
-      "sha256": "0466fc1d376414cc787ec47b97f2aad4e25bd365ccbd018e98196018e0020167",
-      "size": 3502,
+      "sha256": "73151b7db6435ef7d2bed7ecfdf0668953cacbc473a84ff609330af7155cdd70",
+      "size": 5787,
       "source": "hermes/skills/autonomous-engineering/SKILL.md"
     },
     {
@@ -550,8 +550,8 @@
       "destination": "agent-ops-kit/capability-root/hermes/skills/kanban-workflow/SKILL.md",
       "mode": "0644",
       "role": "capability-root",
-      "sha256": "09f673eb31c48d8d29ae2e2e2bb52ae043e312e15765b74b23e35b9ac0fe0e0a",
-      "size": 18353,
+      "sha256": "db0ac10a6ecdb68bcbc58cc527888640017bd789b618739cb9a19cb3b86396f1",
+      "size": 18913,
       "source": "hermes/skills/kanban-workflow/SKILL.md"
     },
     {
@@ -795,8 +795,8 @@
       "destination": "agent-ops-kit/capability-root/scripts/capability_selection.py",
       "mode": "0644",
       "role": "capability-root",
-      "sha256": "7af2a6409de3387eee3c39fbdc6b239d4699a924a5d0877971d5c68caba4307f",
-      "size": 14661,
+      "sha256": "3da6794e332e42291189c6b67c861f55893e52ebe0c75e3f8c665d7e4a0f5e3e",
+      "size": 14560,
       "source": "scripts/capability_selection.py"
     },
     {

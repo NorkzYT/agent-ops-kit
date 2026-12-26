@@ -17,15 +17,45 @@ model:
   base_url: __CLIPROXY_BASE_URL__
   api_key: ${CLIPROXY_API_KEY}
 
-# Native fallback chain for NORMAL (non-private) orchestrator traffic. On a
+# Named endpoints appear in the ACP model picker used by Orca Chat.
+# Ollama's tag catalog includes embedding models. Advertise chat tags only.
+providers:
+  ollama:
+    name: Ollama
+    base_url: __OLLAMA_BASE_URL__
+    transport: chat_completions
+    default_model: __OLLAMA_AGENT_MODEL__
+    discover_models: false
+    models: __OLLAMA_PICKER_MODELS__
+  # Claude subscription through claude-max-proxy. Exact ids are shown because
+  # the proxy advertises only family aliases; it maps each id to its family, so
+  # update this list when `claude update` moves a family to a new version.
+  claude-max:
+    name: Claude Max
+    base_url: __CLAUDE_MAX_PROXY_BASE_URL__
+    key_env: CLAUDE_MAX_PROXY_API_KEY
+    transport: chat_completions
+    default_model: claude-opus-5-6
+    discover_models: false
+    models: ["claude-opus-5-6", "claude-fable-5-2", "claude-sonnet-5-6", "claude-haiku-5-5"]
+  # The same subscription as a plain model: Hermes keeps its tools, skills,
+  # specialists and approvals (docs/proxies.md). Use it for Claude-run chats.
+  claude-hermes:
+    name: Claude with Hermes tools
+    base_url: __CLAUDE_HERMES_BRIDGE_BASE_URL__
+    key_env: CLAUDE_MAX_PROXY_API_KEY
+    transport: chat_completions
+    default_model: claude-opus-5-6
+    discover_models: false
+    models: ["claude-opus-5-6", "claude-fable-5-2", "claude-sonnet-5-6", "claude-haiku-5-5"]
+
+# Native fallback chain for orchestrator traffic. On a
 # 429/503/timeout/connection/model-not-found failure Hermes walks these in
 # order; none duplicates the primary:
 #   CLIProxyAPI (primary) -> claude-max-proxy -> Ollama agent model -> Ollama fallback model.
 # Hermes keeps same-endpoint entries with different models and skips only an
 # entry with the same model as the backend that just failed, so the two local
-# hops are real hops. Private traffic never reaches this chain — the
-# model-router plugin short-circuits it to local/refuse before any provider
-# call (docs/model-routing.md).
+# hops are real hops (docs/model-routing.md).
 fallback_providers:
   - provider: custom
     model: opus
@@ -44,7 +74,10 @@ fallback_providers:
 # Subagents spawned with delegate_task (coding work) go to Claude Max through
 # claude-max-proxy. `opus`, `sonnet`, `haiku`, `default` or an exact id from
 # `make models`. The proxy needs no key; any non-empty string is accepted.
+# backend chat-model (model-router plugin): this route serves chats on the default
+# model above. When another model is picked for a chat, its subagents use that one.
 delegation:
+  backend: chat-model
   provider: custom
   model: __HERMES_CODING_MODEL__
   base_url: __CLAUDE_MAX_PROXY_BASE_URL__
@@ -56,7 +89,7 @@ delegation:
   worktree_isolation: false
   # Delegation fallback for normal coding traffic:
   #   claude-max-proxy -> Ollama agent model -> Ollama fallback model.
-  # No same-provider duplicate of the primary; private coding never reaches here.
+  # No same-provider duplicate of the primary.
   fallback_providers:
     - provider: custom
       model: __OLLAMA_AGENT_MODEL__
@@ -171,19 +204,11 @@ kanban:
   max_in_progress: 2
 
 # ------------------------------------------------------------------ Agent ---
-# reasoning_effort is Hermes' single chokepoint (resolve_reasoning_config): it
-# governs the orchestrator AND delegated subagents, clamped per model at the
-# transport boundary. With the model-router plugin enabled this value is the
-# per-request CEILING, not a blanket level: the plugin rewrites the effort of
-# managed orchestrator (GPT) requests per task (status questions run low,
-# ordinary work medium, genuinely hard work high) and never raises it above
-# this setting. Coding requests through claude-max-proxy are not bound by this
-# ceiling: the plugin sets their Claude effort per task (coding_effort_routing,
-# capped by coding_effort_ceiling) and the proxy maps it to the CLI budget.
+# Default for new sessions. Orca can override this per session.
 agent:
   verify_on_stop: true
   verify_guidance: true
-  reasoning_effort: high
+  reasoning_effort: medium
 
 display:
   streaming: true
@@ -205,23 +230,18 @@ auxiliary:
   # to a LOCAL endpoint (loopback / RFC-1918 / CGNAT / *.local) and that endpoint
   # times out or is unreachable, the request is refused/skipped rather than
   # spilled to the main cloud provider. Set true to opt back into cloud fallback
-  # for a pinned local endpoint. This NEVER overrides the private-payload guard:
-  # a payload flagged private by the core scanner (#private/#local tags,
-  # secrets/credentials) is never sent to a cloud provider regardless. The
-  # model-router plugin adds #privacy to that scan and treats CLIProxyAPI /
-  # claude-max-proxy as cloud even on loopback. See docs/model-routing.md (§ Auxiliary work).
+  # for a pinned local endpoint. See docs/model-routing.md (§ Auxiliary work).
   allow_cloud_fallback: false
+  # Quote empty settings. Hermes 1.0.1 sends YAML null as the literal model "None".
   title_generation:
     provider: __AUX_PROVIDER__
-    model: __AUX_MODEL__
-    base_url: __AUX_BASE_URL__
+    model: "__AUX_MODEL__"
+    base_url: "__AUX_BASE_URL__"
     reasoning_effort: low
     fallback_chain: __AUX_FALLBACK_CHAIN__
   # Compression (AUX_COMPRESSION_ROUTE). Default cliproxy: CLIProxyAPI
   # gpt-6.1-terra with no fallback (the GPT floor is 6.1+, Terra or higher),
-  # effort low, Hermes' default 120 s timeout. The model-router plugin extends the guard above:
-  # CLIProxyAPI counts as cloud even on loopback, and a #privacy/#private
-  # payload is refused rather than sent. AUX_COMPRESSION_ROUTE=aux follows the
+  # effort low, Hermes' default 120 s timeout. AUX_COMPRESSION_ROUTE=aux follows the
   # title-generation route; on a local one (AUX_BASE_URL set) thinking is off
   # via extra_body reasoning_effort none — the only control Ollama's /v1
   # honors (it ignores the `reasoning` object Hermes emits for the
@@ -248,37 +268,12 @@ compression:
   context_total_ceiling_seconds: __COMPRESSION_CEILING_SECONDS__
 
 # --------------------------------------------------------------- Plugins ---
-# model-router: task-scoped model + effort routing (terra/sol for the
-# orchestrator: every GPT call is 6.1+ and Terra or higher; routine and
-# ordinary work on gpt-6.1-terra, sol = newest eligible live Sol (static
-# gpt-6.2-sol), a leading #sol line forces it; opus/fable for coding; newest
-# eligible live Astra (static gpt-6.2-astra) ONLY with explicit per-task
-# authorization; no older or lower fallback: a missing eligible model is
-# refused) + fail-closed privacy routing.
-# Knobs are rendered from MODEL_ROUTER_* in .env; explicit false/never values
-# are preserved. Privacy routing is ENABLED by default: a request whose current
-# user turn carries #privacy never reaches a cloud provider (local Ollama, or
-# refuse when local inference is down — it never auto-escalates to the cloud).
-# Only that per-request marker (#private is equivalent) counts: no content
-# detection, #local inert, no session stickiness; earlier #privacy turns are withheld from later
-# public requests. Setting MODEL_ROUTER_PRIVACY=false renders privacy_routing:
-# false here — a deliberate opt-out that disables the guard (and #privacy)
-# entirely. When enabled it remains fail-closed. effort_routing rewrites the reasoning-effort fields
-# already present on managed orchestrator requests per task (never above the
-# configured ceiling below). coding_effort_routing sets the Claude effort of
-# managed coding requests per task: medium routine code, high complex code,
-# xhigh only for unusually hard debugging/architecture, max only with a leading
-# #max/#astra line; capped by coding_effort_ceiling. astra_policy: task = a leading standalone
-# #max/#astra line in the current user task authorizes the newest eligible Astra; always =
-# legacy allow; never = hard off. A leading standalone #opus/#fable line forces
-# that coding model for the request (coding-family seam only; refused on the
-# orchestrator seam, never faked with a GPT alias; privacy stays higher
-# priority). See hermes/plugins/model-router/ and docs/model-routing.md.
-# Local roles (same Ollama endpoint): ollama_routine_model answers ordinary
-# private turns and the specialist classifier, ollama_agent_model answers
-# difficult private turns and private coding, ollama_fallback_model is tried
-# once when the role model fails; then the request is refused, never sent to a
-# cloud provider. ollama_model is the legacy single-model key (the routine role).
+# With complexity routing off, the plugin observes calls without selecting a
+# model or effort. The GPT floor, Astra restrictions
+# and specialist advice remain independent. See docs/model-routing.md.
+# Local roles (same Ollama endpoint): ollama_routine_model serves the local
+# specialist classifier, ollama_agent_model is the native fallback agent,
+# ollama_fallback_model is tried once when the role model fails. ollama_model is the legacy single-model key (the routine role).
 # specialist_routing (pilot, MODEL_ROUTER_SPECIALISTS) adds a content-free
 # note naming the 0-15 book-backed profiles a task needs; it only runs in the
 # default (orchestrator) profile and never dispatches by itself.
@@ -287,24 +282,26 @@ compression:
 # specialist_classifier_model gpt-6.1-terra at specialist_classifier_effort
 # medium; or the routine local model) selects up to specialist_max_profiles
 # profiles from the eligible INSTALLED catalog (registry + profiles created by
-# knowledge-apply) for every substantive public task; no keyword scoring, no
+# knowledge-apply) for every substantive task; no keyword scoring, no
 # silent fallback; a model failure selects none. Deterministic code still
-# enforces privacy, the allowlist, installed/readiness status, the cap and the
+# enforces the allowlist, installed/readiness status, the cap and the
 # dispatch mode; no profile carries a high-risk label. hybrid (keywords first,
 # classifier for weak/no matches, at most two additions) and keywords are
-# opt-in. #privacy turns never reach cliproxy.
-# The specialist_* values and private_terms/private_paths keep what is already
+# opt-in. The specialist_* values keep what is already
 # in config.yaml when their MODEL_ROUTER_* key is absent from .env.
-# private_terms/private_paths no longer affect request routing (#privacy only).
 # See docs/specialist-routing.md.
 plugins:
   enabled:
     - model-router
+    - task-recovery
   entries:
+    task-recovery:
+      settings:
+        goal_request_limit: __HERMES_GOAL_REQUEST_LIMIT__
     model-router:
       settings:
         complexity_routing: __MODEL_ROUTER_COMPLEXITY__
-        privacy_routing: __MODEL_ROUTER_PRIVACY__
+        failure_escalation: __MODEL_ROUTER_FAILURE_ESCALATION__
         effort_routing: __MODEL_ROUTER_EFFORT__
         coding_effort_routing: __MODEL_ROUTER_CODING_EFFORT__
         coding_effort_ceiling: __MODEL_ROUTER_CODING_EFFORT_CEILING__
@@ -315,8 +312,6 @@ plugins:
         ollama_routine_model: __OLLAMA_ROUTINE_MODEL__
         ollama_fallback_model: __OLLAMA_FALLBACK_MODEL__
         ollama_agent_model: __OLLAMA_AGENT_MODEL__
-        private_terms: __MODEL_ROUTER_PRIVATE_TERMS__
-        private_paths: __MODEL_ROUTER_PRIVATE_PATHS__
         specialist_routing: __MODEL_ROUTER_SPECIALISTS__
         specialist_max_profiles: __MODEL_ROUTER_SPECIALIST_MAX__
         specialist_require_ready: __MODEL_ROUTER_SPECIALIST_REQUIRE_READY__

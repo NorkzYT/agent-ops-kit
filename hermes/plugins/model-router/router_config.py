@@ -62,10 +62,10 @@ def _astra_policy(raw: Any) -> str:
 
 @dataclass
 class RouterSettings:
-    # Privacy is always on and fail-closed; this only disables the complexity
-    # rewrite, never the privacy guard.
+    # Opt-in task-based model rewrite. Off = the Hermes picker decides.
     complexity_routing: bool = True
-    privacy_routing: bool = True
+    # Compatibility options only affect explicitly enabled task routing.
+    failure_escalation: bool = False
     # Rewrite the reasoning-effort fields already present on managed GPT
     # requests (never invented, never raised above what the request carried).
     effort_routing: bool = True
@@ -81,25 +81,17 @@ class RouterSettings:
     # Sliding TTL (seconds) for per-session task state (continuation retention
     # and per-task Astra authorization). Absolute cap is 4x this value.
     task_ttl: float = 1800.0
-    # Local (Ollama) OpenAI-compatible endpoint used for private/aux work.
+    # Local (Ollama) OpenAI-compatible endpoint: local specialist classifier and role status.
     ollama_base_url: str = ""
     ollama_model: str = ""          # legacy single model: the default for every unset role
-    ollama_timeout: float = 60.0
-    # Served context (Ollama num_ctx) that sizes private-turn max_tokens/budget.
-    ollama_context_tokens: int = 65536
     # Explicit local roles on the same endpoint (docs/model-routing.md, Local
-    # model roles). routine: ordinary private turns + the specialist classifier;
-    # agent: difficult private turns and private coding; fallback: tried once
+    # model roles). routine: the local specialist classifier; agent: the native
+    # fallback agent; fallback: tried once
     # when the role model fails on a model-level error. Empty = ollama_model
     # (routine/agent) or no fallback.
     ollama_routine_model: str = ""
     ollama_fallback_model: str = ""
     ollama_agent_model: str = ""
-    # Legacy content signals. Request routing ignores them (only a #privacy
-    # marker makes a request private); kept so existing configs still load.
-    # knowledge-classify reads MODEL_ROUTER_PRIVATE_* for its offline gate.
-    private_terms: List[str] = field(default_factory=list)
-    private_paths: List[str] = field(default_factory=list)
     # Live-available model ids (kept in sync by the probe); empty = trust config.
     available_gpt_models: List[str] = field(default_factory=list)
     available_coding_models: List[str] = field(default_factory=list)
@@ -120,7 +112,7 @@ class RouterSettings:
     specialist_require_ready: bool = False
     specialist_classifier: str = "none"                            # none | local (Ollama) | cliproxy
     # ai: the classifier selects from the eligible installed catalog (no keyword scoring, no
-    # silent fallback; deterministic code still enforces privacy, allowlist, readiness, caps,
+    # silent fallback; deterministic code still enforces allowlist, readiness, caps,
     # dispatch mode). hybrid/keywords: opt-in, for debugging and
     # backward compatibility. With specialist_classifier none, ai mode routes nothing.
     specialist_selection_mode: str = "ai"                          # ai | hybrid | keywords
@@ -201,8 +193,8 @@ def load_settings(getter: Optional[Callable[[str, Any], Any]] = None) -> RouterS
         return os.environ.get(env, default)
 
     return RouterSettings(
-        complexity_routing=_truthy(val("complexity_routing", "MODEL_ROUTER_COMPLEXITY", None), True),
-        privacy_routing=_truthy(val("privacy_routing", "MODEL_ROUTER_PRIVACY", None), True),
+        complexity_routing=_truthy(val("complexity_routing", "MODEL_ROUTER_COMPLEXITY", None), False),
+        failure_escalation=_truthy(val("failure_escalation", "MODEL_ROUTER_FAILURE_ESCALATION", None), False),
         effort_routing=_truthy(val("effort_routing", "MODEL_ROUTER_EFFORT", None), True),
         coding_effort_routing=_truthy(val("coding_effort_routing", "MODEL_ROUTER_CODING_EFFORT", None), True),
         coding_effort_ceiling=_coding_ceiling(val("coding_effort_ceiling", "MODEL_ROUTER_CODING_EFFORT_CEILING", "max")),
@@ -210,13 +202,9 @@ def load_settings(getter: Optional[Callable[[str, Any], Any]] = None) -> RouterS
         task_ttl=float(val("task_ttl_seconds", "MODEL_ROUTER_TASK_TTL", 1800.0) or 1800.0),
         ollama_base_url=str(val("ollama_base_url", "OLLAMA_BASE_URL", "") or "").rstrip("/"),
         ollama_model=str(val("ollama_model", "OLLAMA_CHAT_MODEL", "") or ""),
-        ollama_timeout=float(val("ollama_timeout", "OLLAMA_TIMEOUT", 60.0) or 60.0),
-        ollama_context_tokens=_int(val("ollama_context_tokens", "OLLAMA_CONTEXT_TOKENS", 65536), 65536),
         ollama_routine_model=str(val("ollama_routine_model", "OLLAMA_ROUTINE_MODEL", "") or "").strip(),
         ollama_fallback_model=str(val("ollama_fallback_model", "OLLAMA_FALLBACK_MODEL", "") or "").strip(),
         ollama_agent_model=str(val("ollama_agent_model", "OLLAMA_AGENT_MODEL", "") or "").strip(),
-        private_terms=_split(val("private_terms", "MODEL_ROUTER_PRIVATE_TERMS", [])),
-        private_paths=_split(val("private_paths", "MODEL_ROUTER_PRIVATE_PATHS", [])),
         available_gpt_models=_split(val("available_gpt_models", "MODEL_ROUTER_GPT_MODELS", [])),
         available_coding_models=_split(val("available_coding_models", "MODEL_ROUTER_CODING_MODELS", [])),
         gpt_catalog=_catalog_mode(val("gpt_catalog", "MODEL_ROUTER_GPT_CATALOG", "live")),

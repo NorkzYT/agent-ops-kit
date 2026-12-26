@@ -1,0 +1,12 @@
+[Unit]
+Description=One private Hermes browser operation
+PartOf=orca-local-neo.socket
+
+[Service]
+ExecStart=/usr/bin/python3 -I -B %h/.local/share/agent-ops-kit/orca-local/neo/neo.py --host
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+NoNewPrivileges=yes
+RuntimeMaxSec=90
+UMask=0077

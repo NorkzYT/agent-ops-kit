@@ -78,8 +78,8 @@ The remaining sources (at most `LIMIT`, default 20, per run) go through:
    matter. The excerpt is 3000 characters by default and never more than 12000
    (`--excerpt-chars`). Links, URLs, e-mail addresses and control characters
    are stripped. Whole books are never sent.
-3. **Privacy gate.** `hermes/knowledge-private.txt` and the model-router
-   plugin's deterministic detectors (`#private`/`#local` tags, SSN, card
+3. **Privacy gate.** `hermes/knowledge-private.txt` and the
+   deterministic detectors in `scripts/private_data_scan.py` (SSN, card
    numbers, IBAN/ABA, keys, secrets, credentials,
    `MODEL_ROUTER_PRIVATE_TERMS`/`_PATHS`) decide what may leave the host.
 
@@ -103,8 +103,8 @@ The remaining sources (at most `LIMIT`, default 20, per run) go through:
    The exemption is off when `BOOKS_ROOT` is any other folder (also a parent
    or child of the library), with `CLASSIFIER=local`/`none`, with
    `KNOWLEDGE_LIBRARY_EXEMPT_ROOT=off`, or for one run with
-   `--no-library-exemption`. It lives only in this script: the model-router
-   plugin, its detectors and the routing of your normal tasks are unchanged.
+   `--no-library-exemption`. It applies only to this script. Chat requests
+   are never scanned.
    To keep a book local, list its path in `knowledge-private.txt`.
 
    The exact outbound payload is scanned once more right before a cloud call
@@ -547,7 +547,7 @@ dry-run default, bounded evidence, private content never reaching the cloud
 stub outside the book-library exemption, a library book with card-number-like
 text reaching the cloud stub under the exemption while a `knowledge-private.txt`
 path stays local or skipped, the exemption being off for any other root, the
-local classifier and `--no-library-exemption`, the model-router detectors still
+local classifier and `--no-library-exemption`, the detectors still
 flagging that text, malformed, refused and low-confidence answers, no risk
 label for medical or security topics (a confident `herbalism` proposal is a
 clean assign; the old `KNOWLEDGE_HIGH_RISK_PROFILES` knob is ignored),

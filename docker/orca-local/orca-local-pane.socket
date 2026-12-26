@@ -1,0 +1,13 @@
+[Unit]
+Description=Private Hermes access to visible Orca panes
+
+[Socket]
+ListenStream=%h/.local/share/agent-ops-kit/orca-local/state/pane.sock
+Accept=yes
+SocketMode=0600
+DirectoryMode=0700
+RemoveOnStop=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

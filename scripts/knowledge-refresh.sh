@@ -298,7 +298,9 @@ fi
 
 if [[ "$inventory_only" -eq 0 ]]; then
   echo
-  if [[ ${#learn[@]} -gt 0 ]]; then
+  if [[ "${KIT_LEARN_NEXT:-}" == 1 && "$worst" -eq 0 ]]; then
+    echo "The combined update will check pending learning and then sync private profiles."
+  elif [[ ${#learn[@]} -gt 0 ]]; then
     st_paint 1 '1;36' "Next:"; echo " /learn is NOT run automatically. For each updated profile, run in its chat:"
     for p in "${learn[@]}"; do
       echo "  hermes -p $p chat      then:   /learn $HERMES_HOME/profiles/$p/knowledge"

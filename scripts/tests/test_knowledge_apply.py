@@ -244,6 +244,31 @@ class ApplyFixture(unittest.TestCase):
 
 
 class ApplyTest(ApplyFixture):
+    def test_refresh_edition_and_moved_store(self):
+        src = "edu/Strategy Book"
+        plan = self.plan([self.item(src, status="approved")])
+        result = self.run_apply(plan, "--approve", "--no-install")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        refs = self.kroot / "alpha" / "refs"
+        ref, = refs.glob("*.ref.md")
+        original = ref.read_bytes()
+        self._chmod(self.books, True)
+        (self.books / src / "strategy.md").write_text("revised edition")
+        cmd = [sys.executable, str(APPLY), "--refresh-profile", "alpha"]
+        preview = subprocess.run(cmd, env=self.env, capture_output=True, text=True, check=True)
+        self.assertIn("changed", preview.stdout)
+        self.assertEqual(original, ref.read_bytes())
+        subprocess.run(cmd + ["--approve"], env=self.env, capture_output=True, check=True)
+        self.assertEqual(list(refs.glob("*.ref.md")), [ref])
+        path, error = kp.resolve_ref(kp.parse_ref(ref), self.canon)
+        self.assertFalse(error)
+        self.assertEqual(path.read_text(), "revised edition")
+        ref.write_text(ref.read_text().replace(str(self.canon), "/old/root"))
+        subprocess.run(cmd + ["--approve"], env=self.env, capture_output=True, check=True)
+        self.assertEqual(kp.resolve_ref(kp.parse_ref(ref), self.canon), (path, ""))
+        again = subprocess.run(cmd, env=self.env, capture_output=True, text=True, check=True)
+        self.assertIn("current", again.stdout)
+
     # plan validation (fail closed) ------------------------------------------
     def test_refuses_without_approval(self):
         p = self.run_apply(self.plan([self.item("edu/Strategy Book")]))

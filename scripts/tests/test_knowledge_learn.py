@@ -238,7 +238,18 @@ class KnowledgeLearnTest(unittest.TestCase):
         calls = self.call_list()
         self.assertEqual(len(calls), 3)
         self.assertIn("second.txt", calls[-1]["prompt"])
+        self.assertIn("Re-read every chapter", calls[-1]["prompt"])
         self.assertEqual(kl.readiness("alpha")["status"], "ready")
+
+    def test_changed_source_needs_fresh_reference_evidence(self):
+        self.learn()
+        (self.profiles / "alpha" / "knowledge" / "second.txt").write_text("revised edition")
+        os.environ["STUB_MODE"] = "noop"
+        res, _ = self.learn()
+        self.assertEqual(res["failed"], 1)
+        os.environ["STUB_MODE"] = "learn"
+        self.assertEqual(self.learn()[0]["learned"], 1)
+        self.assertIn("Re-read every chapter", self.call_list()[-1]["prompt"])
 
     def test_limit_and_resume(self):
         res, _ = self.learn(limit=1)

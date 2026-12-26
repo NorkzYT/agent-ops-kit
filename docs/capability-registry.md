@@ -133,9 +133,8 @@ namespaced IDs to the SAME ai-mode classifier call that picks profiles; picks
 return in `trace["capability_selection"]` (outcome `ok | failed | unconfigured |
 skipped`, reason, dropped), never as routes. Without a catalog the router is
 unchanged (same tests, same prompts). The router's own gates apply first:
-current-task extraction, runtime envelopes, status/continuation turns, `#private`
-(a cloud classifier is never called) and not-substantive turns all select
-nothing. The answer parser matches namespaced IDs whole before the profile
+current-task extraction, runtime envelopes, status/continuation turns and
+not-substantive turns all select nothing. The answer parser matches namespaced IDs whole before the profile
 tokenizer runs, so `gstack.qa` cannot select a profile named `qa`.
 `capability_selection.select()` adds one gate, a company-private or
 `egress_class: deny` envelope never reaches a cloud classifier (local and

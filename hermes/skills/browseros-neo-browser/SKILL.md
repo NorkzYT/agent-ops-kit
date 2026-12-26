@@ -1,6 +1,6 @@
 ---
 name: browseros-neo-browser
-description: "Prefer the BrowserOS neo MCP browser for web browsing when it is connected."
+description: "Use BrowserOS Neo when requested or for browsing outside Orca. In Orca, prefer the visible workspace pane."
 version: 1.0.0
 platforms: [linux]
 metadata:
@@ -10,7 +10,7 @@ metadata:
     requires_toolsets: [mcp-browseros_neo]
 ---
 
-# BrowserOS neo as the preferred browser
+# BrowserOS Neo browser
 
 Hermes leaves this skill out of the system-prompt skills index unless the
 `browseros_neo` MCP server's tools are registered (an operator ran
@@ -22,9 +22,10 @@ native browser tools stay available and unchanged.
 
 ## Choosing a browser
 
-1. The user's words win. If they name a browser, a tool, or ask for their own
-   signed-in browser (`/browser connect`), use that and do not use Neo.
-2. Otherwise, for ordinary browsing (open a page, read it, click, fill a
+1. Follow an explicit browser choice, subject to the account limits below.
+   In Orca, default to the visible Orca pane in the requesting worktree.
+   Keep using that pane unless the operator requests a different browser.
+2. Outside Orca, for ordinary browsing (open a page, read it, click, fill a
    non-secret form, screenshot), use the `mcp__browseros_neo__*` tools. The
    operator watches this browser through its noVNC viewer.
 3. When Neo's tools error or time out, use Hermes' native browser tools

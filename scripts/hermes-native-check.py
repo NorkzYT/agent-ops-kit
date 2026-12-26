@@ -10,8 +10,7 @@ fallback chains exactly as Hermes normalizes them
 (``hermes_cli.fallback_config.get_fallback_chain``), each auxiliary task's resolved (provider, model, base_url) from
 ``agent.auxiliary_client._resolve_task_provider_model`` plus its
 ``fallback_chain``, ``auxiliary.allow_cloud_fallback``, ``plugins.enabled``
-and the model-router routing settings (``private_terms``/``private_paths``
-are never printed).
+and the model-router routing settings.
 
 Read-only: the config is parsed with PyYAML and handed to Hermes through a
 patched ``load_config_readonly``; HERMES_HOME points at a throwaway directory
@@ -32,7 +31,7 @@ from urllib.parse import urlsplit
 
 AUX_TASKS = ("title_generation", "compression")
 ROUTER_KEYS = (
-    "complexity_routing", "privacy_routing", "effort_routing", "coding_effort_routing",
+    "complexity_routing", "effort_routing", "coding_effort_routing",
     "coding_effort_ceiling", "astra_policy",
     "ollama_base_url", "ollama_model", "ollama_routine_model", "ollama_fallback_model",
     "ollama_agent_model", "specialist_routing", "specialist_max_profiles",

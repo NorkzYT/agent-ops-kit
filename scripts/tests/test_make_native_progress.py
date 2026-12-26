@@ -219,15 +219,15 @@ class SystemdAndNpmTest(Base):
         self.assertEqual((r.returncode, r.stdout), (0, NATIVE_OUT + NATIVE_OUT))
         self.assertEqual(r.stderr.decode(), "==> Restarting claude-max-proxy.service\n")
         self.assertEqual(self.recorded(), [
-            f"{REPO}|unset|--user restart claude-max-proxy.service",
-            f"{REPO}|unset|--user --no-pager --lines=0 status claude-max-proxy.service"])
+            f"{REPO}|unset|--user restart claude-max-proxy.service claude-hermes-bridge.service",
+            f"{REPO}|unset|--user --no-pager --lines=0 status claude-max-proxy.service claude-hermes-bridge.service"])
 
     def test_claude_proxy_restart_colour_off_and_failure(self):
         self.stub("systemctl", 'case "$*" in *restart*) exit 4;; esac\n')
         r = self.make("claude-proxy-restart", **self.path_env(COLOR="0"))
         self.assertEqual(r.returncode, 2)
         self.assertIn("Error 4", r.stderr.decode())
-        self.assertEqual(self.recorded(), [f"{REPO}|0|--user restart claude-max-proxy.service"])   # status not run
+        self.assertEqual(self.recorded(), [f"{REPO}|0|--user restart claude-max-proxy.service claude-hermes-bridge.service"])   # status not run
 
     def test_ui_audit_install(self):
         self.stub("npm")
@@ -278,8 +278,8 @@ class SystemdAndNpmTest(Base):
         self.assertTrue(out.rstrip().endswith("exit $rc"))
         self.assertNotIn("--color", self.dry("ui-audit", COLOR="0"))
         out = self.dry("claude-proxy-restart", COLOR="0")
-        self.assertIn("SYSTEMD_COLORS=0 systemctl --user restart claude-max-proxy.service && "
-                      "SYSTEMD_COLORS=0 systemctl --user --no-pager --lines=0 status claude-max-proxy.service", out)
+        self.assertIn("SYSTEMD_COLORS=0 systemctl --user restart claude-max-proxy.service claude-hermes-bridge.service && "
+                      "SYSTEMD_COLORS=0 systemctl --user --no-pager --lines=0 status claude-max-proxy.service claude-hermes-bridge.service", out)
         self.assertNotIn("SYSTEMD_COLORS", self.dry("claude-proxy-restart"))
 
 

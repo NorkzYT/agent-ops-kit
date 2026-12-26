@@ -95,7 +95,7 @@ class Clock:
 
 
 def _router(catalog=None, **settings):
-    base = dict(complexity_routing=True, privacy_routing=True, ollama_base_url="", ollama_model="")
+    base = dict(complexity_routing=True, ollama_base_url="", ollama_model="")
     base.update(settings)
     return router_mod.Router(config_mod.RouterSettings(**base), gpt_catalog=catalog)
 
@@ -417,12 +417,6 @@ class TestRequestSeam(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertEqual(resp._model_router_refusal_reason, "no-eligible-model")
 
-    def test_private_turn_never_consults_catalog(self):
-        cat = FakeCatalog(LIVE)
-        _route(_router(cat), "#privacy\n#sol\nreview")
-        _route(_router(cat), "#sol\n#privacy review")
-        self.assertEqual(cat.calls, 0)
-
     def test_coding_seam_never_consults_gpt_catalog(self):
         cat = FakeCatalog(LIVE)
         got = _route(_router(cat), "#sol\nreview", model="opus", base_url="http://127.0.0.1:3456/v1")
@@ -617,13 +611,6 @@ class TestTransientCatalogOmission(unittest.TestCase):
                     else:
                         self._refused(resp, sent)
 
-    def test_private_turn_never_fetches_or_rechecks(self):
-        op = SeqOpener(OMIT_TERRA, FULL19)
-        r = _router(self._cat(op))
-        r.on_llm_request(request=_user("#privacy\n" + MEDIUM), base_url="http://127.0.0.1:8317/v1",
-                         session_id="s1", api_request_id="v1")
-        self.assertEqual(op.requests, [])
-
     def test_coding_seam_and_static_paths_never_recheck(self):
         op = SeqOpener(OMIT_TERRA, FULL19)
         r = _router(self._cat(op))
@@ -748,7 +735,7 @@ class TestRegisterWiring(unittest.TestCase):
             def register_command(self, *a, **k):
                 pass
 
-        with mock.patch.dict(os.environ, env):
+        with mock.patch.dict(os.environ, dict(env, MODEL_ROUTER_COMPLEXITY="true")):
             plugin.register(Ctx())
         return seen["llm_request"].__self__
 

@@ -77,7 +77,7 @@ if a[:2] == ["gateway", "restart"]:
     os.makedirs(os.path.join(home, "logs"), exist_ok=True)
     with open(os.path.join(home, "logs", "agent.log"), "a") as f:
         f.write("2026-10-06 INFO hermes.plugin.model_router: model_router registered "
-                "(privacy=True complexity=True local=unset specialists=%s)\n" % ("on" if on is True else "off"))
+                "(complexity=True local=unset specialists=%s)\n" % ("on" if on is True else "off"))
     sys.exit(0)
 sys.exit(0)
 '''
@@ -107,7 +107,7 @@ class ActivateTest(unittest.TestCase):
             (self.bin / name).chmod(0o755)
         self.cfg = self.home / "config.yaml"
         self.cfg.write_text("# rendered by hermes-install\n")
-        self.settings_store({"privacy_routing": True})
+        self.settings_store({"effort_routing": True})
         self.proc = self.tmp / "proc"
         self.fake_proc(cgroup="0::/user.slice/user@1000.service/app.slice/vte-spawn.scope\n",
                        parents=[(500, 1)])
@@ -210,7 +210,7 @@ class ActivateTest(unittest.TestCase):
         self.assertIs(s["specialist_require_ready"], False)
         self.assertIsNone(s["specialist_classifier"])     # none is stored as null
         self.assertEqual(s["specialist_profiles"], [])
-        self.assertIs(s["privacy_routing"], True)          # other keys untouched
+        self.assertIs(s["effort_routing"], True)          # other keys untouched
         self.assertTrue(self.plugin_matches())
         self.assertEqual(len(self.backups()), 1)
         self.assertIn("verified        : 6 settings read back", r.stdout)
@@ -241,7 +241,6 @@ class ActivateTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.settings()["specialist_classifier"], "cliproxy")
         self.assertIn("CLIPROXY_API_KEY", r.stdout + r.stderr)
-        self.assertIn("never runs for #privacy turns", r.stdout + r.stderr)
 
     def test_install_rejects_bad_input_before_writing(self):
         for args in (("--max", "16"), ("--max", "-1"), ("--profiles", "strategy,bogus"), ("--classifier", "cloud")):
@@ -280,7 +279,7 @@ class ActivateTest(unittest.TestCase):
         r = self.run_cmd("status")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertRegex(r.stdout, r"ready\s+psychology")
-        self.settings_store({"privacy_routing": True, "specialist_profiles": ["strategy"]})
+        self.settings_store({"effort_routing": True, "specialist_profiles": ["strategy"]})
         r = self.run_cmd("status")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("psychology", r.stdout)
@@ -410,7 +409,7 @@ class RealHermesTest(unittest.TestCase):
         home.mkdir()
         (home / "config.yaml").write_text(
             "plugins:\n  enabled:\n    - model-router\n  entries:\n    model-router:\n"
-            "      settings:\n        privacy_routing: true\n        specialist_max_profiles: 2\n")
+            "      settings:\n        effort_routing: true\n        specialist_max_profiles: 2\n")
         env = dict(os.environ, HERMES_HOME=str(home), SPECIALIST_PROC_ROOT=str(tmp / "noproc"))
         r = subprocess.run([sys.executable, str(SCRIPT), "install", "--classifier", "none"],
                            env=env, capture_output=True, text=True, timeout=300)
@@ -418,7 +417,7 @@ class RealHermesTest(unittest.TestCase):
         text = (home / "config.yaml").read_text()
         self.assertIn("specialist_routing: true", text)
         self.assertIn("specialist_max_profiles: 2", text)
-        self.assertIn("privacy_routing: true", text)
+        self.assertIn("effort_routing: true", text)
         r = subprocess.run([sys.executable, str(SCRIPT), "install"], env=env,
                            capture_output=True, text=True, timeout=300)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

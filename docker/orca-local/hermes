@@ -1,0 +1,689 @@
+#!/usr/bin/python3 -I
+"""Bind private and explicitly hosted picks before forwarding any prompt."""
+from collections import deque
+import fcntl
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = Path(__file__).resolve().parent
+PUBLIC = ROOT / "original-hermes"
+LOCAL = ["/usr/bin/docker", "compose", "exec", "-T", "agent", "python3", "-m", "acp_adapter"]
+PREFIX = "custom:ollama:"
+HOSTED = "custom:refuseless:"
+CATALOG = object()
+REOPEN = {"session/load", "session/resume", "session/fork"}
+
+
+def send(stream, message):
+    stream.write((json.dumps(message, separators=(",", ":")) + "\n").encode())
+    stream.flush()
+
+
+def pump(stream, inbox, owner):
+    try:
+        for line in stream:
+            inbox.put((owner, json.loads(line)))
+    finally:
+        inbox.put((owner, None))
+
+
+def route_file(sid):
+    if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", sid):
+        raise ValueError("Invalid session ID")
+    return ROOT / "routes" / sid
+
+
+def selection(method, params):
+    if method == "session/set_model":
+        return params["modelId"]
+    if method == "session/set_config_option" and params["configId"] == "model":
+        return params["value"]
+    return None
+
+
+def valid_tags(tags):
+    return isinstance(tags, list) and all(
+        isinstance(tag, str) and "cloud" not in tag.lower()
+        and re.fullmatch(r"[A-Za-z0-9_./-]+:[A-Za-z0-9_.-]+", tag) for tag in tags)
+
+
+def cached_tags():
+    try:
+        tags = json.loads((ROOT / "picker-tags.json").read_bytes())
+        if valid_tags(tags):
+            return tags
+    except (OSError, ValueError):
+        pass
+    return json.loads((ROOT / "models.json").read_text())
+
+
+def local_catalog():
+    command = [*LOCAL[:4], "relay", "python3", "-IB", "-c",
+               "import http.client as h; c=h.HTTPConnection('127.0.0.1',11434,timeout=3); "
+               "c.request('GET','/catalog'); r=c.getresponse(); print(r.read().decode() if r.status==200 else '')"]
+    try:
+        raw = subprocess.check_output(command, cwd=ROOT, timeout=4, stdin=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL,
+                                      env={"HOME": str(Path.home()), "PATH": "/usr/bin:/bin"})
+        tags = json.loads(raw)
+        if valid_tags(tags):
+            return tags
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return None
+
+
+def refresh_catalog(inbox):
+    for delay in (0, 1, 3):
+        if delay:
+            time.sleep(delay)
+        tags = local_catalog()
+        if tags is None:
+            continue
+        inbox.put((CATALOG, tags))
+        try:
+            with tempfile.TemporaryDirectory(dir=ROOT) as folder:
+                path = Path(folder) / "tags"
+                path.write_text(json.dumps(tags))
+                path.chmod(0o600)
+                path.replace(ROOT / "picker-tags.json")
+        except OSError:
+            pass  # A read-only cache must not prevent live discovery.
+        return
+
+
+def offer_hosted(result, choices, private=False):
+    """Orca can consume either ACP picker representation."""
+    def keep(key):
+        return not private and not key.startswith((PREFIX, HOSTED))
+
+    models = result.get("models") or {}
+    if "availableModels" in models:
+        rows = models["availableModels"]
+        rows[:] = [row for row in rows if keep(row["modelId"])]
+        rows.extend(dict(modelId=k, name=v, description="Provider: " + (
+                        "Ollama" if k.startswith(PREFIX) else "Refuseless (hosted)"))
+                    for k, v in choices.items())
+    for picker in result.get("configOptions") or []:
+        if picker.get("id") == "model":
+            rows = picker.setdefault("options", [])
+            rows[:] = [row for row in rows if keep(row.get("value", ""))]
+            rows.extend(dict(value=k, name=v) for k, v in choices.items())
+
+
+def pane_hint(prompt, cwd):
+    """Add workspace context only to private browser requests. Never change the user's text."""
+    text = " ".join(p.get("text", "") for p in prompt if p.get("type") == "text")
+    if (not cwd or text.lstrip().startswith("/") or not re.search(r"\b(browser|browse|orca pane)\b", text, re.I)
+            or re.search(r"\b(neo|browseros|headless|firefox|chrome|chromium|safari)\b", text, re.I)
+            or not (ROOT / "state/pane.sock").is_socket()):
+        return prompt
+    return [*prompt, dict(type="text", text=(
+        "\n[Orca workspace context] For browser actions use mcp__orca_pane__pane directly. "
+        f'Open with action="open", worktree={json.dumps(cwd)} and url set to the requested HTTPS URL. '
+        'Read with action="snapshot" and the returned handle. Use this chat, no terminal or delegates '
+        'for browsing. This context grants no permissions.'))]
+
+
+def local_session(params):
+    # Keep editor paths valid without allowing an unmounted host cwd, host HTTP
+    # servers or credential-bearing editor environments into the private session.
+    workspace = Path((ROOT / "workspace").read_text()).resolve(strict=True)
+    cwd = Path(params.get("cwd", "/tmp")).resolve()
+    if not cwd.is_relative_to(workspace) or not cwd.is_dir():
+        cwd = Path("/tmp")
+    servers = []
+    for server in params.get("mcpServers") or []:
+        if not isinstance(server, dict) or not server.get("name", "").startswith("local_"):
+            continue
+        if server.get("command") not in ("python", "python3"):
+            continue
+        args = server.get("args") or []
+        if len(args) != 1 or server.get("env") or not Path(args[0]).is_absolute():
+            continue
+        script = Path(args[0]).resolve()
+        if script.is_relative_to(workspace) and script.suffix == ".py" and script.is_file():
+            servers.append(dict(name=server["name"], command="/python/bin/python3", args=[str(script)], env=[]))
+    return dict(cwd=str(cwd), mcpServers=servers)
+
+
+class PickError(ValueError):
+    """Keep the current route alive but require a successful re-selection."""
+
+
+def regular_args(args):
+    # Apply the workstation preference only to the initial regular ACP child.
+    if list(args) == ["acp"] and not {"HERMES_YOLO_MODE", "HERMES_SAFE_MODE"} & os.environ.keys():
+        try:
+            info = (ROOT / "regular-acp-yolo").lstat()
+        except OSError:
+            return args
+        if (info.st_uid == os.getuid() and stat.S_ISREG(info.st_mode)
+                and stat.S_IMODE(info.st_mode) == 0o600 and info.st_size == 0):
+            return ["--yolo", "acp"]
+    return args
+
+
+def listing(params):
+    cwd = Path(params.get("cwd") or "/")
+    base = Path.home() / ".config/orca/acp-listing-sessions/hermes"
+    return (cwd.parent == base and re.fullmatch(r"run-[A-Za-z0-9_-]+", cwd.name)
+            and not params.get("mcpServers") and not {"model", "modelId", "model_id"} & params.keys())
+
+
+def picker_stamp():
+    home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes").resolve()
+    paths = [home / "config.yaml", home / ".env", home / "hermes-agent/.hermes/bin/hermes",
+             PUBLIC, ROOT / "hermes", ROOT / "regular-acp-yolo"]
+    return [str(home), *[p.stat().st_mtime_ns if p.exists() else None for p in paths]]
+
+
+def save_listing(init, result):
+    # Only the disposable Orca listing session can populate this cache.
+    # Never persist a session id, provenance, MCP servers or conversation data.
+    try:
+        options = [o for o in result["configOptions"] if o["id"] in ("model", "reasoning_effort")]
+        if not init or {o["id"] for o in options if o.get("options")} != {"model", "reasoning_effort"}:
+            return
+        data = dict(stamp=picker_stamp(), init=init, models=result["models"], configOptions=options)
+        with tempfile.TemporaryDirectory(dir=ROOT) as folder:
+            path = Path(folder) / "catalog"
+            path.write_text(json.dumps(data))
+            path.chmod(0o600)
+            path.replace(ROOT / "orca-listing.json")
+    except (KeyError, TypeError, ValueError, OSError):
+        pass
+
+
+def read_listing():
+    try:
+        path = ROOT / "orca-listing.json"
+        if not 0 <= time.time() - path.stat().st_mtime < 900:
+            return None
+        data = json.loads(path.read_bytes())
+        if (data["stamp"] == picker_stamp() and data["init"]["protocolVersion"] == 1
+                and data["models"]["availableModels"]
+                and {o["id"] for o in data["configOptions"] if o["options"]} == {"model", "reasoning_effort"}):
+            return data
+    except (KeyError, TypeError, ValueError, OSError):
+        pass
+
+
+def orca_init(params):
+    return params.get("protocolVersion") == 1 and (params.get("clientInfo") or {}).get("name") == "orca"
+
+
+def launch_acp(args):
+    # Orca only reveals its temporary listing directory AFTER initialize.
+    # On any other request, negotiate with real Hermes before routing it.
+    stream = os.fdopen(os.dup(0), "rb")
+    cache = read_listing() if args == ["acp"] and Path.cwd() == Path.home() else None
+    if not cache:
+        return Chat(args).run(stream)
+    first = json.loads(stream.readline() or b"null")
+    if not first:
+        return
+    params = first.get("params") or {}
+    if first.get("method") != "initialize" or not orca_init(params):
+        chat = Chat(args)
+        chat.deferred.append((None, first))
+        return chat.run(stream)
+    send(sys.stdout.buffer, dict(jsonrpc="2.0", id=first["id"], result=cache["init"]))
+    second = json.loads(stream.readline() or b"null")
+    if not second:
+        return
+    if second.get("method") == "session/new" and listing(second["params"]):
+        result = dict(sessionId="kit-listing-" + os.urandom(16).hex(),
+                      models=cache["models"], configOptions=cache["configOptions"])
+        choices = {PREFIX + tag: "Ollama (local) · " + tag for tag in sorted(cached_tags())}
+        hosted = ROOT / "refuseless.json"
+        if hosted.exists():
+            choices.update({HOSTED + tag: "Refuseless (hosted) · " + tag
+                            for tag in json.loads(hosted.read_text())})
+        offer_hosted(result, choices)
+        send(sys.stdout.buffer, dict(jsonrpc="2.0", id=second["id"], result=result))
+        for line in stream:
+            request = json.loads(line)
+            if "id" in request:
+                send(sys.stdout.buffer, dict(jsonrpc="2.0", id=request["id"],
+                                             error=dict(code=-32601, message="Listing only")))
+        return
+    chat = Chat(args)
+    chat.init = params
+    chat.handshake("initialize", params)
+    chat.deferred.append((None, second))
+    chat.run(stream)
+
+
+class Chat:
+    def __init__(self, args=("acp",)):
+        if not (ROOT / "routes").is_dir():
+            raise RuntimeError("Local route state missing")
+        self.deferred = deque()
+        self.inbox = queue.Queue()
+        self.models = {PREFIX + tag for tag in cached_tags()}
+        self.picker_options = None
+        self.regular_models = {}
+        catalog = ROOT / "refuseless.json"
+        self.hosted = False
+        self.choices = {HOSTED + tag: "Refuseless (hosted) · " + tag
+                        for tag in json.loads(catalog.read_text())} if catalog.exists() else {}
+        self.outer = self.inner = self.init = self.new_id = None
+        self.sent = self.local = self.blocked = False
+        self.public_custom = False
+        self.public_fallback = ""
+        self.recovering = None
+        self.init_id = self.init_result = None
+        self.session = {}
+        self.settings = {}
+        self.pending = set()
+        self.pick_error = None
+        self.yolo = "--yolo" in args or os.environ.get("HERMES_YOLO_MODE", "").lower() in ("1", "true", "yes", "on")
+        launch = regular_args(args)
+        self.regular_full_access = launch is not args
+        self.child = self.start([PUBLIC, *launch])
+
+    def start(self, cmd):
+        opts = {}
+        if cmd == LOCAL:
+            if self.yolo:
+                cmd = [*LOCAL[:4], "-e", "HERMES_YOLO_MODE=1", *LOCAL[4:]]
+            opts = dict(cwd=ROOT / "refuseless" if self.hosted else ROOT,
+                        env={"HOME": str(Path.home()), "PATH": "/usr/bin:/bin"})
+        child = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, **opts)
+        threading.Thread(target=pump, args=(child.stdout, self.inbox, child), daemon=True).start()
+        return child
+
+    def handshake(self, method, params):
+        send(self.child.stdin, dict(jsonrpc="2.0", id="kit-handshake", method=method, params=params))
+        while True:
+            owner, msg = self.inbox.get(timeout=90)
+            if owner is None:
+                if msg is None:
+                    raise EOFError()
+                self.deferred.append((owner, msg))
+            elif owner is self.child:
+                if method == "session/set_mode" and msg and "method" in msg and "id" not in msg:
+                    self.deferred.append((owner, msg))
+                    continue
+                if msg is None or "error" in msg:
+                    raise RuntimeError("Local ACP unavailable")
+                if msg.get("id") == "kit-handshake":
+                    return msg["result"]
+                if "id" in msg:
+                    raise RuntimeError("Unexpected local handshake request")
+
+    def isolate(self, sid, resume=False):
+        path = route_file(sid)
+        self.local = True
+        self.outer = sid
+        if resume:
+            self.inner = path.read_text().strip()
+            self.hosted = self.inner.startswith(HOSTED)
+            if self.hosted:
+                if not self.choices:
+                    raise ValueError()
+                self.inner = self.inner.removeprefix(HOSTED)
+            route_file(self.inner)  # an interrupted transition must not reopen publicly
+        else:
+            path.touch(mode=0o600, exist_ok=False)
+        self.child.stdin.close()
+        self.child = self.start(LOCAL)
+        # Tools must execute inside the container even when the editor offers host RPC.
+        self.handshake("initialize", {**self.init, "clientCapabilities": {}})
+        if not resume:
+            self.inner = self.handshake("session/new", local_session(self.session))["sessionId"]
+            route_file(self.inner)
+            path.write_text((HOSTED if self.hosted else "") + self.inner)
+            for method, settings in self.settings.values():
+                self.handshake(method, dict(settings, sessionId=self.inner))
+
+    def marker(self):
+        return (HOSTED if self.hosted else "") + self.inner
+
+    def switch(self, choice):
+        """Attach to an independent history. Commit only after the target confirms the pick."""
+        if self.pending:
+            raise PickError("Wait for the current turn to finish, then select the model again.")
+        path = route_file(self.outer)
+        old, previous, old_id = self.child, self.hosted, self.inner
+        active = self.marker()
+        target = path.with_suffix(".ollama" if previous else ".refuseless")
+        saved = path.with_suffix(".refuseless" if previous else ".ollama")
+        try:
+            if path.read_text().strip() != active or not (ROOT / "refuseless.json").is_file():
+                raise ValueError()
+            self.hosted = not previous
+            self.child = self.start(LOCAL)
+            self.handshake("initialize", {**self.init, "clientCapabilities": {}})
+            # Never replay transcript, editor metadata, or tools from the other account.
+            params = local_session({"cwd": self.session.get("cwd", "/tmp")})
+            if target.exists():
+                self.inner = target.read_text().strip()
+                route_file(self.inner)
+                self.handshake("session/resume", dict(params, sessionId=self.inner))
+            else:
+                self.inner = self.handshake("session/new", params)["sessionId"]
+                route_file(self.inner)
+            policy = self.settings.get("edit_approval_policy")
+            if policy:
+                self.handshake(policy[0], dict(policy[1], sessionId=self.inner))
+            result = self.handshake("session/set_config_option",
+                                    dict(sessionId=self.inner, configId="model", value=choice))
+            if [o.get("currentValue") for o in result["configOptions"] if o["id"] == "model"] != [choice]:
+                raise ValueError()
+            # Keep the active marker format compatible with the recovery supervisor.
+            with tempfile.TemporaryDirectory(dir=path.parent) as tmp, path.open() as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                if path.read_text().strip() != active:
+                    raise ValueError()
+                for dest, value in ((saved, old_id), (path, self.marker())):
+                    temp = Path(tmp) / "marker"
+                    temp.touch(mode=0o600)
+                    temp.write_text(value)
+                    temp.replace(dest)
+        except Exception as exc:
+            if self.child is not old:
+                self.child.stdin.close()
+            self.child, self.hosted, self.inner = old, previous, old_id
+            raise PickError("Switch failed. No prompt sent. Reselect the previous model or reopen this chat.") from exc
+        old.stdin.close()
+        return result
+
+    def request(self, msg):
+        method = msg.get("method")
+        p = msg.get("params", {})
+        sid = p.get("sessionId")
+        choice = selection(method, p)
+        if method in REOPEN | {"session/new"} and any(
+                k in p for k in ("model", "modelId", "model_id")):
+            # The supported client selects through a separate ACP operation.
+            raise ValueError()
+        if self.blocked:
+            raise ValueError()
+        if method == "initialize":
+            self.init = p
+            self.init_id = msg.get("id")
+        if method == "session/new":
+            if self.outer or self.new_id is not None:
+                raise ValueError()
+            self.new_id = msg["id"]
+            self.session = p.copy()
+        if method in REOPEN:
+            if self.outer:
+                raise ValueError()
+            self.outer, self.sent = sid, True
+            if route_file(sid).exists():
+                if method == "session/fork":
+                    raise ValueError()
+                self.isolate(sid, resume=True)
+                p.update(local_session(p))
+                self.session = p.copy()
+            elif method == "session/fork":
+                self.new_id = msg["id"]
+        if sid and sid != self.outer:
+            raise ValueError()
+        if self.recovering and (choice is not None or method == "session/prompt"):
+            raise PickError("Waiting for Hermes to confirm the model. No prompt sent.")
+        if self.public_fallback and (choice is not None or method == "session/prompt"):
+            # The regular gateway can report its temporary fallback as the
+            # current picker ID. Its model mutation uses the original session
+            # route (fallback=False). Require a positive owner readback before
+            # sending any prompt. Never replay a rejected message.
+            if (not choice or not re.fullmatch(r"custom:gpt-[A-Za-z0-9.-]+", choice)
+                    or PREFIX + choice[7:] in self.models or self.local or not sid
+                    or route_file(sid).exists() or msg.get("id") is None):
+                raise PickError(f"Regular Hermes is using {self.public_fallback} as fallback. "
+                                "Select a public GPT model in this chat. No prompt sent.")
+            self.recovering = (msg["id"], method, choice)
+            # set_model has an empty result. set_config_option returns the
+            # owner's effective model even for a deferred picker change.
+            send(self.child.stdin, dict(jsonrpc="2.0", id=msg["id"], method="session/set_config_option",
+                                        params=dict(sessionId=sid, configId="model", value=choice[7:])))
+            return
+        if sid and (self.local or not self.sent):
+            if method == "session/set_mode":
+                self.settings["edit_approval_policy"] = (method, {"modeId": p["modeId"]})
+            elif method == "session/set_config_option" and p["configId"] in ("edit_approval_policy", "reasoning_effort"):
+                self.settings[p["configId"]] = (method, {"configId": p["configId"], "value": p["value"]})
+        if choice is not None:
+            if choice in self.choices or choice in self.models:
+                hosted = choice in self.choices
+                if self.local and hosted != self.hosted:
+                    if not sid:
+                        raise ValueError()
+                    result = self.switch(choice)
+                    self.pick_error = None
+                    if "id" in msg:
+                        self.response(dict(jsonrpc="2.0", id=msg["id"],
+                                           result=result if method == "session/set_config_option" else {}))
+                    return
+                self.pick_error = None
+                if not self.local:
+                    if self.sent or not sid:
+                        raise PickError("Use a new chat for a private provider or reselect the public model.")
+                    self.hosted = hosted
+                    self.isolate(sid)
+            elif ("refuseless" in choice.lower()
+                  or any(choice.split(":")[-1] == k[len(HOSTED):] for k in self.choices)):
+                raise PickError("Unknown hosted model. Reselect the previous model.")
+            elif self.local or "ollama" in choice.lower() or any(
+                    choice == m[len(PREFIX):] for m in self.models):
+                raise PickError("This provider switch is unavailable. Reselect the previous model.")
+            elif re.fullmatch(r"custom:gpt-[A-Za-z0-9.-]+", choice):
+                # An explicit "custom" provider switch can resolve to the named
+                # Ollama endpoint. A bare GPT ID retains the current endpoint.
+                model = choice.removeprefix("custom:")
+                if not self.public_custom or PREFIX + model in self.models:
+                    raise PickError("Cannot confirm the public endpoint. Reselect a verified model.")
+                self.pick_error = None
+                p["modelId" if method == "session/set_model" else "value"] = model
+            else:
+                # Wait for a fresh provider readback after a different pick.
+                self.public_custom = False
+        if method == "session/prompt":
+            if self.pick_error:
+                raise PickError(self.pick_error)
+            if not sid or (not self.local and route_file(sid).exists()):
+                raise ValueError()
+            if self.local and route_file(sid).read_text().strip() != self.marker():
+                raise PickError("This chat changed providers in another window. Reopen it before sending.")
+            for part in p["prompt"]:
+                if re.match(r"^\s*/(model|provider|profile)\s+\S", part.get("text", ""), re.I):
+                    raise ValueError()
+            if self.local and not self.hosted:
+                p["prompt"] = pane_hint(p["prompt"], self.session.get("cwd"))
+            self.sent = True
+            if "id" in msg:
+                self.pending.add(msg["id"])
+        if not self.local and method in REOPEN | {"session/new"}:
+            # Keep private stdio servers out of public picker and resume processes.
+            p["mcpServers"] = [s for s in p.get("mcpServers") or []
+                               if not s.get("name", "").startswith("local_")]
+        if self.local and sid:
+            p["sessionId"] = self.inner
+        send(self.child.stdin, msg)
+
+    def refresh_picker(self, tags):
+        models = {PREFIX + tag for tag in tags}
+        if models == self.models or self.sent or self.local or self.blocked:
+            return
+        self.models = models
+        if self.outer and self.picker_options:
+            self.response(dict(jsonrpc="2.0", method="session/update", params=dict(
+                sessionId=self.outer, update=dict(sessionUpdate="config_option_update",
+                                                  configOptions=self.picker_options))))
+
+    def reconcile_picker(self, picker):
+        """Use the regular child's catalog for sparse ACP updates in this chat only."""
+        models = picker.get("models") or {}
+        option = next((o for o in picker.get("configOptions") or [] if o.get("id") == "model"), {})
+        rows = models.get("availableModels") or []
+        options = option.get("options") or []
+        def catalog(items, key):
+            return {r[key]: r.get("name") or r[key] for r in items
+                    if r.get(key) and not r[key].startswith((PREFIX, HOSTED))}
+        available = catalog(rows, "modelId")
+        selectable = catalog(options, "value")
+        # A nonempty replacement supersedes the previous list, including removals.
+        if available or selectable:
+            self.regular_models = available or selectable
+        if option and not selectable and not any("options" in r for r in options):
+            option["options"] = [dict(value=k, name=v) for k, v in self.regular_models.items()]
+        if "availableModels" in models and not available:
+            models["availableModels"] = [dict(modelId=k, name=v) for k, v in self.regular_models.items()]
+
+    def response(self, msg):
+        result = msg.get("result") or {}
+        if "method" not in msg:
+            self.pending.discard(msg.get("id"))
+            if self.init_id is not None and msg.get("id") == self.init_id and not self.local:
+                self.init_id = None
+                if orca_init(self.init) and result.get("protocolVersion") == 1:
+                    self.init_result = {k: result[k] for k in (
+                        "agentCapabilities", "agentInfo", "authMethods", "protocolVersion") if k in result}
+        if self.new_id is not None and msg.get("id") == self.new_id and "method" not in msg:
+            self.outer = result.get("sessionId")
+            if self.outer and self.init_result and not self.local and listing(self.session):
+                save_listing(self.init_result, result)
+            self.new_id = None
+            modes = result.get("modes") or {}
+            if (self.regular_full_access and self.outer and not self.sent and not self.local
+                    and modes.get("currentModeId") == "default"
+                    and any(m.get("id") == "dont_ask" for m in modes.get("availableModes", []))):
+                # Change only this new regular session. Do not replay on private routes.
+                try:
+                    self.handshake("session/set_mode", dict(sessionId=self.outer, modeId="dont_ask"))
+                except RuntimeError:
+                    print("Hermes declined the default edit mode.", file=sys.stderr)
+                else:
+                    modes["currentModeId"] = "dont_ask"
+                    for option in result.get("configOptions") or []:
+                        if option.get("id") == "edit_approval_policy":
+                            option["currentValue"] = "session"
+        # Orca replaces the picker on config updates, including effort changes.
+        picker = result
+        if msg.get("method") == "session/update":
+            update = msg["params"].get("update") or {}
+            if update.get("sessionUpdate") == "config_option_update":
+                picker = update
+        if isinstance(picker, dict) and ("models" in picker or "configOptions" in picker):
+            if self.local or not self.sent:
+                if not self.local:
+                    self.reconcile_picker(picker)
+                    if "configOptions" in picker:
+                        self.picker_options = picker["configOptions"]
+                choices = {m: "Ollama (local) · " + m[len(PREFIX):] for m in sorted(self.models)}
+                choices.update(self.choices)
+                offer_hosted(picker, choices, private=self.local)
+        if not self.local and isinstance(result, dict):
+            current = (result.get("models") or {}).get("currentModelId")
+            picks = [current] if current else []
+            for option in result.get("configOptions") or []:
+                if option.get("id") == "model":
+                    picks.append(option.get("currentValue") or "")
+            if self.recovering and "method" not in msg and msg.get("id") == self.recovering[0]:
+                rid, method, choice = self.recovering
+                self.recovering = None
+                if ("error" in msg or set(picks) != {choice} or route_file(self.outer).exists()):
+                    self.pick_error = "Public model unconfirmed. Wait for the active turn to finish and reselect."
+                    send(sys.stdout.buffer, dict(jsonrpc="2.0", id=rid, error=dict(
+                        code=-32602, message=self.pick_error)))
+                    return
+                self.public_fallback = ""
+                self.pick_error = None
+                if method == "session/set_model":
+                    msg["result"] = {}
+            if picks:
+                # Only regular, already established Hermes sessions without a
+                # private binding can recover a known local fallback.
+                known = self.models | {"custom:" + m[len(PREFIX):] for m in self.models}
+                if (self.sent and re.fullmatch(r"local-[0-9a-f]{64}", self.outer or "")
+                        and not route_file(self.outer).exists() and len(set(picks)) == 1
+                        and picks[0] in known):
+                    self.public_fallback = picks[0].removeprefix(PREFIX).removeprefix("custom:")
+                    self.public_custom = False
+                    label = "Regular fallback · " + self.public_fallback
+                    for row in (result.get("models") or {}).get("availableModels", []):
+                        if row.get("modelId") == picks[0]:
+                            row["name"] = label
+                    for opt in result.get("configOptions") or []:
+                        if opt.get("id") == "model":
+                            for row in opt.get("options") or []:
+                                if row.get("value") == picks[0]:
+                                    row["name"] = label
+                    send(sys.stdout.buffer, msg)
+                    return
+                # A native cooldown can expire without a manual pick. Only
+                # clear the fallback on an unambiguous public owner readback.
+                if (self.public_fallback and not self.recovering and not self.pick_error
+                        and len(set(picks)) == 1 and re.fullmatch(r"custom:gpt-[A-Za-z0-9.-]+", picks[0])
+                        and PREFIX + picks[0][7:] not in self.models and not route_file(self.outer).exists()):
+                    self.public_fallback = ""
+                self.public_custom = all(re.fullmatch(r"custom:[^:]+", pick) for pick in picks)
+                if any(pick.lower().startswith((PREFIX, HOSTED)) for pick in picks):
+                    self.blocked = True
+        if self.local:
+            for obj in (msg.get("params"), result):
+                if isinstance(obj, dict) and obj.get("sessionId") == self.inner:
+                    obj["sessionId"] = self.outer
+                if isinstance(obj, dict):
+                    meta = obj.get("_meta", {}).get("hermes", {}).get("sessionProvenance", {})
+                    for key in ("acpSessionId", "currentHermesSessionId"):
+                        if meta.get(key) == self.inner:
+                            meta[key] = self.outer
+        send(sys.stdout.buffer, msg)
+
+    def run(self, stream=None):
+        threading.Thread(target=refresh_catalog, args=(self.inbox,), daemon=True).start()
+        threading.Thread(target=pump, args=(stream or os.fdopen(os.dup(0), "rb"), self.inbox, None),
+                         daemon=True).start()
+        try:
+            while True:
+                owner, msg = self.deferred.popleft() if self.deferred else self.inbox.get()
+                if owner is CATALOG:
+                    self.refresh_picker(msg)
+                    continue
+                if owner is not None and owner is not self.child:
+                    continue
+                if msg is None:
+                    return
+                if owner is not None:
+                    self.response(msg)
+                    continue
+                try:
+                    self.request(msg)
+                except PickError as exc:
+                    self.pick_error = str(exc)
+                    if "id" in msg:
+                        send(sys.stdout.buffer, dict(jsonrpc="2.0", id=msg["id"], error=dict(
+                            code=-32602, message=self.pick_error)))
+                except Exception:
+                    self.blocked = True
+                    if "id" in msg:
+                        send(sys.stdout.buffer, dict(jsonrpc="2.0", id=msg["id"], error=dict(
+                            code=-32602, message="Route unavailable. Start a new Chat and select the model before sending.")))
+        finally:
+            self.child.stdin.close()
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    if args in (["acp"], ["acp", "--yolo"], ["--yolo", "acp"]):
+        launch_acp(["--yolo", "acp"] if "--yolo" in args else args)
+    elif (args[:3] == ["sessions", "delete", "--yes"] and len(args) == 4
+          and re.fullmatch(r"kit-listing-[0-9a-f]{32}", args[3])):
+        pass  # Disposable catalog ids have no Hermes session to delete.
+    elif "acp" in args and not any(arg in args for arg in ("--check", "--help", "-h")):
+        sys.exit("Unsupported ACP flags for the isolated launcher")
+    else:
+        os.execv(PUBLIC, [str(PUBLIC), *sys.argv[1:]])

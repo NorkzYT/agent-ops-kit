@@ -27,7 +27,7 @@ list includes):
      library is only read and data/knowledge is not touched;
   2. build bounded evidence: path metadata plus a sanitized excerpt
      (--excerpt-chars, default 3000, hard cap 12000) — never the whole book;
-  3. privacy gate (fail-closed, model-router detectors + hermes/knowledge-private.txt):
+  3. privacy gate (fail-closed, private_data_scan.py + hermes/knowledge-private.txt):
      paths in knowledge-private.txt are classified by the local model only, or
      skipped. Book-library exemption: when BOOKS_ROOT is the operator's book
      library ($KNOWLEDGE_LIBRARY_EXEMPT_ROOT, default /mnt/books) and the
@@ -36,7 +36,7 @@ list includes):
      the report says the exemption was used. Without the exemption a private
      source is classified locally or skipped, and a private excerpt with clean
      metadata goes to the cloud as metadata only. The exemption lives only in
-     this script; the model-router plugin and its detectors are unchanged;
+     this script;
   4. ask the configured classifier (CLIProxyAPI `gpt-6.1-terra` at reasoning
      effort `medium` by default — --model/--effort, KNOWLEDGE_CLASSIFY_MODEL/
      KNOWLEDGE_CLASSIFY_EFFORT, make MODEL=/EFFORT= — or the local Ollama model,
@@ -554,7 +554,7 @@ def build_metadata(rel: str, src: Path, staged: Staged, title: str) -> Dict[str,
 
 
 # --------------------------------------------------------------------------- #
-# Privacy gate (fail-closed): the model-router plugin's deterministic detectors
+# Privacy gate (fail-closed): deterministic detectors in private_data_scan.py
 # --------------------------------------------------------------------------- #
 _privacy_mod = None
 
@@ -562,7 +562,7 @@ _privacy_mod = None
 def privacy_module():
     global _privacy_mod
     if _privacy_mod is None:
-        path = ROOT / "hermes" / "plugins" / "model-router" / "privacy.py"
+        path = ROOT / "scripts" / "private_data_scan.py"
         spec = importlib.util.spec_from_file_location("knowledge_classify_privacy", path)
         mod = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = mod      # dataclasses resolve their module by name

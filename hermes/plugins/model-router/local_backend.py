@@ -1,14 +1,13 @@
-"""Local inference backend + provider-shaped responses for short-circuiting.
+"""Local inference client + provider-shaped refusals for short-circuiting.
 
-The privacy middleware short-circuits the cloud provider by *returning* an
-object shaped like an OpenAI ChatCompletion (``.choices[0].message.content``,
-``.model``, ``.usage``). Hermes reads those attributes downstream, so a plain
-dict will not do — we build lightweight namespace objects.
+The execution middleware refuses a request by *returning* an object shaped like
+an OpenAI ChatCompletion (``.choices[0].message.content``, ``.model``,
+``.usage``). Hermes reads those attributes downstream, so a plain dict will not
+do — we build lightweight namespace objects.
 
 ``LocalBackend`` talks to a local OpenAI-compatible endpoint (Ollama's
 ``/v1/chat/completions``) using only the standard library, so the plugin adds
-no dependencies. Any failure raises :class:`LocalUnavailable`; the caller turns
-that into a refusal — private traffic never falls back to a cloud provider.
+no dependencies. Any failure raises :class:`LocalUnavailable`.
 """
 
 from __future__ import annotations
@@ -49,7 +48,7 @@ def is_local_endpoint(url: str) -> bool:
     link-local, ``localhost``, a single-label host or a private-zone suffix.
 
     Decided from the URL text alone (no DNS), so a public hostname is never
-    treated as local. Private traffic and the specialist classifier refuse a
+    treated as local. The specialist classifier refuses a
     non-local endpoint instead of sending to it.
     """
     try:
@@ -85,20 +84,18 @@ def make_response(content: str, *, model: str, finish_reason: str = "stop") -> S
 
 
 DEFAULT_REFUSAL = (
-    "This request was kept local (it was marked #privacy, or the privacy guard "
-    "could not prove it public) and no local model is available to handle it, so "
-    "it was not sent to any cloud provider. Connect a local Ollama chat model (see "
-    "docs/model-routing.md), or resend without #privacy to use the cloud."
+    "This request was not sent: a model-router check failed. Retry, or check "
+    "`make router-logs` (docs/model-routing.md)."
 )
 
 
 def refusal_response(model: str = "model-router/refusal", *, reason: str = "", text: str = "") -> SimpleNamespace:
-    """A fail-closed refusal. Never contains the private content, only a label.
+    """A typed refusal. Never contains request content, only a label.
 
     Terminal ``finish_reason="stop"``, never ``content_filter``: Hermes treats an
     HTTP-200 ``content_filter`` as a provider safety refusal and answers it by
     activating the configured fallback chain (``handle_content_policy_refusal``),
-    which moves a private session onto a cloud provider. The router's refusal is
+    which would resend the refused request elsewhere. The router's refusal is
     a final answer; it is typed by ``_model_router_refusal`` and the model label.
     """
     body = text or DEFAULT_REFUSAL
@@ -111,7 +108,7 @@ def refusal_response(model: str = "model-router/refusal", *, reason: str = "", t
 
 
 # No proxy handler: an http_proxy/https_proxy in the gateway environment must
-# never relay a private payload off the host.
+# never relay a local payload off the host.
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -172,53 +169,6 @@ class LocalBackend:
         return make_response(text, model=data.get("model") or self.model)
 
 
-# Private-turn request policy. Measured on the Ollama host (0.34.0, Oct 2026,
-# qwen3.5:27b): prefill ~200 tok/s, decode ~12 tok/s, served context 65536.
-# Without these fields the thinking models spend the turn on ``message.reasoning``
-# (slow, and an empty ``content`` once the output limit or timeout hits).
-# Ollama's /v1 endpoint honours top-level ``reasoning_effort: "none"``; a
-# top-level ``think: false`` is ignored there, so it is not sent.
-PRIVATE_MAX_TOKENS = 2048       # answer cap; thinking is off, so this is visible text
-PRIVATE_MIN_TOKENS = 512        # floor when the history nearly fills the context
-PRIVATE_CONTEXT_TOKENS = 65536  # served num_ctx (OLLAMA_CONTEXT_LENGTH on the host)
-PRIVATE_TIMEOUT_CAP = 600.0     # total seconds for the whole local chain
-_PREFILL_TPS = 150.0            # below measured, so the budget errs long
-_DECODE_TPS = 10.0
-_CONTEXT_MARGIN = 256
-
-
-def estimate_prompt_tokens(messages: Sequence[Any]) -> int:
-    """Conservative token estimate (~3 chars/token over the JSON) — errs high."""
-    try:
-        chars = len(json.dumps(list(messages), ensure_ascii=False, default=str))
-    except (TypeError, ValueError):
-        chars = sum(len(str(m)) for m in messages)
-    return chars // 3 + 1
-
-
-def private_chat_policy(
-    messages: Sequence[Any],
-    *,
-    context_tokens: int = PRIVATE_CONTEXT_TOKENS,
-    base_timeout: float = 60.0,
-) -> Tuple[Dict[str, Any], float]:
-    """Request options and total time budget for a private local turn.
-
-    ``max_tokens`` fits the room the history leaves in the served context
-    (between the floor and cap); the budget is ``base_timeout`` (model load,
-    queueing) plus estimated prefill and worst-case decode, capped. Returns
-    ``(options, budget_seconds)``.
-    """
-    context_tokens = max(int(context_tokens or PRIVATE_CONTEXT_TOKENS), 2 * PRIVATE_MIN_TOKENS)
-    prompt = estimate_prompt_tokens(messages)
-    room = context_tokens - prompt - _CONTEXT_MARGIN
-    max_tokens = max(PRIVATE_MIN_TOKENS, min(PRIVATE_MAX_TOKENS, room))
-    base = max(float(base_timeout or 0), 1.0)
-    budget = base + min(prompt, context_tokens) / _PREFILL_TPS + max_tokens / _DECODE_TPS
-    budget = min(PRIVATE_TIMEOUT_CAP, max(base, budget))
-    return {"reasoning_effort": "none", "max_tokens": max_tokens}, budget
-
-
 # Endpoint-level failures: the fallback model lives on the same endpoint, so
 # trying it cannot help.
 _STOP_KINDS = ("config", "connect")
@@ -263,16 +213,3 @@ def run_local_chain(
             if getattr(exc, "kind", "") in _STOP_KINDS:
                 break
     raise last or LocalUnavailable("local budget exhausted", "timeout")
-
-
-def messages_from_request(request: Any) -> List[Dict[str, Any]]:
-    """Extract chat messages for the local backend from a provider request."""
-    if isinstance(request, dict):
-        msgs = request.get("messages")
-        if isinstance(msgs, list) and msgs:
-            return [m for m in msgs if isinstance(m, dict)]
-        # Responses API shape: synthesize a single user turn from flattened text.
-    from .privacy import extract_texts
-
-    texts = extract_texts(request)
-    return [{"role": "user", "content": "\n".join(texts)}] if texts else [{"role": "user", "content": ""}]

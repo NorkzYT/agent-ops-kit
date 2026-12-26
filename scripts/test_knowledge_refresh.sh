@@ -113,7 +113,9 @@ grep -q '/learn is not needed' <<<"$out" && ok "no /learn when nothing changed" 
 printf 'mine\n' > "$kroot/beta/stale.md"; printf 'mine\n' > "$hh/profiles/beta/knowledge/own.md"
 chmod u+w "$books/text/Series A"; printf 'vol 3\n' > "$books/text/Series A/vol 3.txt"; chmod a-w "$books/text/Series A"
 before="$(chmod -R u+w "$books"; lib_hash; chmod -R a-w "$books")"
-out="$(run beta)"; rc=$?
+out="$(KIT_LEARN_NEXT=1 run beta)"; rc=$?
+grep -q "combined update" <<<"$out" && ! grep -q "NOT run automatically" <<<"$out" \
+  && ok "combined update shows the correct next step" || bad "incorrect combined update instructions"
 [[ $rc -eq 0 ]] && row beta updated && ! grep -q '^alpha ' <<<"$out" && ok "NAME=beta refreshes only beta" || bad "single refresh wrong ($rc): $out"
 grep -qE '^Missing manifest sources \(0\)' <<<"$out" && ok "missing list scoped to the selection" || bad "missing not scoped"
 [[ -f "$hh/profiles/beta/knowledge/Series A/vol 3.txt" ]] && ok "new book synced" || bad "new book not synced"

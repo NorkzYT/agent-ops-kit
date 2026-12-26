@@ -99,7 +99,7 @@ def summary(trace: dict, s=None) -> str:
     source = {"attachment": "attachment-derived", "sender": "typed"}.get(trace.get("task_source"), "-")
     classifier = str(trace.get("classifier"))
     lines = [s.head("--- summary ---"),
-             f"task {trace.get('task', '-')}  source {source}  privacy {trace.get('privacy')}"
+             f"task {trace.get('task', '-')}  source {source}"
              f"  tier {trace.get('tier')}  classifier "
              + (s.warn(classifier) if classifier.startswith("error") or classifier == "unconfigured" else classifier)]
     routes = trace.get("routes") or []

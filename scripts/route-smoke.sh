@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # route-smoke.sh — read-only smoke test for the model-router design.
 #
-# Proves, without touching the live gateway and without sending any private
-# data anywhere:
+# Proves, without touching the live gateway and without sending any
+# prompt anywhere:
 #   1. both proxies are reachable and expose the expected model tiers;
 #   2. every complexity tier resolves to a LIVE-available model: GPT tiers to an
 #      eligible id (6.1+, Terra or higher) with no fallback (a missing eligible
 #      model fails the smoke instead of degrading); coding tiers (opus/fable)
 #      degrade as before;
-#   3. the plugin unit + zero-egress canary suite passes.
+#   3. the plugin unit suite passes.
 #
 # Usage: bash scripts/route-smoke.sh   (needs .env for the CLIProxy key)
 set -euo pipefail
@@ -83,7 +83,7 @@ assert degraded is None, "a missing Astra must refuse, not fall back"
 sys.exit(0 if ok else 1)
 PY
 
-log "running plugin unit + zero-egress canary suite"
+log "running plugin unit suite"
 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 
 log "route-smoke OK"

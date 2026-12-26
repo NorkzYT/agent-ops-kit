@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Android · Live</title>
+<style>
+*{box-sizing:border-box}
+body{background:#101418;color:#ebf0f4;font:14px system-ui,sans-serif;margin:0;height:100dvh;display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+header,nav{display:flex;gap:8px;align-items:center;justify-content:center;padding:10px;background:#181e24}
+header{justify-content:space-between;font-size:13px}
+#status{color:#ffd583;font-size:12px}
+#status.live{color:#83e5b1}
+main{display:flex;align-items:center;justify-content:center;overflow:hidden;padding:6px}
+img{max-height:100%;max-width:100%;min-width:0;min-height:0;touch-action:none;cursor:pointer;user-select:none}
+button{background:#283039;color:inherit;border:1px solid #3d464f;font:inherit;padding:8px 10px;border-radius:7px;cursor:pointer}
+button:hover,button:focus-visible{background:#37424b}
+button:active{background:#425962}
+nav{flex-wrap:wrap}
+</style>
+<header><strong>Android</strong><span role="status" id="status">Connecting…</span><button id="pause">Pause</button></header>
+<main><img alt="Emulator display" draggable="false" hidden></main>
+<nav aria-label="Android controls"><button data-key="back">Back</button><button data-key="home">Home</button><button data-key="recent">Recent</button><button data-key="wake">Wake</button></nav>
+<script>
+const token = location.hash.slice(1) || sessionStorage.getItem('panel')
+history.replaceState(null, '', '/')
+if (token) sessionStorage.setItem('panel',token)
+const screenImage = document.querySelector('img'), statusLine = document.querySelector('#status')
+const pause = document.querySelector('#pause')
+let paused=false, start=null, width=0, height=0, frames=0, sent=0, failed=false
+const request = (path,body) => fetch(path,{method:'POST',headers:{Authorization:'Bearer '+token},body,cache:'no-store',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(10000)})
+// Orca may keep the viewer in a background tab while the operator works in chat.
+setInterval(()=>{
+  if(token && (document.hidden || paused)) request('/keepalive').catch(()=>{})
+},60000)
+function statusText(text,live=false){
+  statusLine.textContent=text
+  statusLine.className=live?'live':''
+}
+pause.onclick=()=>{
+  paused=!paused
+  pause.textContent=paused?'Resume':'Pause'
+  screenImage.hidden=true
+  statusText(paused?'Paused':'Connecting…')
+}
+async function receive(){
+  if(paused || document.hidden) return setTimeout(receive,400)
+  try{
+    const response=await request('/frame')
+    if(!response.ok) throw Error()
+    width=Number(response.headers.get('X-Width'))
+    height=Number(response.headers.get('X-Height'))
+    const url=URL.createObjectURL(await response.blob()), old=screenImage.src
+    screenImage.src=url
+    if(old) URL.revokeObjectURL(old)
+    await screenImage.decode()
+    frames++
+    screenImage.hidden=paused
+    if(!paused && !failed) statusText('● Live',true)
+  }catch{
+    if(!paused) statusText('Reconnecting…')
+    screenImage.hidden=true
+    return setTimeout(receive,1200)
+  }
+  receive()
+}
+async function send(action){
+  if(paused || screenImage.hidden) return
+  try{
+    const response=await request('/input',JSON.stringify(action))
+    if(!response.ok) throw Error()
+    sent++
+    failed=false
+    statusText('● Live',true)
+  }catch{
+    failed=true
+    statusText('Input unconfirmed')
+  }
+}
+function point(e){
+  const box=screenImage.getBoundingClientRect()
+  const scale=(x,n)=>Math.max(0,Math.min(n-1,Math.floor(x*n)))
+  return [scale((e.clientX-box.left)/box.width,width),scale((e.clientY-box.top)/box.height,height)]
+}
+screenImage.onpointerdown=e=>{
+  if(e.button!==0 || !e.isPrimary) return
+  screenImage.setPointerCapture(e.pointerId)
+  start={xy:point(e),time:performance.now()}
+}
+screenImage.onpointercancel=()=>{start=null}
+screenImage.onpointerup=e=>{
+  if(!start || !e.isPrimary) return
+  const [x,y]=start.xy, [a,b]=point(e), duration=Math.round(performance.now()-start.time)
+  start=null
+  if(Math.hypot(x-a,y-b)<15 && duration<450) send(['tap',x,y])
+  else send(['swipe',x,y,a,b,Math.min(2000,Math.max(duration,90))])
+}
+for(const button of document.querySelectorAll('[data-key]')) button.onclick=()=>send([button.dataset.key])
+receive()
+</script>
+</html>

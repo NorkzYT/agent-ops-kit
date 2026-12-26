@@ -106,5 +106,4 @@ ready-made recipes and `docs/profiles-and-teams.md` for the walkthrough.
 | `martial-arts` | Grappling technique study, conditioning and injury-aware progression |
 | `survival` | Lawful, low-risk preparedness and emergency guidance |
 | `philosophy` | Philosophy, mental models and decision reflection |
-| `windows-operator` | Computer-use worker that runs inside the Windows VM |
 | `_template` | Copy this to start a new specialist (support, legal, ...) |

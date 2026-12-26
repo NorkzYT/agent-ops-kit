@@ -58,7 +58,7 @@ def model_after(out, request):
 
 
 def make_router(**settings):
-    base = dict(complexity_routing=True, privacy_routing=True,
+    base = dict(complexity_routing=True,
                 ollama_base_url="", ollama_model="")
     base.update(settings)
     return router_mod.Router(config_mod.RouterSettings(**base))
@@ -496,13 +496,24 @@ class TestCoreWireContract(unittest.TestCase):
         inbound = self._read("gateway/run_inbound.py")
         self.assertIn('\\n\\n[New message]\\n', inbound)
         self.assertIn('[Triggering message id: `', inbound)
-        self.assertIn('[Replying to', inbound)
+        # Newer Hermes splits the same wire templates into imported helpers.
+        replies = inbound
+        if 'from gateway.inbound_reply_context import reply_pointer' in inbound:
+            self.assertIn("reply_pointer(str(reply_text)", inbound)
+            replies = self._read("gateway/inbound_reply_context.py")
+        self.assertIn('[Replying to', replies)
+        if "from gateway.run_inbound_transcription import GatewayInboundTranscriptionMixin" in inbound:
+            inbound = self._read("gateway/run_inbound_transcription.py")
         self.assertIn("(The user sent a message with no text content)", inbound)
         memory = self._read("agent/memory_manager.py")
+        if "from agent.memory_context import" in memory:
+            memory = self._read("agent/memory_context.py")
         self.assertIn("<memory-context>", memory)
         refs = self._read("agent/context_references.py")
         self.assertIn("--- Attached Context ---", refs)
         prompt = self._read("agent/prompt_builder.py")
+        if "from session_rules.turns import STEER_MARKER_CLOSE" in prompt:
+            prompt = self._read("session_rules/turns.py")
         self.assertIn("[OUT-OF-BAND USER MESSAGE", prompt)
         self.assertIn("[/OUT-OF-BAND USER MESSAGE]", prompt)
 
@@ -604,6 +615,25 @@ class TestAbsoluteLifetime(unittest.TestCase):
 
 
 class TestEffortTransport(unittest.TestCase):
+    def test_long_goal_does_not_grant_astra_or_override_low(self):
+        request = chat_req(("user", LONG_ARCH_TEXT), model="gpt-6.3-astra", reasoning_effort="low")
+        result = route(make_router(), request)["request"]
+        self.assertFalse(result["model"].endswith("-astra"))
+        self.assertEqual(result["reasoning_effort"], "low")
+
+    def test_low_cap_wins_over_conflicting_effort_even_with_astra(self):
+        for field in ("reasoning_effort", "reasoning", "extra_body"):
+            with self.subTest(field=field):
+                req = chat_req(("user", "#astra\n" + LONG_ARCH_TEXT),
+                               reasoning_effort="low" if field == "reasoning_effort" else "high",
+                               reasoning={"effort": "low" if field == "reasoning" else "high"},
+                               extra_body={"reasoning": {"effort": "low" if field == "extra_body" else "high"}})
+                result = route(make_router(), req)["request"]
+                self.assertTrue(result["model"].endswith("-astra"))
+                self.assertEqual(result["reasoning_effort"], "low")
+                self.assertEqual(result["reasoning"]["effort"], "low")
+                self.assertEqual(result["extra_body"]["reasoning"]["effort"], "low")
+
     def test_chat_completions_effort_fields_rewritten_consistently(self):
         req = chat_req(("user", "What is running?"),
                        reasoning_effort="high",
@@ -784,7 +814,7 @@ class TestCompatibility(unittest.TestCase):
     def test_old_settings_shape_still_works(self):
         # Pre-upgrade config: none of the new knobs present.
         settings = config_mod.RouterSettings(
-            complexity_routing=True, privacy_routing=True,
+            complexity_routing=True,
             ollama_base_url="", ollama_model="")
         self.assertEqual(settings.astra_policy, "task")
         self.assertTrue(settings.effort_routing)
@@ -979,23 +1009,6 @@ class TestForcedCodingControl(unittest.TestCase):
         self.assertEqual(spy.calls, 0)
         self.assertTrue(getattr(resp, "_model_router_refusal", False))
 
-    # ---- privacy stays the higher priority --------------------------------
-    def test_privacy_precedes_forced_coding(self):
-        r = make_router()  # no local backend configured -> private refuses
-        req = {"model": "fable", "messages": [
-            {"role": "user", "content": "#opus\nreview this #privacy internal note"}]}
-        spy = _Spy()
-        resp = r.on_llm_execution(request=req, next_call=spy, session_id="pf",
-                                  api_request_id="", base_url=CODE_URL, model="fable")
-        self.assertEqual(spy.calls, 0, "private forced-coding must never reach the cloud coding proxy")
-        self.assertTrue(getattr(resp, "_model_router_refusal", False))
-
-    def test_privacy_line_may_precede_the_control_line(self):
-        task = task_intent.task_from_text("#privacy\n#opus\nfix the parser")
-        self.assertEqual(task.forced_coding, "opus")
-        self.assertIn("#privacy", task.visible)
-        self.assertTrue(task_intent.task_from_text("#privacy\n#max\nplan it").authorized_max)
-
     # ---- no state bleed ---------------------------------------------------
     def test_forced_coding_does_not_bleed_to_next_task(self):
         r = make_router()
@@ -1053,7 +1066,7 @@ class TestCodingEffort(unittest.TestCase):
     """Task-based Claude effort on the coding seam (claude-max-proxy): medium for
     routine/ordinary code, high for complex code, xhigh only for unusually hard
     debugging/architecture, max only with an explicit #max/#astra line. The GPT
-    seam, privacy routing and local (Ollama) models are unaffected."""
+    seam and local (Ollama) models are unaffected."""
 
     ROUTINE = "fix the typo in the README heading"
     COMPLEX = ("migrate the schema and refactor the loader; the backfill must not lose rows, "
@@ -1100,6 +1113,18 @@ class TestCodingEffort(unittest.TestCase):
                     base_url=CODE_URL, session_id="cc2")
         self.assertEqual(out["request"]["reasoning_effort"], "high")
 
+    def test_medium_coding_cap_survives_explicit_model_and_effort_requests(self):
+        router = make_router(coding_effort_ceiling="medium")
+        for tag in ("", "#opus", "#fable", "#max", "#astra"):
+            with self.subTest(tag=tag):
+                req = self._coding(f"{tag}\n{self.HARD_DEBUG}",
+                                   extra_body={"reasoning": {"effort": "max"}})
+                out = route(router, req, base_url=CODE_URL, session_id=f"cap{tag}", rid=f"cap{tag}")
+                self.assertEqual(out["request"]["reasoning_effort"], "medium")
+                self.assertEqual(out["request"]["extra_body"]["reasoning"]["effort"], "medium")
+                if tag in ("#opus", "#fable"):
+                    self.assertEqual(out["request"]["model"], tag[1:])
+
     def test_max_only_with_explicit_authorization(self):
         r = make_router()
         out = route(r, self._coding(f"#max\n{self.HARD_DEBUG}"), base_url=CODE_URL, session_id="cm1")
@@ -1145,7 +1170,7 @@ class TestCodingEffort(unittest.TestCase):
         out = route(r, self._coding(self.HARD_DEBUG), base_url=CODE_URL, session_id="ko2")
         self.assertEqual((out["request"]["model"], out["request"]["reasoning_effort"]), ("fable", "high"))
 
-    # ---- isolation: GPT seam, local models, privacy -----------------------
+    # ---- isolation: GPT seam, local models -----------------------
     def test_gpt_seam_effort_unchanged(self):
         r = make_router()
         out = route(r, chat_req(("user", self.HARD_DEBUG), reasoning_effort="high"), session_id="g1")
@@ -1163,16 +1188,6 @@ class TestCodingEffort(unittest.TestCase):
                    "messages": [{"role": "user", "content": self.HARD_DEBUG}]}
             self.assertIsNone(route(make_router(), req, base_url="http://127.0.0.1:11434/v1",
                                     session_id="lo"), model)
-
-    def test_private_coding_still_never_reaches_cloud(self):
-        r = make_router()
-        out = route(r, self._coding(f"#privacy\n{self.HARD_DEBUG}"), base_url=CODE_URL,
-                    session_id="pv", rid="pv1")
-        spy = _Spy()
-        resp = r.on_llm_execution(request=out["request"], next_call=spy, session_id="pv",
-                                  api_request_id="pv1", base_url=CODE_URL, model="fable")
-        self.assertEqual(spy.calls, 0)
-        self.assertTrue(getattr(resp, "_model_router_refusal", False))
 
     def test_routed_effort_reaches_the_coding_provider(self):
         r = make_router()
@@ -1229,7 +1244,6 @@ class TestSolControl(unittest.TestCase):
     def test_parser_leading_standalone_only(self):
         self.assertTrue(task_intent.task_from_text("#sol\nwhat is running?").forced_sol)
         self.assertTrue(task_intent.task_from_text("  #SOL  \nwork").forced_sol)
-        self.assertTrue(task_intent.task_from_text("#privacy\n#sol\nwork").forced_sol)
         for content in ("please #sol this", "#sol please", "> #sol\nwork",
                         "```\n#sol\n```\nis it done?", "hello\n#sol"):
             task = task_intent.task_from_text(content)
@@ -1323,6 +1337,78 @@ class TestSolControl(unittest.TestCase):
         out = route(make_router(), {"model": "opus", "messages": [
             {"role": "user", "content": "#sol\nwrite the helper"}]}, base_url=CODE_URL, session_id="cs")
         self.assertEqual(out["request"]["model"], "fable")
+
+
+class TestVerificationPolicy(unittest.TestCase):
+    def setUp(self):
+        self.r = make_router(failure_escalation=True, coding_effort_ceiling="medium")
+
+    def pick(self, text="migration concurrency " * 350, effort="high", model="gpt-6.3-astra",
+             session="s1", turn="turn-1"):
+        req = chat_req(("user", text), model=model, reasoning_effort=effort)
+        out = self.r.on_llm_request(request=req, session_id=session, turn_id=turn,
+                                    api_request_id="synthetic", base_url=GPT_URL)
+        result = out["request"] if out else req
+        return result["model"], result["reasoning_effort"]
+
+    def test_default_and_manual_control(self):
+        self.assertTrue(config_mod.load_settings(lambda k, d: True if k == "failure_escalation" else d).failure_escalation)
+        self.assertEqual(self.pick(), ("gpt-6.1-terra", "medium"))
+        self.assertEqual(self.pick("Status?"), ("gpt-6.1-terra", "low"))
+        self.assertEqual(self.pick("#sol\nDebug migration concurrency"), ("gpt-6.2-sol", "medium"))
+        self.assertEqual(self.pick("#astra\nFix the regression"), ("gpt-6.2-astra", "medium"))
+        self.assertEqual(self.pick("#max\nFix the regression"), ("gpt-6.2-astra", "high"))
+        self.assertEqual(self.pick("#max\nFix the regression", effort="low"), ("gpt-6.2-astra", "low"))
+        self.assertEqual(self.pick("#pin\nApply changes", model="gpt-6.1-sol"), ("gpt-6.1-sol", "high"))
+        self.assertEqual(self.pick("#pin\nStatus?", effort="medium", model="gpt-6.2-sol"), ("gpt-6.2-sol", "medium"))
+        self.assertEqual(self.pick("#pin\nApply changes"), ("gpt-6.1-terra", "medium"))
+
+    def check_run(self, code=1, cmd="go test ./...", **kwargs):
+        self.r.attempts.observe(session_id="s1", turn_id="turn-1", tool_name="terminal",
+                                args={"command": cmd, **kwargs}, status="error" if code else "ok",
+                                result={"exit_code": code})
+
+    def repair(self):
+        self.r.attempts.observe(session_id="s1", turn_id="turn-1", tool_name="patch", status="ok")
+
+    def test_repeated_failure_after_edit_then_verified_success(self):
+        self.check_run()
+        self.assertEqual(self.pick(), ("gpt-6.1-terra", "high"))
+        self.assertEqual(self.pick(session="s2"), ("gpt-6.1-terra", "medium"))
+        self.assertEqual(self.pick(turn="other"), ("gpt-6.1-terra", "medium"))
+        self.assertEqual(self.pick(effort="medium"), ("gpt-6.1-terra", "medium"))
+        self.check_run()
+        self.assertEqual(self.pick(), ("gpt-6.1-terra", "high"))
+        self.repair()
+        self.check_run()
+        self.assertEqual(self.pick(), ("gpt-6.2-sol", "medium"))
+        self.repair()
+        self.check_run()
+        self.assertEqual(self.pick(), ("gpt-6.2-sol", "high"))
+        self.check_run(0)
+        self.assertEqual(self.pick(), ("gpt-6.1-terra", "medium"))
+
+    def test_no_escalation_from_incidental_errors_and_no_poll_renewal(self):
+        self.check_run(127)
+        self.check_run(background=True)
+        self.check_run(cmd="git status")
+        self.check_run(cmd="pytest || echo failed")
+        self.assertEqual(self.pick(), ("gpt-6.1-terra", "medium"))
+        for _ in range(6):
+            self.check_run()
+            self.assertEqual(self.pick(), ("gpt-6.1-terra", "high"))
+        self.check_run()
+        self.assertEqual(self.pick(), ("gpt-6.1-terra", "medium"))
+
+    def test_worker_and_responses_ceiling(self):
+        self.check_run()
+        req = responses_req("Fix concurrent migrations", reasoning={"effort": "low"}, model="gpt-6.3-astra")
+        result = route(self.r, req, api_mode="responses")["request"]
+        self.assertEqual(result["reasoning"]["effort"], "low")
+        req = chat_req(("user", LONG_ARCH_TEXT), model="opus", reasoning_effort="high")
+        result = route(self.r, req, base_url=CODE_URL)["request"]
+        self.assertEqual(result["model"], "opus")
+        self.assertEqual(result["reasoning_effort"], "medium")
 
 
 if __name__ == "__main__":

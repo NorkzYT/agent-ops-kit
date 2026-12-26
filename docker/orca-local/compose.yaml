@@ -1,0 +1,164 @@
+name: orca-hermes-local
+
+x-image: &image ghcr.io/plastic-labs/honcho:v3.8.0@sha256:4ceff9c31676929e13bd88b880b5244c7d396e52b08a39147bc427126340d609
+x-honcho: &honcho
+  image: *image
+  restart: unless-stopped
+  networks: [private]
+  volumes:
+    - ./tokens:/tokens:ro
+    - ./entrypoint.sh:/entrypoint.sh:ro
+  environment:
+    DB_CONNECTION_URI: postgresql+psycopg://postgres:${DB_PASSWORD:?}@db:5432/postgres
+    CACHE_URL: redis://cache:6379/0?suppress=true
+    CACHE_ENABLED: "true"
+    AUTH_USE_AUTH: "false"
+    VECTOR_STORE_TYPE: pgvector
+    HONCHO_CONFIG_TOML_DISABLED: "1"
+    PYTHON_DOTENV_DISABLED: "1"
+    TIKTOKEN_CACHE_DIR: /tokens
+    TELEMETRY_ENABLED: "false"
+    SENTRY_ENABLED: "false"
+    METRICS_ENABLED: "false"
+    COLLECT_METRICS_LOCAL: "false"
+    TRACE_VIEWER_ENABLED: "false"
+    EXPERIMENTAL_AUTO_WORKSPACES_ENABLED: "false"
+    ORGANIZER_MODEL_ENABLED: "false"
+    LLM_OPENAI_API_KEY: ollama-local-no-key
+    LLM_OPENAI_BASE_URL: http://relay:11434/v1
+    DERIVER_MODEL_CONFIG__STRUCTURED_OUTPUT_MODE: json_object
+    EMBED_MESSAGES: "true"
+    EMBEDDING_MODEL_CONFIG__TRANSPORT: openai
+    EMBEDDING_MODEL_CONFIG__MODEL: ${EMBED_MODEL:?}
+    EMBEDDING_MODEL_CONFIG__OVERRIDES__BASE_URL: http://relay:11434/v1
+    EMBEDDING_VECTOR_DIMENSIONS: "1536"
+    EMBEDDING_MAX_INPUT_TOKENS: "8192"
+    DERIVER_MODEL_CONFIG__TRANSPORT: openai
+    DERIVER_MODEL_CONFIG__MODEL: ${LOCAL_MODEL:?}
+    DERIVER_MODEL_CONFIG__OVERRIDES__BASE_URL: http://relay:11434/v1
+    SUMMARY_MODEL_CONFIG__TRANSPORT: openai
+    SUMMARY_MODEL_CONFIG__MODEL: ${LOCAL_MODEL:?}
+    SUMMARY_MODEL_CONFIG__OVERRIDES__BASE_URL: http://relay:11434/v1
+    DREAM_DEDUCTION_MODEL_CONFIG__TRANSPORT: openai
+    DREAM_DEDUCTION_MODEL_CONFIG__MODEL: ${LOCAL_MODEL:?}
+    DREAM_DEDUCTION_MODEL_CONFIG__OVERRIDES__BASE_URL: http://relay:11434/v1
+    DREAM_INDUCTION_MODEL_CONFIG__TRANSPORT: openai
+    DREAM_INDUCTION_MODEL_CONFIG__MODEL: ${LOCAL_MODEL:?}
+    DREAM_INDUCTION_MODEL_CONFIG__OVERRIDES__BASE_URL: http://relay:11434/v1
+    ORGANIZER_MODEL_CONFIG__TRANSPORT: openai
+    ORGANIZER_MODEL_CONFIG__MODEL: ${LOCAL_MODEL:?}
+    ORGANIZER_MODEL_CONFIG__OVERRIDES__BASE_URL: http://relay:11434/v1
+    DIALECTIC_LEVELS__minimal__MODEL_CONFIG__TRANSPORT: openai
+    DIALECTIC_LEVELS__minimal__MODEL_CONFIG__MODEL: ${LOCAL_MODEL:?}
+    DIALECTIC_LEVELS__minimal__MODEL_CONFIG__OVERRIDES__BASE_URL: http://relay:11434/v1
+    DIALECTIC_LEVELS__low__MODEL_CONFIG__TRANSPORT: openai
+    DIALECTIC_LEVELS__low__MODEL_CONFIG__MODEL: ${LOCAL_MODEL:?}
+    DIALECTIC_LEVELS__low__MODEL_CONFIG__OVERRIDES__BASE_URL: http://relay:11434/v1
+    DIALECTIC_LEVELS__medium__MODEL_CONFIG__TRANSPORT: openai
+    DIALECTIC_LEVELS__medium__MODEL_CONFIG__MODEL: ${LOCAL_MODEL:?}
+    DIALECTIC_LEVELS__medium__MODEL_CONFIG__OVERRIDES__BASE_URL: http://relay:11434/v1
+    DIALECTIC_LEVELS__high__MODEL_CONFIG__TRANSPORT: openai
+    DIALECTIC_LEVELS__high__MODEL_CONFIG__MODEL: ${LOCAL_MODEL:?}
+    DIALECTIC_LEVELS__high__MODEL_CONFIG__OVERRIDES__BASE_URL: http://relay:11434/v1
+    DIALECTIC_LEVELS__max__MODEL_CONFIG__TRANSPORT: openai
+    DIALECTIC_LEVELS__max__MODEL_CONFIG__MODEL: ${LOCAL_MODEL:?}
+    DIALECTIC_LEVELS__max__MODEL_CONFIG__OVERRIDES__BASE_URL: http://relay:11434/v1
+
+services:
+  db:
+    restart: unless-stopped
+    image: pgvector/pgvector:pg15@sha256:e0b617fffc06dd37323ee99873c7a8683f19f1dce34633670262b0113ce32638
+    networks: [private]
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?}
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -U, postgres]
+      interval: 3s
+      retries: 15
+  cache:
+    restart: unless-stopped
+    image: redis:8.2@sha256:bb302517211721bf85ae3152b663c848a7cb36e79b02d69239ce20b5ddce95be
+    networks: [private]
+    volumes: [redis:/data]
+  relay:
+    restart: unless-stopped
+    image: *image
+    networks: [private, outbound]
+    read_only: true
+    cap_drop: [ALL]
+    entrypoint: [/app/.venv/bin/python, -B, /relay.py]
+    volumes: [./relay.py:/relay.py:ro]
+    environment:
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:?}
+      CHAT_MODELS: ${CHAT_MODELS:?}
+      EMBED_MODEL: ${EMBED_MODEL:?}
+  memory:
+    <<: *honcho
+    entrypoint: [sh, /entrypoint.sh]
+    depends_on:
+      db: {condition: service_healthy}
+      cache: {condition: service_started}
+      relay: {condition: service_started}
+    healthcheck:
+      test: [CMD, /app/.venv/bin/python, -c, "import urllib.request as u; u.urlopen('http://localhost:8000/health', timeout=2)"]
+      interval: 5s
+      retries: 18
+  deriver:
+    <<: *honcho
+    entrypoint: [/app/.venv/bin/python, -m, src.deriver]
+    depends_on:
+      memory: {condition: service_healthy}
+  agent:
+    restart: unless-stopped
+    image: orca-hermes-agent:1432f26
+    init: true
+    networks: [private]
+    user: "${LOCAL_UID:?}:${LOCAL_GID:?}"
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    working_dir: /tmp
+    environment:
+      HOME: /state
+      HERMES_HOME: /state/.hermes
+      HONCHO_API_KEY: local-placeholder
+      PYTHONPATH: /runtime:/deps
+      PYTHONPYCACHEPREFIX: /tmp/pycache
+      PATH: /python/bin:/usr/local/bin:/usr/bin:/bin
+      PYTHONSAFEPATH: "1"
+      HERMES_API_TIMEOUT: "86400"
+      HERMES_STREAM_READ_TIMEOUT: "86400"
+      HERMES_STREAM_STALE_TIMEOUT: "86400"
+      HERMES_LOCAL_STREAM_STALE_TIMEOUT: "86400"
+      HERMES_CONCURRENT_TOOL_TIMEOUT_S: "0"
+    volumes:
+      - ./upstream:/runtime:ro
+      - ./python:/python:ro
+      - ./deps:/deps:ro
+      - ./state:/state
+      - type: bind
+        source: ${LOCAL_WORKSPACE:?}
+        target: ${LOCAL_WORKSPACE:?}
+        bind:
+          create_host_path: false
+    entrypoint: [python3, -m, hermes_cli.main, gateway, run, --quiet]
+    healthcheck:
+      test: [CMD, python3, -c, "import socket; socket.socket(socket.AF_UNIX).connect('/state/.hermes/gateway.sock')"]
+      interval: 5s
+      retries: 30
+    depends_on:
+      memory: {condition: service_healthy}
+
+networks:
+  private:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  outbound: {}
+
+volumes:
+  pgdata: {}
+  redis: {}

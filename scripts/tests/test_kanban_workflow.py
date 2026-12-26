@@ -1306,6 +1306,63 @@ def mobile_raw(**kw):
     return json.loads(mobile_output(**kw).split("\n")[1])
 
 
+class BuildQueueTest(StateDirMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        root = Path(self._state)
+        (root / "build-only").touch()
+        self.fake = FakeHermes(peers={})
+        for attr, val in (("ROOT", root), ("REGISTRY", root / "projects.json")):
+            patcher = mock.patch.object(wf.bq, attr, val)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        wf.bq.REGISTRY.write_text(json.dumps({"phone": {"lane": "mac", "repo": "acme/app"}}))
+        (root / "recipes.json").write_text(json.dumps({
+            "phone": {"path": str(root), "apps": [["ios", "Phone", "iphone", "org.example.Phone", False]]}
+        }))
+
+    def run_job(self, passed):
+        f = self.fake
+        plan = nw.intake(intake_args("--key", "q", "--lane", "mac", "--mobile", "ios"), f)
+        self.assertEqual(plan["lanes"][0]["transport"], "build-runner")
+        self.assertNotIn("mac-ipad", [r["stage"] for r in plan["stages"]])
+        push(f)
+        with mock.patch.object(wf.bq, "snapshot", return_value=b"archive"):
+            first = nw.dispatch("t_2", f)
+            self.assertEqual(nw.dispatch("t_2", f)["run_id"], first["run_id"])
+        self.assertEqual(nw.wait("t_2", 0, 30, f)[0], 3)
+        job = wf.bq.claim("mac")
+        sim = {"scheme": "Phone", "bundle_id": "org.example.Phone"}
+        raw = mobile_raw(sims=("iphone",), sim_over={"iphone": sim}, project="phone",
+                         digest=job["digest"], artifacts=["test.xcresult"], repo_dir="/temp/build")
+        if not passed:
+            raw.update(status="fail", failures=["compile failed"])
+        wf.bq.handle("mac", "finish", dict(job, evidence=raw))
+        code, result = nw.wait("t_2", 0, 30, f)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["metadata"]["transport"], "build-runner")
+        f.finish("t_2")
+        code, out = nw.advance("t_3", f)
+        self.assertEqual(code, 0)
+        self.assertFalse(any("peer" in call for call in f.calls))
+        return out
+
+    def test_simulator_pass(self):
+        out = self.run_job(True)
+        self.assertEqual(out["state"], "VALIDATED")
+        self.assertEqual(out["metadata"]["stages"][2]["status"], "excluded")
+        self.assertNotIn("iPad", out["summary"])
+
+    def test_failure_returns_to_linux(self):
+        self.assertEqual(self.run_job(False)["state"], "FIX_REQUIRED")
+
+    def test_unknown_project_and_peer_override_block(self):
+        for args in (("--peer", "mac=another"), ("--build-project", "unknown")):
+            with self.assertRaises(wf.WorkflowError):
+                nw.intake(intake_args("--lane", "mac", "--key", "k", *args), self.fake)
+        self.assertEqual(self.fake.calls, [])
+
+
 class MobileTest(StateDirMixin, unittest.TestCase):
     """iOS/iPad-first staged validation: writer -> Mac iPhone + iPad simulators ->
     BrowserStack (optional, disabled) ; Windows deferred."""

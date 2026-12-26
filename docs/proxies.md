@@ -40,6 +40,22 @@ launches a real Claude Code CLI per request (`--dangerously-skip-permissions`,
 cwd `REPOS_DIR`) and serves `/v1/chat/completions`, so Hermes subagents get the
 full Claude Code toolchain.
 
+The proxy ignores the `tools` a client sends. A Hermes chat or profile whose
+**main** model is Claude therefore answers with Claude Code's own tools, in
+`REPOS_DIR` and without permission prompts. Hermes tools, skills, MCP servers and
+approvals do not apply to that chat. Keep `claude-max` to delegation.
+
+For a Hermes chat or bot on Claude pick the `claude-hermes` provider
+(`custom:claude-hermes:claude-opus-5-6`). `claude-hermes-bridge.service`
+(`hermes_bridge.py`, port 3457, loopback only) starts the same CLI with the same
+login but without built-in tools, and offers it the tools Hermes sent over MCP.
+Hermes runs every call, so skills, specialists, memory, MCP servers and approvals
+work as with any other model. The Hermes system prompt is passed openly with
+`--system-prompt-file`. One CLI process lives for one user turn; a restart in the
+middle of a turn continues from the conversation Hermes sends. It counts against
+the plan's normal limits; at the limit it answers 429 and Hermes uses its
+fallback chain.
+
 ```bash
 make claude-proxy-install    # node 24+ check, claude CLI, build, systemd unit, start
 make auth-claude-proxy       # login URL -> sk-ant-oat01-... token, stored in .env, service restarted
@@ -149,5 +165,4 @@ reboots) while Docker stays on loopback, then point the worker at
 `CLIPROXY_BIND_ADDR`/`HONCHO_BIND_ADDR` to a Tailscale IP or `0.0.0.0`: the host's
 own Hermes and `make doctor` probe `127.0.0.1`, and a non-loopback bind breaks
 both and the forward. An unrelated Serve/Funnel config on the host (e.g. a public
-`:443` site) is separate and left untouched. The Windows installer probes the
-host for you (see [windows-vm-worker.md](windows-vm-worker.md)).
+`:443` site) is separate and left untouched.

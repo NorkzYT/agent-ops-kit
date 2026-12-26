@@ -1,0 +1,9 @@
+[Unit]
+Description=Checkpoint local Orca Hermes turns and resume confirmed recoverable failures
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB %h/.local/share/agent-ops-kit/recovery/supervise.py --run
+UMask=0077
+NoNewPrivileges=true
+TimeoutStartSec=120

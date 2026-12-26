@@ -10,15 +10,6 @@ profile's directories (it never opens a book or a skill reference file).
 
 Rules:
 
-  * **Privacy first.** The current turn is private only when the sender typed
-    ``#privacy`` in it — the same per-request marker check as the privacy guard
-    (``privacy_marker.turn_is_marked``); there is no content detection and no
-    session stickiness. A private task routes ``local-only``: every
-    cloud-backed specialist is dropped and the optional model classifier is
-    never called (no attachment is read for it either). Only profiles
-    declared ``local`` stay eligible, and none currently is, so a private
-    task routes no specialist: the turn itself stays on the private local
-    (Ollama) route that the privacy guard and model router enforce.
   * **Current task only.** Signals come from ``CurrentTask.visible`` — fenced
     code and ``>``-quoted lines are inert, as are control tags. An inline
     attachment relay (``[Content of NAME]:``) is not task text: only the
@@ -33,11 +24,10 @@ Rules:
     (large text, PDF, DOCX), read or extracted locally and bounded
     (``attachments.read_documents``). Each document is delimited as data;
     control tags in it are removed, and a document carrying wire/runtime
-    text, a privacy marker or a routing note is withheld.
+    text or a routing note is withheld.
   * **Attachment signals.** The same verified, cleaned documents also score
-    keywords (:func:`attachment_signals`, ``att:<label>`` reasons) for a
-    public turn: a profile is added on at least one strong signal, never a
-    local-only one, and a document carrying router diagnostics scores
+    keywords (:func:`attachment_signals`, ``att:<label>`` reasons):
+    a profile is added on at least one strong signal, and a document carrying router diagnostics scores
     nothing. Typed evidence ranks first, then attachment evidence,
     then the classifier's additions; the cap applies to the combined list.
   * **No high-risk label.** Every registered or dynamic profile is selectable
@@ -71,8 +61,6 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import attachments as att
-from . import privacy as pv
-from . import privacy_marker as pm
 from . import task_intent as ti
 
 # A signal is (label, weight, pattern). Strong = 2, weak = 1. A profile is
@@ -80,8 +68,7 @@ from . import task_intent as ti
 Signal = Tuple[str, int, "re.Pattern[str]"]
 SELECT_THRESHOLD = 2
 DEFAULT_MAX_PROFILES = 4
-# The optional classifier (hybrid mode) adds at most this many profiles, never a
-# local-only one (CLASSIFIER_FORBIDDEN, checked again after the pool filter).
+# The optional classifier (hybrid mode) adds at most this many profiles.
 MAX_CLASSIFIER_ADDITIONS = 2
 HARD_MAX_PROFILES = 15
 # How profiles are selected. ``ai``: the configured classifier picks from the
@@ -147,7 +134,6 @@ class Specialist:
     name: str
     purpose: str
     signals: Tuple[Signal, ...]
-    local: bool = False          # runs on the private local model; eligible when private (none today)
     implementer: bool = False    # writes code (none today: every specialist is advisory)
 
 
@@ -243,9 +229,6 @@ REGISTRY: Tuple[Specialist, ...] = (
 )
 
 BY_NAME: Dict[str, Specialist] = {s.name: s for s in REGISTRY}
-# Profiles the hybrid classifier and attachment signals may never add: local-only
-# ones (none today). There is no high-risk tier: every profile is selectable.
-CLASSIFIER_FORBIDDEN = frozenset(s.name for s in REGISTRY if s.local)
 _DYNAMIC_CAP = 200          # profile directories scanned at most
 _SOUL_READ = 16 * 1024      # bytes of a SOUL.md read for its purpose line
 
@@ -526,7 +509,7 @@ class SpecialistSettings:
     max_profiles: int = DEFAULT_MAX_PROFILES
     allowed: Tuple[str, ...] = ()          # empty = every registry profile
     require_ready: bool = False            # drop profiles whose knowledge is not ready
-    classifier: str = "none"               # none | local (Ollama) | cliproxy (CLIProxyAPI); never private
+    classifier: str = "none"               # none | local (Ollama) | cliproxy (CLIProxyAPI)
     profiles_root: Optional[Path] = None   # None = default_profiles_root()
     unknown: Tuple[str, ...] = field(default_factory=tuple)  # rejected allowlist names
     selection_mode: str = "hybrid"         # ai | hybrid | keywords (the plugin's shipped default is ai)
@@ -578,7 +561,7 @@ class ClassifierText(str):
     capability_guidance: Optional[str] = None  # registry-authored smallest-set recipes (data, not task text)
 
 
-# Control tags (task_intent, privacy) inside attached content carry no
+# Control tags (task_intent) inside attached content carry no
 # authority; they are removed before the content reaches the classifier.
 _CONTROL_TAG_RE = re.compile(
     r"(?i)(?<![A-Za-z0-9_#])#(?:max|astra|sol|opus|fable|quick|routine|cheap|simple|low|deep|hard|local)"
@@ -599,8 +582,6 @@ def _document_for_classifier(text: str) -> Tuple[str, str]:
         return "", "routing-note"
     if att.wire_text_marker(text):
         return "", "wire"
-    if pm.has_marker(text):
-        return "", "privacy-marker"
     clean = _DOC_FENCE_RE.sub(" ", _CONTROL_TAG_RE.sub(" ", text))
     return clean.strip()[:CLASSIFIER_DOC_CHARS], ""
 
@@ -641,8 +622,7 @@ def attachment_signals(docs: Sequence[Tuple[str, str]]) -> Dict[str, Tuple[int, 
 
     Each document is scored on its own, within :data:`CLASSIFIER_CONTEXT_CHARS`
     in total. A profile needs ``SELECT_THRESHOLD`` with at least one strong
-    signal (long documents collect weak words by chance). Local-only profiles
-    (:data:`CLASSIFIER_FORBIDDEN`) need the sender's own words, and a document
+    signal (long documents collect weak words by chance). A document
     carrying router diagnostics scores nothing. The best document
     score per profile wins."""
     found: Dict[str, Tuple[int, List[str]]] = {}
@@ -655,8 +635,6 @@ def attachment_signals(docs: Sequence[Tuple[str, str]]) -> Dict[str, Tuple[int, 
         if _ROUTER_TRACE_RE.search(body):
             continue
         for spec in REGISTRY:
-            if spec.name in CLASSIFIER_FORBIDDEN:
-                continue
             score, labels, strong = _score(spec, body)
             if strong and score >= SELECT_THRESHOLD and score > found.get(spec.name, (0, []))[0]:
                 found[spec.name] = (score, ["att:" + label[3:] for label in labels])
@@ -717,13 +695,6 @@ def _score(spec: Specialist, visible: str) -> Tuple[int, List[str], bool]:
     return score, labels, strong
 
 
-def _privacy(raw_text: str) -> pv.PrivacyDecision:
-    try:
-        return pm.MARKED if pm.turn_is_marked(raw_text) else pm.PUBLIC
-    except Exception:  # fail closed
-        return pv.PrivacyDecision(True, ("classifier-error",))
-
-
 def _execution(tier: str, spec: Specialist) -> str:
     """``kanban`` (durable board task) for deep work (or an implementer);
     ``short`` (one bounded answer, :data:`ADVISORY_TOOLSETS` only) for a small
@@ -774,7 +745,7 @@ def route_text(
     (ai mode only) the same classifier call also picks namespaced capability IDs, reported
     content-free in ``trace["capability_selection"]`` (outcome ok | failed | unconfigured |
     skipped, reason, offered, picks, dropped). Every early exit (no current task, runtime
-    envelope, privacy, not substantive, other mode) selects no capability."""
+    envelope, not substantive, other mode) selects no capability."""
     caps: Optional[Tuple[Dict[str, str], str]] = None
     if capabilities is not None:
         caps = capability_catalog(capabilities, capability_guidance)
@@ -811,8 +782,6 @@ def _route_text(
         "enabled": bool(settings.enabled),
         "task_found": task.found,
         "task": task.task_hash or "-",
-        "privacy": "public",
-        "privacy_reasons": [],
         "tier": "-",
         "max_profiles": settings.max_profiles,
         "routes": [],
@@ -875,11 +844,6 @@ def _route_text(
         return trace
     trace["task_source"] = source
 
-    pdec = _privacy(raw_text)
-    if pdec.private:
-        trace["privacy"] = "local-only"
-        trace["privacy_reasons"] = list(pdec.reasons)
-
     decision = ti.classify(task)
     trace["tier"] = decision.tier
     # A question is often exactly what a specialist answers ("how should I
@@ -895,7 +859,7 @@ def _route_text(
     rdy = readiness or (lambda name: knowledge_readiness(
         name, settings.profiles_root if settings.profiles_root is not None else default_profiles_root()))
     if mode == "ai":
-        return _ai_select(trace, task, decision, source, sep, raw_text or "", settings, classifier, rdy, pdec,
+        return _ai_select(trace, task, decision, source, sep, raw_text or "", settings, classifier, rdy,
                           started, caps)
 
     allowed = set(settings.allowed) if settings.allowed else set(BY_NAME)
@@ -909,27 +873,23 @@ def _route_text(
         if spec.name not in allowed:
             trace["dropped"].append({"profile": spec.name, "reason": "not-allowed"})
             continue
-        if pdec.private and not spec.local:
-            trace["dropped"].append({"profile": spec.name, "reason": "privacy:local-only"})
-            continue
         candidates.append((_TYPED, -score, order, spec, labels))
 
     # Keywords first. The classifier runs when the keywords found nothing
     # (``no-match``), only weak-signal matches (``ambiguous``), or the turn
     # carries verified attachments (``attachment``: the documents may need a
-    # profile the typed words do not name); never for a private task. It sees
+    # profile the typed words do not name). It sees
     # the typed task plus the verified documents (classifier_context) and
-    # adds at most MAX_CLASSIFIER_ADDITIONS non-local profiles; an error or
+    # adds at most MAX_CLASSIFIER_ADDITIONS profiles; an error or
     # timeout adds nothing.
     gate = "no-match" if not candidates else ("ambiguous" if not any_strong else "")
     if not gate and sep.attachment and sep.proven:
         gate = "attachment"
 
-    # Verified attachments of a public turn add the profiles their own strong
-    # signals name (attachment_signals); never for a private turn, which
-    # reads no attachment for routing at all.
+    # Verified attachments add the profiles their own strong signals name
+    # (attachment_signals).
     documents: Optional[Tuple[List[Tuple[str, str]], Dict[str, Any]]] = None
-    if sep.attachment and sep.proven and not pdec.private:
+    if sep.attachment and sep.proven:
         documents = verified_documents(sep, raw_text or "", deadline=started + ROUTE_BUDGET)
         have = {c[3].name for c in candidates} | {d["profile"] for d in trace["dropped"]}
         found = attachment_signals(documents[0])
@@ -942,21 +902,17 @@ def _route_text(
             score, labels = found[spec.name]
             candidates.append((_ATTACHED, -score, order, spec, labels))
     if gate and settings.classifier != "none" and classifier is not None:
-        context: Optional[ClassifierText] = None
-        if pdec.private:
-            trace["classifier"] = "skipped:private"
-        else:
-            context, trace["classifier_context"] = classifier_context(
-                task, source, sep, raw_text or "", deadline=started + ROUTE_BUDGET, documents=documents)
-            if not context.documents and (gate == "attachment" or not decision.substantive
-                                          or len(task.visible) < 60):
-                trace["classifier"] = "skipped:not-ambiguous"
-                context = None
+        context: Optional[ClassifierText]
+        context, trace["classifier_context"] = classifier_context(
+            task, source, sep, raw_text or "", deadline=started + ROUTE_BUDGET, documents=documents)
+        if not context.documents and (gate == "attachment" or not decision.substantive
+                                      or len(task.visible) < 60):
+            trace["classifier"] = "skipped:not-ambiguous"
+            context = None
         if context is not None:
             trace["classifier_gate"] = gate
             have = {c[3].name for c in candidates}
-            pool = [s.name for s in REGISTRY if s.name in allowed and s.name not in have
-                    and s.name not in CLASSIFIER_FORBIDDEN]
+            pool = [s.name for s in REGISTRY if s.name in allowed and s.name not in have]
             try:
                 result = classifier(context, pool)
                 picked = [str(p).strip().lower() for p in (result or ())]
@@ -970,11 +926,11 @@ def _route_text(
                 trace["classifier"] = f"error:{type(exc).__name__}"
             added = 0
             for p in dict.fromkeys(picked):
-                if p in pool and p not in CLASSIFIER_FORBIDDEN and added < MAX_CLASSIFIER_ADDITIONS:
+                if p in pool and added < MAX_CLASSIFIER_ADDITIONS:
                     candidates.append((_CLASSIFIED, -1, added, BY_NAME[p], ["classifier"]))
                     added += 1
                 else:
-                    eligible = p in pool and p not in CLASSIFIER_FORBIDDEN
+                    eligible = p in pool
                     trace["dropped"].append({"profile": p if p in BY_NAME else "?",
                                              "reason": "classifier:cap" if eligible
                                              else "classifier:not-eligible"})
@@ -996,11 +952,11 @@ def _route_text(
             continue
         selected.append((spec, -neg_score, labels, r))
 
-    _finish(trace, selected, decision.tier, pdec.private)
+    _finish(trace, selected, decision.tier)
     return trace
 
 
-def _route_dict(spec: Specialist, score: int, labels: List[str], r: Readiness, tier: str, private: bool) -> Dict[str, Any]:
+def _route_dict(spec: Specialist, score: int, labels: List[str], r: Readiness, tier: str) -> Dict[str, Any]:
     route: Dict[str, Any] = {
         "profile": spec.name,
         "score": score,
@@ -1011,24 +967,22 @@ def _route_dict(spec: Specialist, score: int, labels: List[str], r: Readiness, t
     }
     if route["execution"] == "short":
         route["toolsets"] = ADVISORY_TOOLSETS
-    if private:
-        route["local_only"] = True
     return route
 
 
 def _finish(trace: Dict[str, Any], selected: Sequence[Tuple[Specialist, int, List[str], Readiness]],
-            tier: str, private: bool) -> None:
+            tier: str) -> None:
     for spec, score, labels, r in selected:
-        trace["routes"].append(_route_dict(spec, score, labels, r, tier, private))
+        trace["routes"].append(_route_dict(spec, score, labels, r, tier))
     if not trace["routes"] and "reason" not in trace:
         trace["reason"] = "no-match" if not trace["dropped"] else "all-dropped"
 
 
 def _ai_select(trace: Dict[str, Any], task: "ti.CurrentTask", decision: "ti.Decision", source: str,
                sep: "att.Separation", raw_text: str, settings: SpecialistSettings,
-               classifier: Optional[Classifier], rdy: Callable[[str], Readiness], pdec: pv.PrivacyDecision,
+               classifier: Optional[Classifier], rdy: Callable[[str], Readiness],
                started: float, caps: Optional[Tuple[Dict[str, str], str]] = None) -> Dict[str, Any]:
-    """AI-only selection. Deterministic code decides WHO MAY be selected (allowlist, privacy,
+    """AI-only selection. Deterministic code decides WHO MAY be selected (allowlist,
     installed/readiness, caps) and HOW a selection runs (advisory, short+skills by tier); the
     configured classifier decides WHICH of the eligible profiles the task needs.
     No keyword scoring, no silent fallback: an unconfigured, failing, timing-out or off-schema
@@ -1041,9 +995,6 @@ def _ai_select(trace: Dict[str, Any], task: "ti.CurrentTask", decision: "ti.Deci
         if name not in allowed:
             ineligible[name] = "classifier:not-eligible"
             continue
-        if pdec.private and not spec.local:
-            ineligible[name] = "privacy:local-only"
-            continue
         r = rdy(name)
         if r.status in ("not-installed", "unknown-profile") or (
                 settings.require_ready and not spec.implementer and not r.ready):
@@ -1055,10 +1006,6 @@ def _ai_select(trace: Dict[str, Any], task: "ti.CurrentTask", decision: "ti.Deci
     cs = trace.get("capability_selection") if caps is not None else None
     if cs is not None:
         trace["catalog"]["capabilities"] = len(caps[0])
-    if pdec.private and settings.classifier != "local":
-        trace["classifier"] = "skipped:private"
-        trace["reason"] = "privacy:local-only"
-        return trace
     if settings.classifier == "none" or classifier is None:
         trace["classifier"] = "unconfigured"
         trace["reason"] = "classifier-unconfigured"
@@ -1069,10 +1016,10 @@ def _ai_select(trace: Dict[str, Any], task: "ti.CurrentTask", decision: "ti.Deci
         trace["classifier"] = "skipped:empty-pool"
         trace["reason"] = "no-eligible-profile"
         return trace
-    # A private turn reads no attachment for routing: an explicit empty result, never None
-    # (None would make classifier_context read and extract the documents itself).
+    # An explicit empty result, never None (None would make classifier_context read and
+    # extract the documents itself).
     documents: Tuple[List[Tuple[str, str]], Dict[str, Any]] = ([], {})
-    if sep.attachment and sep.proven and not pdec.private:
+    if sep.attachment and sep.proven:
         documents = verified_documents(sep, raw_text, deadline=started + ROUTE_BUDGET)
     context, trace["classifier_context"] = classifier_context(
         task, source, sep, raw_text, deadline=started + ROUTE_BUDGET, documents=documents)
@@ -1139,7 +1086,7 @@ def _ai_select(trace: Dict[str, Any], task: "ti.CurrentTask", decision: "ti.Deci
             trace["dropped"].append({"profile": p, "reason": "cap"})
             continue
         selected.append((cat[p], 1, ["ai"], rdy(p)))
-    _finish(trace, selected, decision.tier, pdec.private)
+    _finish(trace, selected, decision.tier)
     return trace
 
 
@@ -1149,8 +1096,9 @@ def route_request(request: Any, settings: SpecialistSettings, **kwargs: Any) -> 
     return route_text(task.text if task.found else "", settings, **kwargs)
 
 
-def render_plan(trace: Dict[str, Any]) -> str:
-    """Short, content-free routing note for the orchestrator's current turn."""
+def render_plan(trace: Dict[str, Any], chat: Optional[Dict[str, Any]] = None) -> str:
+    """Short, content-free routing note for the orchestrator's current turn. ``chat``
+    (chat_model.current) pins every specialist to the model picked for the chat."""
     routes = trace.get("routes") or []
     if not routes:
         return ""
@@ -1160,25 +1108,27 @@ def render_plan(trace: Dict[str, Any]) -> str:
                            "the verified attached document; "}.get(trace.get("task_source"), "")
     how = "AI-selected from the eligible installed catalog" if trace.get("selection_mode") == "ai" else "deterministic"
     lines = [PLAN_OPEN, "[specialist-router pilot] Suggested specialists for the current task "
-             f"({derived}{how}, task {trace.get('task', '-')}, privacy {trace.get('privacy')}):"]
+             f"({derived}{how}, task {trace.get('task', '-')}):"]
     for r in routes:
         k = r["knowledge"]
         knowledge = k["status"] + (" (stale: re-run /learn)" if k.get("stale") else "")
         flags = []
         if r.get("advisory_only"):
             flags.append("advisory")
-        if r.get("local_only"):
-            flags.append("local-only")
         lines.append(f"- {r['profile']}: {r['execution']}; reasons {','.join(r['reasons'])}; "
                      f"knowledge {knowledge}" + (f"; {'; '.join(flags)}" if flags else ""))
+    flags = pins = ""
+    if chat:
+        provider = chat["provider"]
+        flags = (f"--provider {provider} " if provider else "") + f"-m {chat['model']} "
+        pins = f", model={chat['model']}" + (f", provider={provider}" if provider else "")
     lines.append(
         "Each specialist runs as its own isolated profile, never inline and never via "
         "delegate_task (it cannot carry a profile). kanban: kanban_create with "
-        "assignee=<profile> and a self-contained brief. short: terminal "
-        f"`hermes -p <profile> -z '<brief>' -t {ADVISORY_TOOLSETS}` for one bounded answer. "
+        f"assignee=<profile>{pins} and a self-contained brief. short: terminal "
+        f"`hermes -p <profile> {flags}-z '<brief>' -t {ADVISORY_TOOLSETS}` for one bounded answer. "
         "Briefs carry only what the task needs: no secrets, no other profiles' output "
-        "unless it is the input to review. Private tasks stay local: no cloud-backed "
-        "profile. Skip a suggestion that does not fit, then synthesise one answer."
+        "unless it is the input to review. Skip a suggestion that does not fit, then synthesise one answer."
     )
     lines.append(PLAN_CLOSE)
     return "\n".join(lines)

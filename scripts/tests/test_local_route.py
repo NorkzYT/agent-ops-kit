@@ -29,6 +29,7 @@ from _loader import REPO, submodule  # noqa: E402
 lb = submodule("local_backend")
 config_mod = submodule("router_config")
 router_mod = submodule("router")
+cx = submodule("complexity")
 sp = submodule("specialists")
 hook_mod = submodule("specialist_hook")
 
@@ -202,6 +203,19 @@ class _Ollama(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class socket_closed_port:
+    def __enter__(self):
+        import socket
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        self.port = s.getsockname()[1]
+        s.close()
+        return self.port
+
+    def __exit__(self, *a):
+        return False
+
+
 class StubEndpointTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -243,29 +257,7 @@ class StubEndpointTest(unittest.TestCase):
         self.assertEqual(ctx.exception.kind, "connect")
 
 
-    def _private_router(self, routine, fallback):
-        s = config_mod.RouterSettings(ollama_base_url=self.url, ollama_routine_model=routine,
-                                      ollama_fallback_model=fallback, privacy_routing=True)
-        return router_mod.Router(s)
-
-    def test_private_turn_sends_bounded_no_thinking_request(self):
-        _Ollama.bodies = []
-        spy = Spy()
-        resp = self._private_router("qwen3.5:27b", "qwen3.6:27b").on_llm_execution(
-            request=req(f"draft a reply to the client, #privacy ssn {SSN}"), next_call=spy, session_id="pv1",
-            base_url="http://127.0.0.1:8317/v1")
-        self.assertEqual(spy.calls, 0)
-        self.assertEqual(resp.choices[0].message.content, "philosophy")
-        self.assertFalse(getattr(resp, "_model_router_refusal", False))
-        body = _Ollama.bodies[-1]
-        self.assertEqual(body["model"], "qwen3.5:27b")
-        self.assertEqual(body["reasoning_effort"], "none")  # top-level: what Ollama /v1 honours
-        self.assertEqual(body["max_tokens"], lb.PRIVATE_MAX_TOKENS)
-        self.assertFalse(body["stream"])
-        for absent in ("think", "extra_body", "reasoning", "tools"):
-            self.assertNotIn(absent, body)
-
-    def test_thinking_only_answer_falls_back_locally_then_refuses(self):
+    def test_thinking_only_answer_is_a_failure(self):
         _Ollama.bodies = []
         backend = lb.LocalBackend(self.url, "thinker", timeout=5)
         with self.assertRaises(lb.LocalUnavailable) as ctx:
@@ -273,22 +265,6 @@ class StubEndpointTest(unittest.TestCase):
         self.assertEqual(ctx.exception.kind, "shape")
         self.assertIn("finish_reason=length", str(ctx.exception))
 
-        resp = self._private_router("thinker", "qwen3.6:27b").on_llm_execution(
-            request=req(f"#privacy ssn {SSN}"), next_call=Spy(), session_id="pv2", base_url="")
-        self.assertEqual(resp.choices[0].message.content, "philosophy")  # local fallback model
-
-        _Ollama.bodies = []
-        spy = Spy()
-        resp = self._private_router("thinker", "thinker").on_llm_execution(
-            request=req(f"#privacy ssn {SSN}"), next_call=spy, session_id="pv3", base_url="")
-        self.assertEqual(spy.calls, 0, "private request reached a cloud provider")
-        self.assertTrue(resp._model_router_refusal)
-        self.assertEqual(resp.choices[0].finish_reason, "stop")  # terminal, never content_filter
-        self.assertNotIn("THINKING-ONLY-TEXT", resp.choices[0].message.content)
-        self.assertEqual(len(_Ollama.bodies), 1)  # duplicate chain entry is not retried
-
-
-class socket_closed_port:
     def __enter__(self):
         import socket
         s = socket.socket()
@@ -302,153 +278,7 @@ class socket_closed_port:
 
 
 # --------------------------------------------------------------------------- #
-# Private routing: role hierarchy, local fallback, never cloud
-# --------------------------------------------------------------------------- #
-class PrivateHierarchyTest(unittest.TestCase):
-    def _router(self, plan, calls, **over):
-        s = dict(ROLES, privacy_routing=True, complexity_routing=True)
-        s.update(over)
-        return router_mod.Router(config_mod.RouterSettings(**s), backend_factory=FakeBackend(plan, calls))
-
-    def _run(self, router, request, base_url="http://127.0.0.1:8317/v1", sid="s"):
-        spy = Spy()
-        resp = router.on_llm_execution(request=request, next_call=spy, session_id=sid, base_url=base_url,
-                                       model=request.get("model"))
-        self.assertEqual(spy.calls, 0, "private request reached a cloud provider")
-        return resp
-
-    def test_ordinary_private_task_uses_routine_model(self):
-        calls = []
-        resp = self._run(self._router({"qwen3.5:27b": "LOCAL"}, calls), req(f"#privacy my ssn is {SSN}, file it"))
-        self.assertEqual(resp.choices[0].message.content, "LOCAL")
-        self.assertEqual([c[0] for c in calls], ["qwen3.5:27b"])
-
-    def test_difficult_private_task_uses_agent_model(self):
-        calls = []
-        self._run(self._router({"qwen3.8:27b": "LOCAL"}, calls), req(f"{HARD} #privacy ssn {SSN}"))
-        self.assertEqual([c[0] for c in calls], ["qwen3.8:27b"])
-
-    def test_private_coding_uses_agent_model(self):
-        calls = []
-        self._run(self._router({"qwen3.8:27b": "LOCAL"}, calls), req(f"fix it, #privacy ssn {SSN}", model="opus"),
-                  base_url="http://127.0.0.1:3456/v1")
-        self.assertEqual([c[0] for c in calls], ["qwen3.8:27b"])
-
-    def test_role_failure_falls_back_to_local_fallback_model(self):
-        calls = []
-        resp = self._run(self._router({"qwen3.5:27b": "http", "qwen3.6:27b": "FALLBACK"}, calls),
-                         req(f"#privacy ssn {SSN}"))
-        self.assertEqual(resp.choices[0].message.content, "FALLBACK")
-        self.assertEqual([c[0] for c in calls], ["qwen3.5:27b", "qwen3.6:27b"])
-
-    def test_local_chain_exhausted_refuses_never_cloud(self):
-        calls = []
-        resp = self._run(self._router({}, calls), req(f"#privacy ssn {SSN}"))
-        self.assertTrue(resp._model_router_refusal)
-        self.assertEqual(len(calls), 2)  # bounded: role model + one fallback
-
-    def test_endpoint_down_refuses_without_fallback(self):
-        calls = []
-        resp = self._run(self._router({"qwen3.5:27b": "connect", "qwen3.6:27b": "OK"}, calls), req(f"#privacy ssn {SSN}"))
-        self.assertTrue(resp._model_router_refusal)
-        self.assertEqual([c[0] for c in calls], ["qwen3.5:27b"])
-
-    def test_non_local_endpoint_is_refused_unsent(self):
-        calls = []
-        r = self._router({"qwen3.5:27b": "LOCAL"}, calls, ollama_base_url="https://api.example.com/v1")
-        resp = self._run(r, req(f"#privacy ssn {SSN}"))
-        self.assertTrue(resp._model_router_refusal)
-        self.assertIn("local-endpoint-not-local", resp.choices[0].message.content)
-        self.assertEqual(calls, [])
-
-    def test_public_request_is_untouched_by_local_roles(self):
-        calls = []
-        r = self._router({"qwen3.5:27b": "LOCAL"}, calls)
-        spy = Spy()
-        resp = r.on_llm_execution(request=req("what is 2+2?"), next_call=spy, session_id="p",
-                                  base_url="http://127.0.0.1:8317/v1")
-        self.assertEqual((spy.calls, resp.model, calls), (1, "CLOUD", []))
-
-    def test_private_logs_carry_labels_not_content(self):
-        calls = []
-        r = self._router({"qwen3.5:27b": "LOCAL"}, calls)
-        with self.assertLogs("hermes.plugin.model_router", level="INFO") as logs:
-            self._run(r, req(f"Zorblax account #privacy ssn {SSN}"))
-        text = "\n".join(logs.output)
-        self.assertIn("role=routine model=qwen3.5:27b", text)
-        self.assertNotIn("Zorblax", text)
-        self.assertNotIn(SSN, text)
-
-
-# --------------------------------------------------------------------------- #
-# Private request policy: no thinking, bounded output, prefill-sized budget
-# --------------------------------------------------------------------------- #
-def history(tokens):
-    """Messages whose conservative estimate is about ``tokens``."""
-    turn = "lorem ipsum dolor sit amet " * 40
-    msgs, n = [{"role": "system", "content": "You are a helpful assistant."}], 0
-    while lb.estimate_prompt_tokens(msgs) < tokens:
-        msgs.append({"role": "user" if n % 2 == 0 else "assistant", "content": turn})
-        n += 1
-    return msgs
-
-
-class PrivatePolicyTest(unittest.TestCase):
-    def test_short_turn_gets_full_cap_and_modest_budget(self):
-        options, budget = lb.private_chat_policy([{"role": "user", "content": "hi"}], base_timeout=60)
-        self.assertEqual(options, {"reasoning_effort": "none", "max_tokens": lb.PRIVATE_MAX_TOKENS})
-        self.assertGreater(budget, 60 + lb.PRIVATE_MAX_TOKENS / 12)  # survives worst-case decode
-        self.assertLess(budget, 300)
-
-    def test_long_history_fits_the_served_context(self):
-        for tokens in (20_000, 50_000, 64_000, 63_500):
-            msgs = history(tokens)
-            prompt = lb.estimate_prompt_tokens(msgs)
-            options, budget = lb.private_chat_policy(msgs, context_tokens=65536, base_timeout=60)
-            mt = options["max_tokens"]
-            self.assertTrue(lb.PRIVATE_MIN_TOKENS <= mt <= lb.PRIVATE_MAX_TOKENS, (tokens, mt))
-            if prompt + lb.PRIVATE_MIN_TOKENS < 65536 - 256:
-                self.assertLessEqual(prompt + mt, 65536, tokens)
-            self.assertLessEqual(budget, lb.PRIVATE_TIMEOUT_CAP)
-            self.assertGreater(budget, 60)
-        # a 50k-token history needs minutes of prefill at ~200 tok/s, not the 60 s default
-        _, budget = lb.private_chat_policy(history(50_000), base_timeout=60)
-        self.assertGreaterEqual(budget, 60 + 50_000 / 200)
-
-    def test_oversized_history_uses_floor_and_cap(self):
-        options, budget = lb.private_chat_policy(history(90_000), context_tokens=65536, base_timeout=60)
-        self.assertEqual(options["max_tokens"], lb.PRIVATE_MIN_TOKENS)
-        # Ollama truncates the prompt to the served context, so prefill is sized to it
-        self.assertAlmostEqual(budget, 60 + 65536 / 150 + lb.PRIVATE_MIN_TOKENS / 10)
-        self.assertLessEqual(budget, lb.PRIVATE_TIMEOUT_CAP)
-        _, budget = lb.private_chat_policy(history(90_000), base_timeout=300)
-        self.assertEqual(budget, lb.PRIVATE_TIMEOUT_CAP)
-
-    def test_context_setting_is_read(self):
-        s = config_mod.load_settings(lambda k, d: {"ollama_context_tokens": "32768"}.get(k))
-        self.assertEqual(s.ollama_context_tokens, 32768)
-        self.assertEqual(config_mod.RouterSettings().ollama_context_tokens, 65536)
-
-    def test_router_passes_policy_and_shares_budget_across_chain(self):
-        calls = []
-        s = config_mod.RouterSettings(**dict(ROLES, privacy_routing=True))
-        r = router_mod.Router(s, backend_factory=FakeBackend({"qwen3.5:27b": "timeout",
-                                                              "qwen3.6:27b": "LOCAL"}, calls))
-        spy = Spy()
-        request = {"model": "gpt-6.1-terra", "messages": history(30_000) + [
-            {"role": "user", "content": f"#privacy ssn {SSN}"}]}
-        resp = r.on_llm_execution(request=request, next_call=spy, session_id="pp", base_url="")
-        self.assertEqual((spy.calls, resp.choices[0].message.content), (0, "LOCAL"))
-        expected, budget = lb.private_chat_policy(request["messages"], base_timeout=s.ollama_timeout)
-        self.assertEqual([c[0] for c in calls], ["qwen3.5:27b", "qwen3.6:27b"])
-        for _model, kw in calls:
-            self.assertEqual(kw["options"], expected)
-            self.assertTrue(0 < kw["timeout"] <= budget)
-        self.assertGreater(calls[0][1]["timeout"], s.ollama_timeout)  # long history: not the 60 s default
-
-
-# --------------------------------------------------------------------------- #
-# Hybrid specialist classifier: gate, privacy, high-risk, caps, failure
+# Hybrid specialist classifier: gate, high-risk, caps, failure
 # --------------------------------------------------------------------------- #
 def settings(**kw):
     base = dict(enabled=True, classifier="local")
@@ -491,14 +321,6 @@ class ClassifierGateTest(unittest.TestCase):
             self.assertEqual(reasons[name], "classifier:cap")
         self.assertEqual(sp.MAX_CLASSIFIER_ADDITIONS, 2)
         self.assertFalse(hasattr(sp, "HIGH_RISK"))
-
-    def test_private_task_never_reaches_classifier(self):
-        called = []
-        for text in (f"{NO_MATCH} #privacy", f"#privacy\n{NO_MATCH}"):
-            t = sp.route_text(text, settings(), readiness=ready,
-                              classifier=lambda v, p: called.append(1) or ["philosophy"])
-            self.assertEqual(t["classifier"], "skipped:private")
-        self.assertEqual(called, [])
 
     def test_timeout_or_failure_adds_nothing(self):
         def timeout(visible, pool):
@@ -556,14 +378,6 @@ class LocalClassifierTest(unittest.TestCase):
         self.assertNotIn(secret_word, text)
         self.assertNotIn("structured way", text)
         self.assertIn("philosophy", out["context"])
-
-    def test_hook_private_turn_never_calls_local_classifier(self):
-        calls = []
-        s = config_mod.RouterSettings(**dict(ROLES, specialist_routing=True, specialist_selection_mode="hybrid", specialist_classifier="local"))
-        h = hook_mod.SpecialistHook(s, backend_factory=FakeBackend({"qwen3.5:27b": "philosophy"}, calls))
-        with mock.patch.object(sp, "knowledge_readiness", side_effect=lambda n, r: ready(n)):
-            self.assertIsNone(h.on_pre_llm_call(session_id="s", user_message=f"#privacy {NO_MATCH}"))
-        self.assertEqual(calls, [])
 
 
 # --------------------------------------------------------------------------- #
@@ -639,16 +453,16 @@ class ReadbackInvariantTest(unittest.TestCase):
         return self.lr._invariants(nat, lb, CLIPROXY)
 
     def test_auto_title_following_main_cliproxy_route_is_accepted(self):
-        # Hermes resolves an empty YAML model to the string "None".
-        for model in (None, "", "None"):
+        for model in (None, ""):
             self.assertEqual(self.bad(_nat({"provider": "auto", "model": model, "base_url": ""})), [], model)
         main = {"provider": "custom", "model": "gpt-6.1-terra", "base_url": CLIPROXY + "/"}
-        self.assertEqual(self.bad(_nat({"provider": "auto", "model": "None", "base_url": ""}, main)), [])
+        self.assertEqual(self.bad(_nat({"provider": "auto", "model": "", "base_url": ""}, main)), [])
+        self.assertTrue(self.bad(_nat({"provider": "auto", "model": "None", "base_url": ""}, main)))
 
     def test_auto_title_fails_when_main_is_not_the_configured_cliproxy(self):
         for main in ({"provider": "custom", "model": "opus", "base_url": "http://127.0.0.1:3456/v1"},
                      {"provider": "openrouter", "model": "x", "base_url": ""}, {}):
-            bad = self.bad(_nat({"provider": "auto", "model": "None", "base_url": ""}, main))
+            bad = self.bad(_nat({"provider": "auto", "model": "", "base_url": ""}, main))
             self.assertEqual(len(bad), 1, (main, bad))
             self.assertIn("not the configured CLIProxyAPI", bad[0])
 
@@ -744,7 +558,39 @@ class InstallerRenderTest(_InstallerFixture):
         self.assertEqual(self.get(cfg, "kanban.auto_decompose"), "true")
         self.assertEqual(self.get(cfg, "auxiliary.title_generation.reasoning_effort"), "low")
         self.assertEqual(self.get(cfg, "auxiliary.title_generation.provider"), "auto")
-        self.assertEqual(self.get(cfg, "agent.reasoning_effort"), "high")
+        self.assertEqual(self.get(cfg, "auxiliary.title_generation.model"), "")
+        self.assertEqual(self.get(cfg, "auxiliary.title_generation.base_url"), "")
+        self.assertEqual(self.get(cfg, "agent.reasoning_effort"), "medium")
+
+    def test_ollama_picker_keeps_the_default_and_lists_chat_tags_once(self):
+        import yaml
+        url = "http://100.64.0.10:11434/v1"
+        r = self.install(f"OLLAMA_BASE_URL={url}\nOLLAMA_CHAT_MODEL=org/Qwen:latest\n"
+                         "OLLAMA_EXTRA_CHAT_MODELS=org/Qwen:latest, other/chat:27b,,\n", "--force")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        config = yaml.safe_load((self.home / "config.yaml").read_text())
+        self.assertEqual(config["providers"]["ollama"], {
+            "name": "Ollama", "base_url": url, "transport": "chat_completions",
+            "default_model": "org/Qwen:latest", "discover_models": False,
+            "models": ["org/Qwen:latest", "other/chat:27b"],
+        })
+        self.assertEqual(config["model"]["provider"], "custom")
+        self.assertNotEqual(config["model"]["base_url"], url)
+        self.assertNotIn("other/chat:27b", str(config["fallback_providers"]))
+
+    def test_claude_picker_uses_the_proxy_with_exact_ids(self):
+        import yaml
+        r = self.install("CLAUDE_MAX_PROXY_PORT=4567\n", "--force")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        config = yaml.safe_load((self.home / "config.yaml").read_text())
+        claude = config["providers"]["claude-max"]
+        self.assertEqual((claude["base_url"], claude["key_env"], claude["discover_models"]),
+                         ("http://127.0.0.1:4567/v1", "CLAUDE_MAX_PROXY_API_KEY", False))
+        self.assertIn(claude["default_model"], claude["models"])
+        # The router rewrites family aliases and must leave a picked version alone.
+        self.assertTrue(all(cx.alias_to_tier(m) is None for m in claude["models"]))
+        self.assertNotIn("api_key", claude)
+        self.assertEqual(config["delegation"]["model"], "opus")
 
     def test_local_roles_fallback_chains_and_aux_provider(self):
         r = self.install("AUX_BASE_URL=http://100.64.0.10:11434/v1\nAUX_PROVIDER=auto\n"
@@ -775,10 +621,7 @@ class InstallerRenderTest(_InstallerFixture):
         self.assertIn("fallback_chain: []", text)
         self.assertEqual(self.get(self.home / "config.yaml", "auxiliary.compression.reasoning_effort"), "low")
         self.assertEqual(self.get(self.home / "config.yaml", "compression.context_timeout_seconds"), "120")
-        # Privacy stays default-on in the template; an explicit opt-out is preserved.
-        self.assertEqual(self.get(self.home / "config.yaml", f"{SETTINGS}.privacy_routing"), "true")
-        self.install("MODEL_ROUTER_PRIVACY=false\n", "--force")
-        self.assertEqual(self.get(self.home / "config.yaml", f"{SETTINGS}.privacy_routing"), "false")
+        self.assertNotRegex(text, r"privacy_routing|private_terms|private_paths")
 
     def test_compression_defaults_to_cliproxy_not_ollama(self):
         """Even with title generation pinned to Ollama, compression renders
@@ -847,22 +690,6 @@ class InstallerRenderTest(_InstallerFixture):
         self.assertEqual(self.get(cfg, f"{SETTINGS}.ollama_fallback_model"), "qwen3.6:27b")
         self.assertEqual(self.get(cfg, f"{SETTINGS}.ollama_agent_model"), "qwen3.8:27b")
 
-    def test_private_terms_survive_force_and_env_wins(self):
-        live = LIVE_CONFIG + '        private_terms:\n        - Project Neptune\n        - say "hi"\n' \
-                             '        private_paths: ["/vault/"]\n'
-        r = self.install("", "--force", live=live)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        cfg = self.home / "config.yaml"
-        self.assertEqual(self.get(cfg, f"{SETTINGS}.private_terms"), 'Project Neptune,say "hi"')
-        self.assertEqual(self.get(cfg, f"{SETTINGS}.private_paths"), "/vault/")
-        self.assertNotIn("Neptune", r.stdout + r.stderr)  # never logged
-        before = cfg.read_text()
-        self.install("", "--force")  # re-render from the rendered file: stable, no re-escaping
-        self.assertEqual(self.get(cfg, f"{SETTINGS}.private_terms"), 'Project Neptune,say "hi"')
-        self.assertEqual(before.count("Neptune"), cfg.read_text().count("Neptune"))
-        self.install("MODEL_ROUTER_PRIVATE_TERMS=acme-internal, Project: X\n", "--force")
-        self.assertEqual(self.get(cfg, f"{SETTINGS}.private_terms"), "acme-internal,Project: X")
-
     def test_render_only_writes_nothing_under_hermes_home(self):
         out = self.tmp / "render.yaml"
         r = self.install("", "--force", "--render-only", str(out), live=LIVE_CONFIG)
@@ -925,18 +752,16 @@ print(json.dumps({"primary": strip(seen[0]), "stall_retry": strip(seen[1]),
 
 
 # Runs in the Hermes venv: the rendered CLIProxyAPI compression route through
-# Hermes' own call_llm against a stub "CLIProxyAPI" on loopback. argv: config,
-# "guard"|"noguard" (install the model-router aux guard first), JSON list of
+# Hermes' own call_llm against a stub "CLIProxyAPI" on loopback. argv: config, JSON list of
 # models the stub answers with 429 (a per-model usage limit).
 _CLIPROXY_COMPRESSION_WIRE = r"""
-import http.server, importlib.util, json, os, sys, tempfile, threading, yaml
+import http.server, json, os, sys, tempfile, threading, yaml
 seen = []
-missing = set(json.loads(sys.argv[3]))
+missing = set(json.loads(sys.argv[2]))
 class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        seen.append({"path": self.path, "model": body.get("model"), "auth": self.headers.get("Authorization"),
-                     "marker": "#privacy" in json.dumps(body.get("messages"))})
+        seen.append({"path": self.path, "model": body.get("model"), "auth": self.headers.get("Authorization")})
         if body.get("model") in missing:
             code, out = 429, {"error": {"message": "usage limit reached for this model",
                                         "type": "rate_limit_error", "code": "rate_limit_exceeded"}}
@@ -959,26 +784,14 @@ home = tempfile.mkdtemp()
 yaml.safe_dump({k: cfg[k] for k in ("model", "auxiliary", "compression")}, open(f"{home}/config.yaml", "w"))
 os.environ.update(HERMES_HOME=home, CLIPROXY_API_KEY="cptest", CLIPROXY_BASE_URL=url)
 sys.path.insert(0, os.environ["HERMES_AGENT_DIR"])
-if sys.argv[2] == "guard":
-    pdir = os.environ["PLUGIN_DIR"]
-    spec = importlib.util.spec_from_file_location("model_router_wire", f"{pdir}/__init__.py",
-                                                  submodule_search_locations=[pdir])
-    mod = importlib.util.module_from_spec(spec); sys.modules["model_router_wire"] = mod
-    spec.loader.exec_module(mod)
-    from model_router_wire import aux_guard, router_config
-    assert aux_guard.install(aux_guard.proxy_urls(router_config.load_settings(lambda k, d=None: d)))
 from agent.auxiliary_client import call_llm
-from agent.aux_egress_guard import AuxCloudEgressRefused
 res = {}
-for name, text in (("public", "summarize: the build passed"),
-                   ("privacy", "[USER]: #privacy\nmy salary is 123"),
-                   ("private", "[USER]: #private notes")):
+for name, text in (("plain", "summarize: the build passed"),
+                   ("tagged", "[USER]: #privacy\nnotes")):
     before = len(seen)
     try:
         call_llm(task="compression", messages=[{"role": "user", "content": text}])
         res[name] = "sent"
-    except AuxCloudEgressRefused:
-        res[name] = "refused"
     except Exception as exc:
         res[name] = type(exc).__name__
     res[name + "_requests"] = seen[before:]
@@ -996,7 +809,7 @@ class HermesNativeTest(_InstallerFixture):
     def native(self, config):
         r = subprocess.run([str(VENV_PY), str(REPO / "scripts" / "hermes-native-check.py"), "--config", str(config)],
                            capture_output=True, text=True, timeout=120,
-                           env=dict(os.environ, HERMES_AGENT_DIR=str(AGENT_DIR)))
+                           env=dict(os.environ, HERMES_AGENT_DIR=str(AGENT_DIR), HERMES_DISABLE_LAZY_INSTALLS="1"))
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
 
@@ -1022,56 +835,45 @@ class HermesNativeTest(_InstallerFixture):
         self.install("AUX_BASE_URL=http://100.64.0.10:11434/v1\nAUX_COMPRESSION_ROUTE=aux\n",
                      "--render-only", str(out))
         r = subprocess.run([str(VENV_PY), "-c", _COMPRESSION_WIRE, str(out)], capture_output=True, text=True,
-                           timeout=120, env=dict(os.environ, HERMES_AGENT_DIR=str(AGENT_DIR)))
+                           timeout=120, env=dict(os.environ, HERMES_AGENT_DIR=str(AGENT_DIR), HERMES_DISABLE_LAZY_INSTALLS="1"))
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
         res = json.loads(r.stdout.strip().splitlines()[-1])
         for route in ("primary", "stall_retry"):
             self.assertEqual(res[route].get("reasoning_effort"), "none", res)
             self.assertNotIn("reasoning", res[route], res)
         self.assertEqual(res["aux_timeout"], 600.0)
-        self.assertEqual(res["budgets"], [420.0, 900.0])
+        # Hermes lifts the idle window to the summary budget, so prefill is never cut off.
+        self.assertEqual(res["budgets"], [600.0, 900.0])
 
-    def cliproxy_wire(self, mode, missing=(), extra=""):
+    def cliproxy_wire(self, missing=(), extra=""):
         out = self.tmp / "render.yaml"
         self.install("AUX_BASE_URL=http://100.64.0.10:11434/v1\n" + extra, "--render-only", str(out))
-        r = subprocess.run([str(VENV_PY), "-c", _CLIPROXY_COMPRESSION_WIRE, str(out), mode, json.dumps(missing)],
+        r = subprocess.run([str(VENV_PY), "-c", _CLIPROXY_COMPRESSION_WIRE, str(out), json.dumps(missing)],
                            capture_output=True, text=True, timeout=180,
-                           env=dict(os.environ, HERMES_AGENT_DIR=str(AGENT_DIR),
-                                    PLUGIN_DIR=str(REPO / "hermes" / "plugins" / "model-router")))
+                           env=dict(os.environ, HERMES_AGENT_DIR=str(AGENT_DIR), HERMES_DISABLE_LAZY_INSTALLS="1"))
         self.assertEqual(r.returncode, 0, r.stderr[-3000:])
         return json.loads(r.stdout.strip().splitlines()[-1])
 
-    def test_cliproxy_compression_wire_and_private_refusal(self):
-        """Compression reaches CLIProxyAPI as gpt-6.1-terra with the proxy key;
-        a #privacy/#private payload is refused before any byte is sent."""
-        res = self.cliproxy_wire("guard")
-        self.assertEqual(res["public"], "sent", res)
-        self.assertEqual([(q["model"], q["auth"]) for q in res["public_requests"]],
-                         [("gpt-6.1-terra", "Bearer cptest")])
-        for name in ("privacy", "private"):
-            self.assertEqual(res[name], "refused", res)
-            self.assertEqual(res[name + "_requests"], [], res)
+    def test_cliproxy_compression_wire(self):
+        """Compression reaches CLIProxyAPI as gpt-6.1-terra with the proxy key, tagged or not."""
+        res = self.cliproxy_wire()
+        for name in ("plain", "tagged"):
+            self.assertEqual(res[name], "sent", res)
+            self.assertEqual([(q["model"], q["auth"]) for q in res[name + "_requests"]],
+                             [("gpt-6.1-terra", "Bearer cptest")])
 
     def test_cliproxy_compression_explicit_fallback(self):
         # Default: no fallback at all — a failing Terra is not retried on any other model.
-        res = self.cliproxy_wire("guard", missing=["gpt-6.1-terra"])
-        chat = [q for q in res["public_requests"] if q["path"].endswith("/chat/completions")]
+        res = self.cliproxy_wire(missing=["gpt-6.1-terra"])
+        chat = [q for q in res["plain_requests"] if q["path"].endswith("/chat/completions")]
         self.assertEqual({q["model"] for q in chat}, {"gpt-6.1-terra"}, res)
         # An explicit eligible fallback is the only second hop.
-        res = self.cliproxy_wire("guard", missing=["gpt-6.1-terra"],
+        res = self.cliproxy_wire(missing=["gpt-6.1-terra"],
                                  extra="AUX_COMPRESSION_FALLBACK_MODEL=gpt-6.1-sol\n")
-        self.assertEqual(res["public"], "sent", res)
-        chat = [q for q in res["public_requests"] if q["path"].endswith("/chat/completions")]
+        self.assertEqual(res["plain"], "sent", res)
+        chat = [q for q in res["plain_requests"] if q["path"].endswith("/chat/completions")]
         self.assertEqual([(q["model"], q["auth"]) for q in chat],
                          [("gpt-6.1-terra", "Bearer cptest"), ("gpt-6.1-sol", "Bearer cptest")])
-        self.assertEqual((res["privacy"], res["privacy_requests"]), ("refused", []), res)
-
-    def test_core_guard_alone_leaks_loopback_cloud_proxy(self):
-        """Why the plugin extension is load-bearing: Hermes core treats the
-        loopback CLIProxyAPI as local and skips the privacy scan."""
-        res = self.cliproxy_wire("noguard")
-        self.assertEqual(res["privacy"], "sent", res)
-        self.assertTrue(res["privacy_requests"][0]["marker"], res)
 
     def test_auto_provider_with_local_base_url_resolves_to_main(self):
         """Why the installer never renders `auto` next to a local base_url."""
@@ -1105,8 +907,9 @@ class HermesNativeTest(_InstallerFixture):
                             capture_output=True, text=True, timeout=300)
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         self.assertIn("live config matches the render", ok.stdout)
-        cfg.write_text(cfg.read_text().replace("provider: custom\n    model: qwen3.5:27b",
-                                               "provider: auto\n    model: qwen3.5:27b", 1))
+        title = "  title_generation:\n    provider: custom"
+        self.assertIn(title, cfg.read_text())
+        cfg.write_text(cfg.read_text().replace(title, "  title_generation:\n    provider: auto", 1))
         bad = subprocess.run([sys.executable, "scripts/local-route.py", "readback"], cwd=REPO, env=env,
                              capture_output=True, text=True, timeout=300)
         self.assertEqual(bad.returncode, 1, bad.stdout)

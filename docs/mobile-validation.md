@@ -1,5 +1,11 @@
 # iOS/iPad mobile validation
 
+For registered mobile projects, use the [build-only queue](build-runners.md).
+Each app runs on its supported simulator family. The instructions below
+cover the older Hermes peer setup.
+
+## Legacy peer workflow
+
 The iOS/iPad-first path of the [Kanban workflow](discord-kanban-workflow.md).
 It runs in stages on one exact commit:
 

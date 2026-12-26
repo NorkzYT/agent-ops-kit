@@ -194,7 +194,7 @@ class CapabilityHookTest(HookFixture):
                                           "specialist_seeds_root", "specialist_capability_root",
                                           "specialist_capability_catalog_sha256")}
         opener = FakeOpener("pm.lean-prd")
-        with mock.patch.object(hook_mod, "_CLOUD_OPENER", opener), mock.patch.object(plugin.aux_guard, "install"):
+        with mock.patch.object(hook_mod, "_CLOUD_OPENER", opener):
             plugin.register(Ctx(cfg))
             out = hooks["pre_llm_call"](session_id="s", user_message="Create a PRD.")
         self.assertEqual(len(opener.bodies), 1)
@@ -213,13 +213,6 @@ class CapabilityHookTest(HookFixture):
                 self.assertIsNone(h.on_pre_llm_call(session_id="s", user_message=text))
         self.assertIsNone(h.on_pre_llm_call(session_id="s", user_message="Create a PRD.", parent_session_id="p"))
         self.assertEqual(opener.bodies, [])
-
-    def test_private_turn_is_never_sent_and_selects_nothing(self):
-        opener = FakeOpener("pm.lean-prd")
-        out, log = self.call(self.hook(opener), "#privacy Create a PRD for our internal billing tool.")
-        self.assertIsNone(out)
-        self.assertEqual(opener.bodies, [])
-        self.assertIn("capabilities=skipped", log)
 
     def test_no_key_or_classifier_failure_selects_no_capability(self):
         with mock.patch.dict(os.environ, {"CLIPROXY_API_KEY": ""}):
@@ -433,7 +426,7 @@ class PlannerCommandTest(HookFixture):
     def test_render_refuses_unsafe_or_relative_roots(self):
         self.install_planner()
         catalog = hook_mod.load_capability_catalog(str(self.root), self.pin)
-        trace = {"task": "t", "privacy": "public",
+        trace = {"task": "t",
                  "capability_selection": {"outcome": "ok", "picks": ["pm.lean-prd"]}}
         good = hook_mod.render_capability_lines(trace, catalog, str(self.root))
         self.assertEqual(shlex.split(self.plan_command("\n".join(good)))[:2],

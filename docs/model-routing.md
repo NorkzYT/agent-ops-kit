@@ -1,22 +1,119 @@
-# Model routing & privacy
+# Model routing
 
-Two concerns, one bundled Hermes plugin (`hermes/plugins/model-router/`) plus
-native config:
-
-1. **Complexity routing** — pick the cheapest model that fits each request.
-2. **Privacy routing** — keep private data off every cloud provider, fail-closed.
-
-Secrets stay in `.env`; only routing knobs live in `config.yaml`.
+Orca selects the main model and effort. The kit monitors transport outcomes,
+checks model eligibility and keeps specialist suggestions separate from model selection.
+Private gateways have their own configuration.
 
 ## Providers at a glance
 
 | Role | Provider | Endpoint | Models |
 |------|----------|----------|--------|
-| Orchestrator | CLIProxyAPI (ChatGPT) | `:8317/v1` | `gpt-6.1-terra`, newest eligible live Sol (static `gpt-6.2-sol`), newest eligible live Astra (static `gpt-6.2-astra`); never below the [GPT model floor](#gpt-model-floor) — see [Newest Sol/Astra](#newest-solastra-live-catalog) |
+| Orchestrator | CLIProxyAPI (ChatGPT) | `:8317/v1` | `gpt-6.1-terra`, eligible Sol and Astra IDs selected in Orca; never below the [GPT model floor](#gpt-model-floor) — see [Newest Sol/Astra](#newest-solastra-live-catalog) |
 | Coding (delegation) | claude-max-proxy (Claude Max) | `:3456/v1` | `opus`, `sonnet`, `haiku`, `fable`, `default` |
-| Local / private / aux | Ollama (OpenAI-compatible) | `:11434/v1` (or a Tailscale host) | routine `qwen3.5:27b`, fallback `qwen3.6:27b`, agent `qwen3.8:27b` ([Local model roles](#local-model-roles)) |
+| Local / aux | Ollama (OpenAI-compatible) | `:11434/v1` (or a Tailscale host) | routine `qwen3.5:27b`, fallback `qwen3.6:27b`, agent `qwen3.8:27b` ([Local model roles](#local-model-roles)) |
 
-## Task-scoped routing (`llm_request` middleware)
+## Regular Hermes defaults
+
+New regular sessions default to Terra Medium. Select a model and effort in
+Orca. Existing chats can keep an earlier choice. The plugin leaves both fields
+alone, even after a failed test or a lengthy goal. Prompt tags such as `#pin`,
+`#sol` and `#max` have no routing effect in this mode. Hermes still controls
+provider fallbacks, model-specific effort support and separate auxiliary calls.
+Delegated coding keeps its configured model. New versions of eligible GPT
+families work with the existing floor. New family names still require review.
+
+Use `make router-logs-follow` to compare the requested effort, requested
+model and provider-reported `served=` value with the same request ID. A stream
+may report only that it opened. A missing effort field appears as `unset`.
+
+### One model per chat
+
+Picking another model for a chat, in Orca or with `/model`, moves what runs under
+it as well:
+
+| Work | On the default model | On a picked model |
+|---|---|---|
+| Subagents (`delegation.backend: chat-model`) | the coding route (`HERMES_CODING_MODEL`) | the picked model |
+| Specialists and their classifier | their own settings | the picked model |
+| Compression with `AUX_COMPRESSION_ROUTE=aux` and no `AUX_BASE_URL` | the chat's model | the picked model |
+| Session titles, background review | the chat's model | the picked model |
+
+`fallback_providers` still applies when the picked model fails, thus a chat on a
+local model can continue in the cloud. Honcho memory keeps its own model.
+
+### Goal usage
+
+`HERMES_GOAL_REQUEST_LIMIT=100` pauses a regular Orca goal before its next
+automatic continuation once the main session has recorded at least 100
+calls in the current round. Set it to 0 for monitoring only. A turn can go
+over the threshold. This is a request count, and token costs vary. It does
+not include separate workers, private gateways or every auxiliary call.
+The native goal turn limit still applies independently.
+
+Accounting starts at the first observed turn of a round, including when
+enabling the limit on an existing goal. Only a session digest, round
+identity and starting count are checkpointed in `~/.hermes/goal-usage/`.
+Manual messages remain available. Check `/goal status` before deliberately
+starting a fresh round with `/goal continue`. A manual resume also grants
+a fresh round. Changing the model does not reset the counter.
+
+### Existing installations
+
+Set these kit values in `.env` to switch from automatic routing. Preserve
+the separate specialist settings.
+
+```dotenv
+MODEL_ROUTER_COMPLEXITY=false
+MODEL_ROUTER_EFFORT=false
+MODEL_ROUTER_CODING_EFFORT=false
+MODEL_ROUTER_FAILURE_ESCALATION=false
+HERMES_GOAL_REQUEST_LIMIT=100
+```
+
+Follow the [configuration apply procedure](install.md). The picker mode
+keeps the GPT floor and blocks an unexpected Astra substitution. Setting
+`MODEL_ROUTER_ASTRA=never` also blocks selecting Astra directly.
+
+To keep a chat on your own hardware, pick an Ollama model in Orca. The kit
+never inspects a message to choose a provider.
+
+## Legacy task routing
+
+The following task controls require `MODEL_ROUTER_COMPLEXITY=true`.
+With the legacy effort switches enabled, `MODEL_ROUTER_FAILURE_ESCALATION=true` makes a foreground test
+failure start a burst of up to six requests at Terra high. A patch,
+write or file edit followed by the same failed check moves to Sol medium.
+Another repair and failure moves to Sol high. Each burst lasts at most
+ten minutes. A passing rerun, a new turn or a new session ends the boost.
+A Medium ceiling still permits a model switch at Medium. The router keeps
+a command digest, counters and timing in memory. It ignores output text,
+background jobs, compound shell commands, permission errors and polling.
+Recognized simple commands include `go test`, `pytest`, `make test`,
+`npm test` and `cargo test`. See `attempts.py` for the full list.
+
+Put one control on its own first line for a specific task.
+
+| Control | Effect within the selected ceiling |
+| --- | --- |
+| `#pin` | Keep the selected eligible Terra or Sol ID and effort, up to High. |
+| `#sol` | Use the newest eligible Sol at Medium. |
+| `#astra` | Authorize the newest eligible Astra at Medium. |
+| `#max` | Authorize Astra at High. |
+| `#quick` | Use Terra at Low. |
+
+The GPT floor and Astra policy still apply. A provider
+outage can still trigger native fallback. The picker shows the configured
+model. Use `make router-logs-follow` and check `served=` for completed calls.
+Turn budgets count goal turns. Each may include many model requests.
+The recovery guard rejects queued automatic continuations of paused or
+completed goals. Manual messages and worker completion notices remain valid.
+
+## Legacy complexity scoring and shared controls
+
+The keyword and length rules below select expensive tiers automatically
+only with `MODEL_ROUTER_FAILURE_ESCALATION=false`. The escalation policy uses
+the same task extraction, status classification and explicit controls.
+
 
 Each request is classified deterministically from the **current user task
 only** — the newest genuine `role: user` turn (Chat Completions `messages` or
@@ -115,9 +212,7 @@ if a live `/v1/models` probe proves it absent. On the **orchestrator/GPT seam**
 the call cannot be redirected to the coding provider, so a forced request is
 **refused with a typed response** at the execution seam rather than sent to the
 wrong provider or faked with a GPT alias — delegate the task (delegation routes
-to the coding proxy) or drop the control. **Privacy stays the higher priority:**
-the fail-closed privacy guard runs first, so a private forced request goes local
-or is refused and never reaches the cloud coding proxy.
+to the coding proxy) or drop the control.
 
 **Bounded task state:** per session the plugin keeps only an opaque task hash,
 tier/effort and the authorization bit (sliding TTL `task_ttl_seconds`, default
@@ -182,12 +277,12 @@ socket operation — connect, each read — not a hard total deadline), 512 KiB 
 failed refresh keeps serving the last good set while it is younger than
 max(15 min, `gpt_catalog_ttl_seconds`). The fetch runs synchronously on the
 first orchestrator request after the cache expires, so that request waits for
-it; a slow but steadily responding endpoint can exceed 3 s in total. A `#privacy` turn never triggers a fetch. When the catalog is
+it; a slow but steadily responding endpoint can exceed 3 s in total. When the catalog is
 unavailable (no key, HTTP error, timeout, malformed body) routing falls back to
 `available_gpt_models` if set (below-floor entries ignored), else the static
 table (`gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra`) — the pre-catalog
 behaviour. Logs carry only
-`catalog=live|static|off|unavailable|private|error` and
+`catalog=live|static|off|unavailable|error` and
 `gpt catalog ok ids=<n>` / `unavailable:<kind>`, never the key, body or ids.
 
 Miss recheck: when a nonempty live set lacks the decided tier's eligible id
@@ -199,7 +294,7 @@ recheck that fails, is malformed or is empty — or raises while the router
 re-evaluates its result — never replaces the known set and never falls back to
 `available_gpt_models` or the static table: the miss stands and the request is
 refused as `recheck-unavailable`, never dispatched unchanged. A recheck only re-reads availability: the tier, Astra authorization
-and floor are already decided, and `#privacy`, coding and static paths never
+and floor are already decided, and coding and static paths never
 recheck. Route logs show `catalog=live-recheck` when it recovered; refusals log
 `reason=no-eligible-model miss=confirmed|cooldown|recheck-unavailable|static|unconfirmed`
 (distinct from `model-below-floor` and `*-gate-error`). This shortens a
@@ -242,8 +337,7 @@ router never upgrades a task to Astra on its own.
   `AUX_COMPRESSION_FALLBACK_MODEL`, `HONCHO_MODEL`,
   `MODEL_ROUTER_SPECIALIST_CLASSIFIER_MODEL`, `MODEL_ROUTER_GPT_MODELS` or
   `KNOWLEDGE_CLASSIFY_MODEL` before writing anything; `make init` refuses a
-  below-floor `HONCHO_MODEL`; the Windows worker installer refuses a
-  below-floor `-Model`.
+  below-floor `HONCHO_MODEL`.
 - **Restart preflight (auxiliary paths).** Auxiliary calls (compression,
   title generation, vision, side questions), their `fallback_chain`, and the
   iteration-limit summary do not pass through the router's
@@ -259,7 +353,7 @@ router never upgrades a task to Astra on its own.
   (`hermes/native-patches/aux-model-floor/README.md`): it is not in the
   installed runtime, the kit does not render its `auxiliary.gpt_model_floor`
   key, and even when built in, the Claude proxy and standalone clients bypass it.
-- Claude coding routes and private Ollama routes are unaffected.
+- Claude coding routes and Ollama routes are unaffected.
 
 **Existing installs.** Profiles cloned before the floor keep their old
 `config.yaml`/`.env` values until migrated. Plan (read-only), then apply with
@@ -313,11 +407,11 @@ version.
 
 ## Reasoning effort
 
-`config.yaml` sets `agent.reasoning_effort: high` as the per-request
+In legacy mode the configured effort (initially Medium) is the per-request
 **ceiling**. With the plugin's `effort_routing` on (default), managed
 orchestrator (GPT) requests get their effort rewritten per task — low for
-status questions, medium for ordinary/planning work, high only for genuinely
-hard tasks or authorized max — never above the ceiling, and both transport
+status questions, medium for ordinary work, and high within the limits
+of the active policy. Both transport
 shapes are kept consistent (Chat Completions `reasoning_effort` /
 `extra_body.reasoning.effort`, Responses `reasoning.effort`), so no stale
 conflicting `high` rides along. Fields the request does not carry are never
@@ -325,7 +419,8 @@ invented, and explicitly disabled reasoning is never re-enabled.
 
 **Coding requests** (claude-max-proxy) get a task-based Claude effort with
 `coding_effort_routing` on (default), from the same current-task
-classification and independent of the model choice (`opus`/`fable`):
+classification. The table describes legacy scoring. With verification-based
+escalation ordinary workers stay on Opus medium.
 
 | Current coding task | Effort | Proxy thinking budget |
 |---------------------|--------|-----------------------|
@@ -335,22 +430,45 @@ classification and independent of the model choice (`opus`/`fable`):
 | leading standalone `#max`/`#astra` line (authorized, same TTL rules as Astra) | `max` | 64k |
 
 The coding effort is capped by `coding_effort_ceiling` (default `max`), not
-by `agent.reasoning_effort` — that orchestrator ceiling (`high`) would rule
+by `agent.reasoning_effort` — that orchestrator ceiling (`medium`) would rule
 out `xhigh`. Every effort field the request carries is rewritten (Hermes'
 custom provider sends top-level `reasoning_effort`, which the proxy reads);
 a coding request with no reasoning field gets a top-level `reasoning_effort`
 so the proxy's `DEFAULT_THINKING_BUDGET` is not silently used instead;
 explicitly disabled reasoning (`none`, `enabled: false`) is never re-enabled.
 Only managed coding aliases (`opus`/`fable`) are touched: GPT/orchestrator
-effort, the private path (local answers always send `reasoning_effort:
-"none"`), and Ollama fallback hops (a non-managed model id) are unchanged.
+effort and Ollama fallback hops (a non-managed model id) are unchanged.
 `MODEL_ROUTER_CODING_EFFORT=false` restores the previous behavior (configured
 effort passes through untouched). **Auxiliary** title/compression calls keep their per-entry
 `reasoning_effort` from native config (compression never runs at `high`; see
 [Auxiliary work](#auxiliary-work-title-generation-compression)).
 
+If enabled GPT effort fields disagree, the lowest recognized level caps
+the request. A session set to low can use Astra at low effort with a
+leading standalone `#astra` line. A short continuation can retain that
+authorization. A long goal alone cannot grant it.
+
 Model selection (which model) and reasoning effort (how hard it thinks) are
 decided independently by the same task classification.
+
+### Limit coding effort in Orca
+
+Use `/reasoning low` in each regular Hermes chat to cap GPT effort for
+that session. To cap delegated Opus and Fable requests too, set this in
+the kit's `.env` with coding effort routing enabled.
+
+```dotenv
+MODEL_ROUTER_CODING_EFFORT_CEILING=medium
+```
+
+Follow the [configuration steps](install.md) and check the host gateway's
+registration log for `coding_effort=auto/medium`. Even `#max` and `#astra`
+respect the coding cap. It limits effort per request. A long goal can
+still use many calls or select Fable.
+
+Regular Orca chats use the host gateway. Opening a new chat on that
+gateway does not reload its router. An [isolated Ollama chat](orca-local.md)
+uses its own gateway and keeps its own settings.
 
 ## Observability
 
@@ -364,7 +482,7 @@ disabled), stable reason labels and an outcome
 (`rewritten` / `unchanged` / `no-candidate` / `refuse-scheduled` /
 `forced-coding` / `forced-coding-unroutable`). A forced-coding request carries
 the `force:opus` / `force:fable` reason label and is identified on both seams.
-Prompt content, secrets and private values never appear in logs.
+Prompt content and secrets never appear in logs.
 
 At the execution seam, managed requests also get a `model_router: outcome …`
 line distinguishing **requested** (what the middleware selected) from
@@ -397,9 +515,9 @@ into the plugin settings and the native chains. No role relies on
 
 | Role | Default | `.env` | Plugin setting | Used by |
 |------|---------|--------|----------------|---------|
-| routine | `qwen3.5:27b` | `OLLAMA_ROUTINE_MODEL` | `ollama_routine_model` | ordinary private turns, title generation (`AUX_MODEL` default; compression too with `AUX_COMPRESSION_ROUTE=aux`), specialist classifier |
+| routine | `qwen3.5:27b` | `OLLAMA_ROUTINE_MODEL` | `ollama_routine_model` | title generation (`AUX_MODEL` default; compression too with `AUX_COMPRESSION_ROUTE=aux`), specialist classifier |
 | fallback | `qwen3.6:27b` | `OLLAMA_FALLBACK_MODEL` | `ollama_fallback_model` | one retry after a role-model failure; last hop of both native chains; aux `fallback_chain` |
-| agent | `qwen3.8:27b` | `OLLAMA_AGENT_MODEL` | `ollama_agent_model` | difficult private turns (high/max tier), private delegated coding, `#opus`/`#fable` when private, the native fallback agent |
+| agent | `qwen3.8:27b` | `OLLAMA_AGENT_MODEL` | `ollama_agent_model` | the native fallback agent |
 
 `OLLAMA_CHAT_MODEL` is the legacy single-model knob. When it is set, it is
 the default for routine and agent, there is no default fallback, and the
@@ -408,44 +526,14 @@ model it has pulled. Set the three `OLLAMA_*_MODEL` roles to get the hierarchy.
 
 Cloud stays primary for normal work: the orchestrator on CLIProxyAPI
 (terra/sol), coding on claude-max-proxy (opus/fable). The local roles
-answer only `#privacy` turns, auxiliary calls pinned to Ollama, the specialist
+answer only auxiliary calls pinned to Ollama, the specialist
 classifier, and the native fallback tail after both cloud providers failed.
 
-**Private traffic (plugin seam).** Hermes' native `fallback_providers` cannot
-pick a model by task difficulty, and private traffic must never enter it, so
-the selection lives in the plugin's `llm_execution` privacy path:
-
-1. Role from the current task only: `agent` for a coding-family request
-   (claude-max-proxy seam), a forced coding control, or a `high`/`max` tier;
-   `routine` otherwise.
-2. The role model answers. On a model-level failure (HTTP error such as a
-   404 for a missing model, a timeout, an unreadable response) the fallback
-   model is tried **once**. A connection failure stops at once: the fallback
-   lives on the same endpoint.
-3. Still nothing: a typed refusal. Never `next_call`, never a cloud provider.
-4. An `ollama_base_url` that is not local (loopback, RFC-1918, CGNAT/Tailscale,
-   link-local, `localhost`, a single-label host or `*.local`/`*.lan`/
-   `*.internal`/`*.home.arpa`/`*.ts.net`) is refused unsent.
-
-Log line: `model_router: private->local ok reason=<labels> role=routine model=qwen3.5:27b attempt=1/2`.
 With only the legacy `ollama_model` set every role is that one model and
 there is no fallback (the pre-roles behavior).
 
 **Limits.**
 
-- The private path is answer-only: the local model gets the messages, not the
-  tools, so a private turn cannot run tools. Tool-using local agent work is the
-  native fallback tail (non-private only).
-- Private turns are sent with top-level `reasoning_effort: "none"` (Ollama
-  0.34 `/v1` honours it; a top-level `think: false` is ignored there) and a
-  bounded `max_tokens`: 2048, reduced to fit what the history leaves of
-  `ollama_context_tokens` (default 65536, the served num_ctx), never below
-  512. Without them qwen3.5:27b spends the turn on `message.reasoning` and an
-  empty `content` is refused. Reasoning text is never used as the answer.
-- The private chain shares one budget: `ollama_timeout` (60 s; model load and
-  queueing) + estimated prefill at 150 tok/s + `max_tokens` at 10 tok/s,
-  capped at 600 s (`budget=` in the `private->local ok` log line). A ~23k-token
-  history took 58 s on the host, so a flat 60 s timed out long sessions.
 - Ollama on the current host keeps one 27b model resident (`ollama ps`).
   Moving between roles reloads the model, about 20-25 s. The classifier has a
   10 s budget, so its first call after an agent turn usually times out and adds
@@ -455,7 +543,7 @@ there is no fallback (the pre-roles behavior).
 
 ## Fallback chains (native Hermes config)
 
-For **normal, non-private** traffic only. Hermes walks the chain on a 429,
+Hermes walks the chain on a 429,
 on a 503/timeout/connection failure (after its retries), and immediately on a
 404 model-not-found. No entry duplicates the primary:
 
@@ -470,121 +558,6 @@ entry whose model matches the backend that just failed. So both local hops are
 real, and `OLLAMA_FALLBACK_MODEL` equal to the agent model collapses to one
 hop. `make local-route-status` prints the chains as Hermes resolves them.
 
-Private traffic never reaches these chains: the privacy guard short-circuits
-before any provider call.
-
-## Privacy routing (`llm_execution` middleware) — fail-closed
-
-Privacy routing is **enabled by default** (`MODEL_ROUTER_PRIVACY` defaults to
-`true` and renders into `config.yaml`). Setting `MODEL_ROUTER_PRIVACY=false` is a
-deliberate, **risky opt-out** that disables the guard entirely; when enabled it
-stays fail-closed as described here.
-
-**Current `.env.example`: opt-out.** The shipped `.env.example` sets
-`MODEL_ROUTER_PRIVACY=false`, and an explicit `false` renders verbatim. With it:
-
-- a `#privacy`/`#private` turn follows the normal cloud route, and earlier
-  marked turns are not withheld from later requests;
-- the installer warns (`MODEL_ROUTER_PRIVACY=false: private data is NOT kept
-  local`), and `make local-route-status` / `local-route-readback` flag it;
-- still enforced, because they do not read this setting: the
-  [auxiliary guard](#auxiliary-pre-egress-guard--fail-closed) refuses a
-  compression payload carrying `#privacy`/`#private`, and the specialist router
-  never sends a marked turn to its classifier or to a cloud-backed profile.
-
-Set `MODEL_ROUTER_PRIVACY=true` and [apply it](install.md#change-a-setting)
-for the per-request local-or-refuse behavior below.
-
-Classification and local-routing errors remain fail-closed. Exceptions from a
-permitted downstream provider call propagate unchanged to normal provider error
-handling; they are not evidence of private content or an unavailable local model.
-A `router-guard` refusal identifies an internal privacy-path failure, not a
-provider timeout. Repository changes require installation and a gateway restart
-to update an already-running plugin instance.
-
-### The `#privacy` marker — the only signal
-
-A request is private **only** when the current user turn carries a standalone
-`#privacy` token that the sender typed (anywhere in the text, any case:
-`#privacy`, `#PRIVACY`, `(#privacy)`; not `#privacy-policy` or `foo#privacy`).
-Typing `#privacy` on its own first line still lets a `#max`/`#astra`/`#opus`/
-`#fable`/`#quick` control line follow it.
-
-A marked request is **never sent to a cloud provider**: the local Ollama model
-answers it, or, when local inference is unavailable, it is **refused**. That
-covers every model call of the turn and a Hermes fallback restart of the same
-turn. A check error is treated as private.
-
-Nothing else makes a request private:
-
-- **Not sticky.** Privacy is decided per request from the current turn. The
-  next turn without `#privacy` is public and goes to the normal (cloud) route,
-  in the same session.
-- **No content classification.** ID numbers, card/bank numbers, IBANs,
-  secrets, credentials, private keys, `private_terms` and `private_paths` do
-  not route anything. Type `#privacy` when a turn must stay local.
-- **`#private` is equivalent to `#privacy`** (same provenance rules, same
-  fail-closed local-or-refuse path); `#local` stays inert.
-
-Only the sender's own text counts. These never activate the marker: system or
-developer prompts, assistant turns, tool results (including Responses function
-outputs and tool-result parts), earlier user turns, appended memory
-(`<memory-context>`, `--- Attached Context ---`), channel backfill before
-`[New message]`, reply quotes and other prepended gateway blocks, Hermes
-runtime envelopes (delegation results, Kanban wakes, process notices), and
-`>`-quoted or fenced text. In an inline attachment relay only the typed prose
-counts; an upload sent with no typed text is the prompt, so its `#privacy`
-counts, and when the relay boundary cannot be proven the whole sender segment
-is checked (both fail toward local).
-
-**Earlier marked turns stay off the cloud.** On a public request the guard
-withholds every earlier marked exchange (the marked user turn and every item up
-to the next user turn: the local answer, tool calls and results) before it is
-sent: text becomes `[withheld: this earlier turn was marked private and
-answered locally]`, tool-call arguments become `{}`, reasoning items and extra
-fields are dropped, and roles plus tool-call ids/names are kept so provider
-pairing rules hold. The current turn and its own tool loop are untouched. A
-withholding error keeps the request local. Log line: `public request; withheld
-N private-history item(s)`.
-
-Limits (see [Honcho and private sessions](#honcho-and-private-sessions--known-limitation)):
-
-- Only the main-loop LLM call is guarded. Memory providers (Honcho) persist
-  and reason over the transcript on their own route, so derived memories of a
-  marked turn can come back in recalled context.
-- Title generation and compression are guarded by Hermes core's auxiliary
-  guard, which this plugin extends: CLIProxyAPI counts as cloud and a
-  `#privacy`/`#private` anywhere in the payload is refused (see
-  [Auxiliary pre-egress guard](#auxiliary-pre-egress-guard--fail-closed)). A
-  session that held a marked turn is therefore not compressed on CLIProxyAPI.
-- A `#privacy` sent as a mid-turn steer inside a tool result does not move an
-  already-public turn local.
-
-### Why this is fail-closed
-
-Hermes middleware is *fail-open*: if a middleware **raises**, Hermes logs a
-warning and continues to the base cloud path. The guard therefore **never
-raises** — every path returns a local result or a refusal object, and the cloud
-callback (`next_call`) is invoked only for traffic proven public. This was
-verified end-to-end through Hermes' own `run_llm_execution_middleware` dispatch:
-a `#privacy` request produced **zero** cloud calls and a refusal; a benign
-request reached the cloud, and the next unmarked turn reached it without the
-marked turn's content. See `make test-router` (the `TestPrivacyCanary`
-cases assert zero bytes to `:8317` and `:3456`).
-
-A refusal is a **final answer** (`finish_reason: stop`, typed by
-`_model_router_refusal` / `_model_router_refusal_reason`), never
-`content_filter`: Hermes answers an HTTP-200 `content_filter` with
-`handle_content_policy_refusal`, which activates the configured fallback chain
-(`HERMES_MODEL` -> `opus`), so a refused private turn would restart on a cloud
-provider. An empty local answer is likewise a local failure (next local model,
-then refuse), because Hermes' empty-response ladder also ends in fallback.
-`TestHermesCoreSeam` runs the refusal through the installed Hermes middleware
-chain and response checks.
-
-> No real secrets are used in any test. All sensitive-looking fixtures are
-> synthetic values chosen to satisfy the deterministic checksums.
-
 ## Auxiliary work (title generation, compression)
 
 Cheap, high-volume helper calls (`auxiliary.title_generation` /
@@ -593,7 +566,9 @@ Cheap, high-volume helper calls (`auxiliary.title_generation` /
 - **Title generation** uses the main route: CLIProxyAPI with the orchestrator
   model (`HERMES_MODEL`, default `gpt-6.1-terra`). `.env.example` sets no `AUX_*` title
   variables, so the installer renders `provider: auto` with
-  `reasoning_effort: low`. `make local-route-readback` accepts this route only
+  `reasoning_effort: low` and empty strings for the model and base URL.
+  Hermes 1.0.1 can send the literal model name `None` for a YAML null.
+  `make local-route-readback` accepts this route only
   while the main model points at the configured CLIProxyAPI.
 - **Compression** uses CLIProxyAPI `gpt-6.1-terra` with no fallback
   ([below](#compression-on-cliproxyapi-default)).
@@ -654,9 +629,7 @@ ones (120 s / 600 s).
 | `AUX_COMPRESSION_MODEL` | `gpt-6.1-terra` | primary model on CLIProxyAPI |
 | `AUX_COMPRESSION_FALLBACK_MODEL` | `none` | optional same-proxy fallback; must be 6.1+ Terra or higher |
 
-Private payloads never take this route: the model-router plugin's guard
-extension (below) refuses a payload carrying `#privacy`/`#private` before
-anything is sent. Verified by `test_cliproxy_compression_wire_and_private_refusal`
+Verified by `test_cliproxy_compression_wire`
 and `test_cliproxy_compression_explicit_fallback` (Hermes' own `call_llm`
 against a stub proxy).
 
@@ -682,93 +655,7 @@ overrides the top-level field, so the local route disables thinking through
 
 Re-run the installer (below) to re-render the `auxiliary.*` entries. With an
 explicit provider Hermes still falls back to the main agent model after a
-non-outage error (for example both local models rejected). The guard below
-blocks that for an outage and for private payloads.
-
-### Auxiliary pre-egress guard — fail-closed
-
-Auxiliary calls run **outside** the main-loop `llm_execution` middleware, so the
-model-router privacy guard above never inspects them. Hermes core therefore
-applies an equivalent pre-egress guard on the auxiliary path
-(`agent/aux_egress_guard.py`). Two independent, fail-closed checks decide whether
-a failed auxiliary request may reach a **cloud** provider:
-
-1. **Local-endpoint pin — secure default-deny.** When an aux task is pinned to a
-   LOCAL endpoint (loopback / RFC-1918 / RFC-6598 CGNAT such as Tailscale /
-   `*.local`) and that endpoint **times out or is unreachable**, the request is
-   **refused/skipped** rather than spilled to the main cloud provider. Prior to
-   this guard a local Ollama outage silently fell back to the cloud, defeating
-   the whole point of pinning a local endpoint. Opt back in with
-   `auxiliary.allow_cloud_fallback: true` (native config; default **false**).
-   Non-outage failures on a local endpoint (a rejected model, an operator's
-   explicit `auxiliary.<task>.fallback_chain` hop) keep the documented fallback.
-
-2. **Private payload — never to cloud.** A payload the core scanner flags as
-   private (`#private` / `#local` tags, secrets/credentials, and the operator
-   `MODEL_ROUTER_PRIVATE_TERMS` / `MODEL_ROUTER_PRIVATE_PATHS` signals) is
-   **never** sent to a cloud provider — on the primary call or on fallback —
-   regardless of `allow_cloud_fallback`. This guard is always on for the
-   auxiliary path and does not depend on `MODEL_ROUTER_PRIVACY`. It lives in
-   Hermes core and still matches content; `#privacy` comes from the plugin
-   extension below.
-
-Both checks fail closed: an unreadable config or a scanner error denies cloud
-egress. `AUX_PROVIDER=auto` with **no** local `AUX_BASE_URL` keeps its documented
-behavior — public traffic still follows the main provider + fallback policy.
-
-**Plugin extension (`aux_guard.py`).** Core's guard has two gaps for this
-stack: it treats every loopback URL as local, and a local endpoint skips the
-privacy scan — but CLIProxyAPI (`:8317`) and claude-max-proxy (`:3456`) listen
-on loopback and answer from cloud models; and its scanner does not know
-`#privacy`. When the model-router plugin loads, it wraps both checks in the
-loaded core module:
-
-- a CLIProxyAPI / claude-max-proxy URL (by port, proxy host name, or the
-  configured `CLIPROXY_BASE_URL` / `CLAUDE_MAX_PROXY_BASE_URL`) is never local,
-  so its payloads are scanned;
-- a standalone `#privacy` / `#private` token **anywhere** in the payload is
-  private (`privacy-marker`). Compression input is a serialized transcript, so
-  the sender provenance the request guard relies on is gone; any occurrence
-  counts, including a quoted or discussed marker.
-
-Errors fail closed (a locality error reads "not local", a scan error reads
-private). The refusal is core's `AuxCloudEgressRefused`; it covers the primary
-call, the main-model retry and the stall retry, which all go through
-`call_llm`. Log line at load: `model_router: aux privacy guard installed`.
-If core's guard module is missing the plugin logs `aux privacy guard
-unavailable` at ERROR; pin compression locally (`AUX_COMPRESSION_ROUTE=aux`)
-until it is back. `test_core_guard_alone_leaks_loopback_cloud_proxy` keeps the
-reason on record: without the extension a `#privacy` payload reaches the proxy.
-
-**Limitations.**
-
-- A refused compression is a summary failure to Hermes: no request is sent,
-  the summary cooldown is armed, and Hermes compacts with its deterministic
-  fallback summary instead of an LLM one. There is no local retry for that
-  call; set `AUX_COMPRESSION_ROUTE=aux` with a local `AUX_BASE_URL` if private
-  sessions must get LLM summaries.
-- The deterministic fallback summary quotes excerpts of the compacted turns,
-  including a marked turn's text (verified with a real `ContextCompressor`).
-  The request guard withholds only earlier *marked user turns*, not a
-  compaction summary, so a later public turn in that session can carry those
-  excerpts to the cloud. Summaries from the `aux` route (Ollama) have the same
-  gap in paraphrased form. Until the request guard also withholds marked
-  summaries, start a fresh session (`/new`) after private work in a long one.
-- The extension depends on the plugin being loaded in the process that
-  compresses (`make local-route-readback` fails when `model-router` is not in
-  `plugins.enabled`).
-
-> **`MODEL_ROUTER_PRIVACY=false` is unsafe.** It disables the main-loop privacy
-> guard entirely, so a `#privacy` turn (and its later history) can reach the
-> cloud. The auxiliary pre-egress guard above still protects auxiliary calls, but
-> it is **not** a substitute for main-loop privacy routing. Leave
-> `MODEL_ROUTER_PRIVACY=true` in production.
-
-> **Follow-up (not yet implemented):** interactive per-call confirmation for a
-> pinned-local outage. It is intentionally omitted here because it cannot fail
-> closed in gateway/headless contexts and must not transmit raw private payload
-> without a separate explicit opt-in. The default-deny policy above is the safe
-> baseline until a fail-closed confirmation channel exists.
+non-outage error (for example both local models rejected).
 
 ## Specialist routing (pilot)
 
@@ -776,13 +663,13 @@ The same plugin can suggest book-backed specialist profiles per task through a
 `pre_llm_call` hook. The plugin default is off (`specialist_routing`); the shipped
 `.env.example` turns it on with `MODEL_ROUTER_SPECIALIST_MAX=6` (hard cap 15)
 and `MODEL_ROUTER_SPECIALIST_CLASSIFIER=cliproxy`. It uses the same
-current-task extraction and `#privacy`/`#private` marker check, and only runs in
+current-task extraction, and only runs in
 the `default` profile. Typed keywords and verified attachment text (PDF/DOCX
-extracted locally) add deterministic signals. For a public task with weak or no
+extracted locally) add deterministic signals. For a task with weak or no
 keyword matches, or with verified attachments, the hybrid classifier (CLIProxyAPI
 `gpt-6.1-terra` at `medium` effort, or `local`, the routine role below) may add
 at most two profiles. The cap applies once, to the combined list.
-Marked turns never reach either classifier. See
+See
 [specialist-routing.md](specialist-routing.md).
 
 ## Configuration
@@ -794,10 +681,10 @@ and their `.env` fallbacks:
 
 | Setting | `.env` fallback | Purpose |
 |---------|-----------------|---------|
-| `complexity_routing` | `MODEL_ROUTER_COMPLEXITY` | enable the task-scoped model rewrite (default **true**) |
-| `privacy_routing` | `MODEL_ROUTER_PRIVACY` | the fail-closed `#privacy` guard, **enabled by default**; `MODEL_ROUTER_PRIVACY=false` is a deliberate, risky opt-out that disables it (and `#privacy`) entirely |
-| `effort_routing` | `MODEL_ROUTER_EFFORT` | per-task reasoning-effort rewrite for managed GPT requests (default **true**; never above the config ceiling) |
-| `coding_effort_routing` | `MODEL_ROUTER_CODING_EFFORT` | per-task Claude effort for managed coding requests (default **true**; see [Reasoning effort](#reasoning-effort)) |
+| `complexity_routing` | `MODEL_ROUTER_COMPLEXITY` | enable the task-scoped model rewrite (installer default **false**) |
+| `failure_escalation` | `MODEL_ROUTER_FAILURE_ESCALATION` | bounded escalation on failed tests (installer default **false**) |
+| `effort_routing` | `MODEL_ROUTER_EFFORT` | per-task reasoning-effort rewrite for managed GPT requests (installer default **false**; never above the config ceiling) |
+| `coding_effort_routing` | `MODEL_ROUTER_CODING_EFFORT` | per-task Claude effort for managed coding requests (installer default **false**; see [Reasoning effort](#reasoning-effort)) |
 | `coding_effort_ceiling` | `MODEL_ROUTER_CODING_EFFORT_CEILING` | cap for the coding effort: `low`/`medium`/`high`/`xhigh`/`max` (default `max`; anything else loads as `max`) |
 | `astra_policy` | `MODEL_ROUTER_ASTRA` | `task` (default: leading standalone `#max`/`#astra` line authorizes), `always` (legacy allow), `never` |
 | `gpt_catalog` | `MODEL_ROUTER_GPT_CATALOG` | `live` (default: newest Sol/Astra from CLIProxyAPI `/v1/models`) or `off` (static table / `available_gpt_models`); anything else loads as `live` |
@@ -805,14 +692,12 @@ and their `.env` fallbacks:
 | `gpt_catalog_base_url` | `MODEL_ROUTER_GPT_CATALOG_BASE_URL` | catalog base URL; empty = `$CLIPROXY_BASE_URL` or `http://127.0.0.1:$CLIPROXY_PORT/v1` |
 | `gpt_catalog_key_env` | `MODEL_ROUTER_GPT_CATALOG_KEY_ENV` | name of the env var holding the bearer (default `CLIPROXY_API_KEY`; the value is never stored in config) |
 | `task_ttl_seconds` | `MODEL_ROUTER_TASK_TTL` | sliding TTL for per-session task state / authorization (default 1800) |
-| `ollama_base_url` | `OLLAMA_BASE_URL` | host-reachable **local** endpoint (a non-local URL is refused) |
+| `ollama_base_url` | `OLLAMA_BASE_URL` | host-reachable **local** endpoint (the local classifier refuses a non-local URL) |
 | `ollama_model` | `OLLAMA_CHAT_MODEL` | legacy single model: the default for every unset role (rendered as the routine model) |
 | `ollama_routine_model` | `OLLAMA_ROUTINE_MODEL` | routine role (`qwen3.5:27b`) |
 | `ollama_fallback_model` | `OLLAMA_FALLBACK_MODEL` | fallback role (`qwen3.6:27b`); empty = no local fallback |
 | `ollama_agent_model` | `OLLAMA_AGENT_MODEL` | agent role (`qwen3.8:27b`) |
 | `specialist_*` | `MODEL_ROUTER_SPECIALIST*` | specialist router, selection mode (`MODEL_ROUTER_SPECIALIST_MODE`, default `ai`: the classifier selects from the installed catalog; `hybrid`/`keywords` opt-in) and classifier ([specialist-routing.md](specialist-routing.md)); presence-aware on `--force` |
-| `private_terms` | `MODEL_ROUTER_PRIVATE_TERMS` | **ignored by request routing** (only `#privacy`); a warning is logged at load when set. Still read by knowledge-classify's offline gate (presence-aware on `--force`, never logged) |
-| `private_paths` | `MODEL_ROUTER_PRIVATE_PATHS` | same as `private_terms` |
 
 All knobs are backwards-compatible: a pre-upgrade config without the new keys
 gets the balanced defaults (effort rewrite on, Astra opt-in per task), and
@@ -831,9 +716,7 @@ Discord turn. Nothing below restarts the gateway except step 6.
    make local-models            # qwen3.5:27b, qwen3.6:27b, qwen3.8:27b present with "tools"
    ```
 
-2. Set the roles in `.env`. `MODEL_ROUTER_PRIVACY=true` is required for
-   private turns to stay local. With `false` the guard is off, and private text
-   in ordinary turns can reach the cloud.
+2. Set the roles in `.env`.
 
    ```
    OLLAMA_BASE_URL=http://100.64.0.10:11434/v1
@@ -843,7 +726,6 @@ Discord turn. Nothing below restarts the gateway except step 6.
    AUX_BASE_URL=http://100.64.0.10:11434/v1
    AUX_MODEL=qwen3.5:27b
    # compression stays on CLIProxyAPI gpt-6.1-terra unless AUX_COMPRESSION_ROUTE=aux
-   MODEL_ROUTER_PRIVACY=true
    MODEL_ROUTER_SPECIALISTS=true
    MODEL_ROUTER_SPECIALIST_MAX=4
    MODEL_ROUTER_SPECIALIST_CLASSIFIER=local
@@ -884,9 +766,7 @@ Discord turn. Nothing below restarts the gateway except step 6.
    make specialist-status
    ```
 
-7. One real turn each: a `#privacy` question
-   (`make router-logs` shows `private->local ok ... role=routine model=qwen3.5:27b`),
-   and an open-ended public question with no clear domain
+7. One real turn: an open-ended question with no clear domain
    (`make specialist-logs` shows `gate=no-match classifier_model=...`).
 
 **Rollback.**
@@ -908,101 +788,11 @@ Discord turn. Nothing below restarts the gateway except step 6.
 The previous plugin ignores the new settings keys, and the new plugin reads an
 old config through `ollama_model`, so either half can be rolled back alone.
 
-## Readiness — when is private routing *live*?
-
-Private routing is **fully active only** when both hold:
-
-1. **Ollama is reachable from the host** where Hermes runs. In `docker-compose`
-   Ollama is loopback-only *inside* Docker (`11434/tcp`, not published). Publish
-   it to the host loopback (or run a host Ollama) and set `OLLAMA_BASE_URL`.
-2. **The role models are pulled** (the compose Ollama only pulls the
-   *embedding* model for Honcho): `ollama pull qwen3.5:27b` (and the fallback
-   and agent models), then set the `OLLAMA_*_MODEL` roles. `make local-models`
-   lists what the endpoint has.
-
-Until both hold, the guard still protects you: private requests are **refused**
-(never sent to the cloud), proven by `make test-router`. `make route-smoke`
-confirms tier resolution against the live proxies.
-
-## Honcho and private sessions — known limitation
-
-Hermes 0.21.2 has **no per-turn or per-session "private" memory gate**: the
-only Honcho write gates are global (`save_messages`) or launch-time
-(`skip_memory`). `MemoryManager.sync_all` (called after every completed turn,
-`run_agent.py`) and `prefetch_all`/`queue_prefetch_all` take the turn text with
-no policy hook a plugin can drive. So a `#privacy` turn keeps the main-loop LLM
-call local, but Honcho still persists that turn and may derive cloud
-representations of it, and recalled memories can carry it into later public
-turns. Private Honcho isolation is **not** active.
-
-Fail-closed options until a core gate exists:
-
-- Run private work under a Hermes **profile with memory disabled**
-  (`memory.provider` unset / `memory_enabled: false`), or
-- Point every Honcho reasoning model (`HONCHO_MODEL`) at a local endpoint so no
-  transcript-derived reasoning leaves the host, or
-- Globally set `save_messages: false` for private operating periods.
-
-### Private Honcho route for `#private` (validator only; refuses today)
-
-`hermes/plugins/model-router/private_honcho.py` holds the private memory route
-so it can be reviewed and tested before Hermes can use it. It is **not wired
-into Hermes** and changes nothing in the public Honcho (`HONCHO_*`,
-`honcho.json`, the compose `honcho-*` services).
-
-- **Config** (`PRIVATE_HONCHO_*` in `.env.example`): a separate Honcho API,
-  its workspace, and its reasoning model/endpoint and embedding endpoint.
-- **Validator** (`validate`, fail-closed): reasoning and embeddings must be a
-  local Ollama (`:11434` or host `ollama`); CLIProxyAPI (`cliproxyapi`,
-  `:8317`), claude-max-proxy (`:3456`), any configured proxy URL and every
-  public host are refused. The private Honcho API must be local and a
-  different instance from the public one: a second workspace on the public
-  server is not isolation, because that server's reasoning goes through
-  CLIProxyAPI.
-- **Decision** (`decide` / `dispatch`): an unmarked turn keeps the public
-  route exactly as configured. A marked turn gets the private route only with
-  a valid config **and** a Hermes seam; otherwise it is a typed refusal
-  (`PrivateHonchoRefused`) and neither Honcho is called. There is no path from
-  a marked turn to the public route.
-- **Seam:** `HERMES_MEMORY_ROUTE_SEAM = False`. Hermes 0.21.2
-  `MemoryManager.sync_all` / `prefetch_all` / `queue_prefetch_all` /
-  `on_pre_compress` take no host or route, and the Honcho provider binds one
-  `baseUrl` per profile at startup, so every marked turn resolves to
-  `refuse` (`kind="seam"`). Hermes core still syncs that turn to the public
-  Honcho on its own (the limitation above is unchanged) until item 1 below
-  lands and is wired here.
-
-`make test-private-honcho` runs the hermetic tests.
-
-### Pending design: private specialists and private memory (not implemented)
-
-Neither exists yet. Blockers and the proposed shape, for review before any
-build:
-
-1. **Memory gate (Hermes core).** Add a plugin-drivable per-turn policy, for
-   example a `memory_policy(session_id, user_message) -> "default" | "skip" |
-   "local"` hook, consulted by `sync_all`, `prefetch_all`,
-   `queue_prefetch_all` and `on_pre_compress`. model-router answers `local`
-   for a turn where `privacy_marker.turn_is_marked` is true.
-2. **Local Honcho.** A separate self-hosted Honcho workspace whose deriver and
-   dialectic models are on Ollama, used only for `local` turns, with no
-   cross-reads from the cloud-backed workspace. Until (1) exists, `skip` is
-   the only safe action.
-3. **Private specialists.** Today a private turn is answer-only (the local
-   model gets no tools), so it cannot create a Kanban task or delegate. A
-   private specialist needs: a tool-capable local path; profile variants whose
-   main, auxiliary and memory routes are all local (no specialist profile is
-   local today, so a private turn routes none); Kanban cards and delegation
-   briefs that never reach a cloud model or the shared board in clear text;
-   and the gate in (1) for the specialist's own memory.
-4. **Aux guard.** The core auxiliary guard must recognize `#privacy`
-   (it matches `#private`/`#local` and content today).
-
 ## Verify
 
 ```bash
-make route-smoke     # live: probe /v1/models, degrade-check tiers, run the canary
-make test-router     # offline: unit + zero-egress privacy canary
+make route-smoke     # live: probe /v1/models, degrade-check tiers, run the plugin tests
+make test-router     # offline: plugin unit tests
 make models          # what each proxy exposes
 make router-logs     # last 20 model_router lines from ~/.hermes/logs/agent.log (LINES=<n>)
 make router-logs-follow  # same, then follow live (survives log rotation)

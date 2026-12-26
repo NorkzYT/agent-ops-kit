@@ -72,11 +72,11 @@ endef
 	    cliproxyapi-logs cliproxyapi-logs-follow router-logs router-logs-follow \
 	    auth-codex auth-claude-proxy claude-proxy-install claude-proxy-update claude-proxy-restart claude-proxy-logs claude-cli-update \
 	    models honcho-health doctor route-smoke test-router test-make-ui specialist-route specialist-logs specialist-logs-follow specialist-status specialist-install specialist-enable specialist-disable test-specialists test-specialist-activate \
-	    local-route-status local-models local-route-readback specialist-classify-probe test-local-route test-private-honcho \
+	    local-route-status local-models orca-local-install orca-local-ssh hermes-upgrade hermes-upgrade-check hermes-private-update orca-local-specialist-sync orca-local-specialists orca-local-specialist-logs orca-private-recovery-status local-route-readback specialist-classify-probe test-local-route \
 	    windows-vm-network windows-vm-network-status windows-vm-network-off \
 	    browseros-neo-check browseros-neo-up browseros-neo-down browseros-neo-status browseros-neo-pause browseros-neo-resume browseros-neo-access browseros-neo-hermes-enable browseros-neo-hermes-disable test-browseros-neo \
 	    marketing-video-install marketing-video-render marketing-video-gates test-marketing-video test-anatomy ui-audit-install ui-audit ui-audit-project test-ui-audit-pilot tool-pilots-check tool-pilots-install test-tool-pilots \
-	    hermes-install hermes-config-apply hermes-dev-workflow-plan hermes-dev-workflow-apply hermes-profile knowledge-convert knowledge-stage knowledge-refresh knowledge-inventory knowledge-classify knowledge-benchmark knowledge-apply knowledge-legacy-report knowledge-reconcile knowledge-learn knowledge-learn-status test-knowledge-learn test-knowledge-stage test-knowledge-refresh test-knowledge-classify test-knowledge-apply test-document-converter hermes-restart hermes-logs hermes-ui hermes-ui-status hermes-ui-stop workflow-status workflow-gate test-kanban-workflow test-apply-dev-workflow hermes-runtime-patch-status hermes-runtime-patch-apply test-hermes-runtime-patch hermes-native-patch-verify test-hermes-native-patch capability-validate capability-plan capability-select capability-compat capability-activation-check test-capabilities clean
+	    hermes-install hermes-config-apply hermes-dev-workflow-plan hermes-dev-workflow-apply hermes-profile knowledge-convert knowledge-stage knowledge-refresh knowledge-update knowledge-inventory knowledge-classify knowledge-benchmark knowledge-apply knowledge-legacy-report knowledge-reconcile knowledge-learn knowledge-learn-status test-knowledge-learn test-knowledge-stage test-knowledge-refresh test-knowledge-classify test-knowledge-apply test-document-converter hermes-restart hermes-logs hermes-ui hermes-ui-status hermes-ui-stop workflow-status workflow-gate test-kanban-workflow test-apply-dev-workflow hermes-runtime-patch-status hermes-runtime-patch-apply test-hermes-runtime-patch hermes-native-patch-verify test-hermes-native-patch capability-validate capability-plan capability-select capability-compat capability-activation-check test-capabilities clean
 
 # Rendered by scripts/make-help.py: `##@ Title` starts a section, `##> text`
 # is a section note (one paragraph per line), `##| text` lines just above a
@@ -111,6 +111,13 @@ pull: ## Pull newer images
 	@$(UI) step "Pulling images"
 	@$(COMPOSE)$(COMPOSE_ANSI) pull
 	@$(UI) ok "Images pulled"
+
+.PHONY: kit-update public-check
+public-check: ## Check tracked paths for operator data and book files
+	@python3 scripts/check-public-files.py
+
+kit-update: ## Preview upstream kit changes. REV=<full SHA> fast-forwards only the checkout
+	@$(if $(filter command line,$(origin REV)),,unset REV && )bash scripts/kit-update.sh
 
 update: ## Pull images, restart containers, refresh + rebuild + restart the Claude proxy
 	@$(UI) step "Pulling images"
@@ -152,12 +159,12 @@ claude-proxy-update: ## Refresh vendor/claude-max-api-proxy from upstream if rea
 auth-claude-proxy: ## Log the Claude Max subscription into claude-max-proxy (token stored in .env, service restarted)
 	@bash scripts/auth-claude-proxy.sh
 
-claude-proxy-restart: ## Restart the claude-max-proxy service
+claude-proxy-restart: ## Restart claude-max-proxy and the Hermes bridge
 	@$(UI) step "Restarting claude-max-proxy.service"
-	@$(JOURNAL_COLOR)systemctl --user restart claude-max-proxy.service && $(JOURNAL_COLOR)systemctl --user --no-pager --lines=0 status claude-max-proxy.service
+	@$(JOURNAL_COLOR)systemctl --user restart claude-max-proxy.service claude-hermes-bridge.service && $(JOURNAL_COLOR)systemctl --user --no-pager --lines=0 status claude-max-proxy.service claude-hermes-bridge.service
 
-claude-proxy-logs: ## Tail claude-max-proxy logs
-	@$(JOURNAL_COLOR)journalctl --user -u claude-max-proxy.service -n 200 -f
+claude-proxy-logs: ## Tail claude-max-proxy and Hermes bridge logs
+	@$(JOURNAL_COLOR)journalctl --user -u claude-max-proxy.service -u claude-hermes-bridge.service -n 200 -f
 
 claude-cli-update: ## Update the Claude Code CLI itself (`claude update`); the proxy is claude-proxy-update
 	@export PATH="$$HOME/.local/bin:$$PATH"; \
@@ -220,6 +227,96 @@ test-hermes-runtime-patch: ## Run the runtime-patch helper tests (throwaway git 
 hermes-logs: ## Tail Hermes gateway logs, records coloured on a terminal (COLOR=0|1)
 	@bash scripts/hermes-logs.sh
 
+.PHONY: notion-setup fleet-add fleet-alert fleet-update fleet-pause fleet-resume fleet-dispatch fleet-backlog fleet-review fleet-status fleet-report
+notion-setup: ## Preview regular Hermes Notion OAuth registration (APPLY=1 to register)
+	@python3 scripts/notion_mcp.py $(if $(filter 1,$(APPLY)),--apply,)
+
+.PHONY: notion-connect notion-status notion-discover notion-test notion-sync notion-update
+notion-connect: ## Enter a hidden integration token and choose the task source (PROJECT=<slug>)
+	@python3 scripts/notion_project.py connect
+
+notion-status: ## Check local credentials and snapshot age (PROJECT=<slug>)
+	@python3 scripts/notion_project.py status
+
+notion-discover: ## List shared data sources (PROJECT=<slug>)
+	@python3 scripts/notion_project.py discover
+
+notion-test: ## Check read access and list property types (PROJECT=<slug>)
+	@python3 scripts/notion_project.py test
+
+notion-sync: ## Refresh the local task snapshot (PROJECT=<slug>)
+	@python3 scripts/notion_project.py sync
+
+notion-update: ## Preview a status change (PAGE=... STATUS=... APPLY=1 to write) (PROJECT=<slug>)
+	@python3 scripts/notion_project.py update
+
+.PHONY: notion-search notion-read notion-comments notion-sources notion-sync-all notion-write
+notion-search: ## Find accessible pages and sources by title (QUERY=...) (PROJECT=<slug>)
+	@python3 scripts/notion_project.py search
+
+notion-read: ## Read page text and nested blocks (PAGE=...) (PROJECT=<slug>)
+	@python3 scripts/notion_project.py read
+
+notion-comments: ## Read page comments (PAGE=...) (PROJECT=<slug>)
+	@python3 scripts/notion_project.py comments
+
+notion-sources: ## Select workspace sources (SOURCES=id,id APPLY=1 saves locally) (PROJECT=<slug>)
+	@python3 scripts/notion_project.py sources
+
+notion-sync-all: ## Refresh selected sources without replacing the default task inventory (PROJECT=<slug>)
+	@python3 scripts/notion_project.py sync-all
+
+notion-write: ## Preview a single create, append or comment operation from stdin (APPLY=1 writes) (PROJECT=<slug>)
+	@python3 scripts/notion_project.py write
+
+fleet-add: ## Queue a trusted task from JSON on stdin (PROJECT=<slug>)
+	@python3 scripts/fleet.py add
+
+fleet-alert: ## Deduplicate an incident ID from JSON on stdin (PROJECT=<slug>)
+	@python3 scripts/fleet.py alert
+
+fleet-update: ## Record a worker transition and evidence from JSON on stdin (PROJECT=<slug>)
+	@python3 scripts/fleet.py update
+
+fleet-pause: ## Pause new dispatch without interrupting workers (PROJECT=<slug>)
+	@python3 scripts/fleet.py pause
+
+fleet-resume: ## Allow new dispatch without starting workers (PROJECT=<slug>)
+	@python3 scripts/fleet.py resume
+
+fleet-dispatch: ## Preview eligible work or launch with APPLY=1 WORKERS=2 (PROJECT=<slug>)
+	@python3 scripts/fleet.py dispatch
+
+fleet-backlog: ## Show queued tasks and eligible IDs (PROJECT=<slug>)
+	@python3 scripts/fleet.py backlog
+
+fleet-review: ## Show review and uncertain launches (PROJECT=<slug>)
+	@python3 scripts/fleet.py review
+
+.PHONY: fleet-candidate
+fleet-candidate: ## Check an integration commit for local staging (PROJECT, REVISION, APPLY=1 to run)
+	@python3 -B scripts/fleet_candidate.py
+
+.PHONY: fleet-roadmap
+fleet-roadmap: ## Preview outcome evidence and eligible additions without reserving a review
+	@python3 -B scripts/fleet.py roadmap
+
+.PHONY: fleet-limits fleet-supervise fleet-team-status
+fleet-team-status: ## Preview scheduled manager reviews and handoffs (PROJECT=<slug>)
+	@for role in engineering business marketing; do printf '%s ' "$$role"; python3 -B scripts/fleet_team.py "$$role" || exit 1; done
+
+fleet-limits: ## Preview or save project caps (LIMIT, DAILY_WORKERS, DAILY_MANAGERS, MAX_TURNS, RUN_SECONDS, RECOVER_BUDGET, APPLY=1)
+	@python3 scripts/fleet.py limits
+
+fleet-supervise: ## Preview worker health, automatic dispatch and daily usage (PROJECT=<slug>)
+	@python3 scripts/fleet.py supervise
+
+fleet-status: ## Show recorded worker states (PROJECT=<slug>)
+	@python3 scripts/fleet.py status
+
+fleet-report: ## Print the full project ledger (PROJECT=<slug>)
+	@python3 scripts/fleet.py report
+
 # Usage checks (here and in the capability/knowledge targets): $(if <required vars>,,...)
 # expands to nothing once the required variables are set, so a dry run or a
 # real run shows only the command; when one is missing, a $(UI) fail usage line
@@ -261,8 +358,54 @@ router-logs-follow: ## Recent model_router lines, then follow live (survives log
 # Local model roles (routine qwen3.5 / fallback qwen3.6 / agent qwen3.8 by
 # default; docs/model-routing.md, Local model roles). All read-only: metadata
 # calls go only to the configured local endpoint; nothing is restarted.
-local-route-status: ## Read-only: local roles vs endpoint, native fallback chains + aux routes as Hermes resolves them, privacy, specialist knobs
+local-route-status: ## Read-only: local roles vs endpoint, native fallback chains + aux routes as Hermes resolves them, specialist knobs
 	@PATH="$$HOME/.local/bin:$$PATH" python3 scripts/local-route.py status
+
+orca-local-install: ## Install and check the private Orca Hermes stack [ORCA_WORKSPACE=/path/to/repos]
+	@python3 -m unittest discover -s scripts/tests -p 'test_orca*.py'
+	@python3 docker/orca-local/install.py
+
+.PHONY: orca-upgrade-check orca-upgrade orca-rollback
+orca-upgrade-check: ## Compare the running Orca server with the latest stable release
+	@python3 -IB scripts/orca_server.py check
+
+orca-upgrade: ## Preview Orca server upgrade. APPLY=1 switches only when idle
+	@python3 -IB scripts/orca_server.py $(if $(filter 1,$(DRY_RUN)),check,$(if $(filter 1,$(APPLY)),upgrade,check))
+
+orca-rollback: ## Restore the previous Orca server when idle. DRY_RUN=1 previews
+	@python3 -IB scripts/orca_server.py $(if $(filter 1,$(DRY_RUN)),preview-rollback,rollback)
+
+hermes-upgrade: ## Preview the stable upgrade. APPLY=1 updates changed installations from an operator terminal
+	@python3 -Bu docker/orca-local/upgrade.py $(if $(filter 1,$(DRY_RUN)),,$(if $(filter 1,$(APPLY)),--apply))
+
+hermes-upgrade-check: ## Compare both Hermes installs with upstream stable and test private compatibility in isolation
+	@python3 -Bu docker/orca-local/upgrade_check.py
+
+.PHONY: orca-refuseless orca-refuseless-ssh
+orca-refuseless-ssh: ## Preview separate hosted SSH access to the existing pinned peer. APPLY=1 enables and verifies
+	@python3 -B docker/orca-local/enable_ssh.py --hosted $(if $(filter 1,$(DRY_RUN)),,$(if $(filter 1,$(APPLY)),--activate))
+
+orca-refuseless: ## Check optional hosted picker settings. APPLY=1 installs an isolated chat service
+	@python3 -B docker/orca-local/refuseless.py $(if $(filter 1,$(DRY_RUN)),,$(if $(filter 1,$(APPLY)),--activate))
+
+orca-local-ssh: ## Preview one private SSH connection [SSH_IP=... SSH_USER=...]. APPLY=1 enables and verifies it
+	@python3 -B docker/orca-local/enable_ssh.py $(if $(filter 1,$(DRY_RUN)),,$(if $(filter 1,$(APPLY)),--activate))
+
+hermes-private-update: ## Check private Hermes against the reviewed kit pin. APPLY=1 requires a stopped private agent and a different pin
+	@python3 -B docker/orca-local/update_runtime.py $(if $(filter 1,$(DRY_RUN)),,$(if $(filter 1,$(APPLY)),--activate))
+
+orca-private-recovery-status: ## Show private checkpoint counts and timer status without opening chats
+	@python3 -IB scripts/orca-recovery/supervise.py --private-status
+	@systemctl --user is-active hermes-task-recovery.timer
+
+orca-local-specialist-sync: ## Preview private book and router updates. APPLY=1 backs up changes and reloads private plugins [WAIT=1]
+	@python3 docker/orca-local/sync_specialists.py $(if $(filter 1,$(APPLY)),--activate) $(if $(filter 1,$(WAIT)),--wait)
+
+orca-local-specialists: ## Check private Orca specialist configuration and installed profiles without opening chat history
+	@python3 docker/orca-local/specialist_status.py status
+
+orca-local-specialist-logs: ## Show private routing decisions and tool results (local time, profile and outcome only)
+	@python3 docker/orca-local/specialist_status.py history
 
 local-models: ## Read-only: models on the local Ollama endpoint (capabilities, size, loaded, role) [JSON=1 BASE_URL=...]
 	@args=(catalog); \
@@ -383,6 +526,22 @@ knowledge-stage: ## Build data/knowledge/<NAME> from hermes/profiles/<NAME>/know
 ##| Does not run knowledge-learn.
 knowledge-refresh: ## After adding books: stage + sync every book-backed profile (or NAME=<profile>) and report updated/current/missing/uncategorized
 	@bash scripts/knowledge-refresh.sh $(NAME)
+
+##| Check the library hashes and paths of one profile's shared books.
+##| APPLY=1 updates references and stages the profile. Add BOTH=1 only to
+##| allow regular provider learning and idle private sync of all profiles.
+knowledge-update: ## Preview canonical book changes for NAME. APPLY=1 refreshes assignments and syncs regular knowledge without model calls
+	@python3 -B scripts/knowledge-apply.py --refresh-profile "$${NAME:?Set NAME to one profile}" $(if $(filter 1,$(DRY_RUN)),--dry-run,$(if $(filter 1,$(APPLY)),--approve,--dry-run))
+ifeq ($(APPLY),1)
+ifneq ($(DRY_RUN),1)
+	@KIT_LEARN_NEXT="$${BOTH:-}" bash scripts/knowledge-refresh.sh "$$NAME"
+ifeq ($(BOTH),1)
+	@$(MAKE) --no-print-directory knowledge-learn
+	@python3 scripts/knowledge-learn.py --status --json "$$NAME" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)[0]["status"] == "ready" else "Profile incomplete. Private sync skipped.")'
+	@$(MAKE) --no-print-directory orca-local-specialist-sync APPLY=1 WAIT=1
+endif
+endif
+endif
 
 # Values reach the script through the environment (command-line make variables
 # are exported), so book paths with spaces or quotes are passed through intact.
@@ -595,6 +754,72 @@ marketing-video-gates: ## HyperFrames: claims, rights and project-asset gates on
 # TOOLS, PROJECT, PAGES and OUT reach the scripts through the environment (make
 # exports command-line variables), never pasted into recipe text, so values with
 # spaces or quotes pass through unchanged.
+.PHONY: understand-install understand-status understand-update understand-query caveman-install caveman-status caveman-benchmark caveman-mode caveman-enable caveman-disable caveman-compress caveman-recover
+understand-install: ## Install pinned Understand Anything skills for regular Hermes
+	@python3 -IB scripts/optional-tools.py $@
+
+understand-status: ## Check graph tool and skill links
+	@python3 -IB scripts/optional-tools.py $@
+
+understand-update: ## Preview PROJECT refresh. APPLY=1 runs Hermes with configured provider
+	@APPLY=$(if $(and $(filter command line,$(origin APPLY)),$(filter 1,$(APPLY))),1,0) python3 -IB scripts/optional-tools.py $@
+
+understand-query: ## Search a local graph with PROJECT and QUERY
+	@python3 -IB scripts/optional-tools.py $@
+
+caveman-install: ## Build pinned standalone Caveman engine locally
+	@python3 -IB scripts/optional-tools.py $@
+
+caveman-status: ## Check engine and opt-in state
+	@python3 -IB scripts/optional-tools.py $@
+
+caveman-benchmark: ## Measure synthetic log compression and verify exact recovery
+	@python3 -IB scripts/optional-tools.py $@
+
+caveman-mode: ## Set automatic MODE=adaptive, aggressive, minimal or off for regular Hermes
+	@python3 -IB scripts/optional-tools.py $@
+
+caveman-enable: ## Benchmark and enable stdin plus installed regular Hermes test compression
+	@python3 -IB scripts/optional-tools.py $@
+
+caveman-disable: ## Disable compression and preserve recovery
+	@python3 -IB scripts/optional-tools.py $@
+
+caveman-compress: ## Compress stdin locally and report recovery handle on stderr
+	@python3 -IB scripts/optional-tools.py $@
+
+caveman-recover: ## Write original output to stdout with HANDLE
+	@python3 -IB scripts/optional-tools.py $@
+
+.PHONY: tools-list tools-status tools-install tools-enable tools-disable tools-update tools-remove tools-doctor
+tools-list: ## List on-demand integrations without running them
+	@python3 -IB scripts/on_demand.py $@
+
+tools-status: ## Show optional tool pins and enabled skills
+	@python3 -IB scripts/on_demand.py $@
+
+tools-doctor: ## Check installed skills and CLI startup without network sync
+	@python3 -IB scripts/on_demand.py $@
+
+tools-install: ## Install the reviewed pin for TOOL without enabling
+	@python3 -IB scripts/on_demand.py $@
+
+tools-enable: ## Expose the installed TOOL skill in regular Hermes
+	@python3 -IB scripts/on_demand.py $@
+
+tools-disable: ## Withdraw the managed TOOL skill
+	@python3 -IB scripts/on_demand.py $@
+
+tools-update: ## Preview TOOL update. APPLY=1 installs and switches an enabled skill
+	@APPLY=$(if $(and $(filter command line,$(origin APPLY)),$(filter 1,$(APPLY))),1,0) python3 -IB scripts/on_demand.py $@
+
+tools-remove: ## Remove disabled TOOL at the current kit pin
+	@python3 -IB scripts/on_demand.py $@
+
+.PHONY: optional-tools
+optional-tools: ## Print the optional tool guide offline without installing anything
+	@cat docs/optional-tools.md
+
 tool-pilots-check: ## Check Node 22+, npm, Chrome, FFmpeg and the installed pins; downloads nothing [TOOLS=ui-audit,hyperframes]
 	@bash scripts/tool-pilots.sh check
 
@@ -671,14 +896,11 @@ test-make-ui: ## Run the human-output colour tests (doc2md: test-document-conver
 	@$(TEST_RUN) "test-make-ui: test_proxy_sync_upstream_colour.py" python3 -m unittest discover -s scripts/tests -p 'test_proxy_sync_upstream_colour.py'
 	@$(TEST_RUN) "test-make-ui: test_make_output_coverage_doc.py" python3 -m unittest discover -s scripts/tests -p 'test_make_output_coverage_doc.py'
 
-test-router: ## Run the model-router unit + zero-egress privacy canary suite (offline)
+test-router: ## Run the model-router unit suite (offline)
 	@$(TEST_RUN) "test-router" python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 
 test-local-route: ## Run the local-role / hybrid classifier / config-render tests (temp HERMES_HOME, stub endpoint; offline)
 	@$(TEST_RUN) "test-local-route" python3 -m unittest discover -s scripts/tests -p 'test_local_route.py'
-
-test-private-honcho: ## Run the #private marker / private Honcho validator tests (offline, explicit env; no live Honcho)
-	@$(TEST_RUN) "test-private-honcho" python3 -m unittest discover -s scripts/tests -p 'test_private_honcho.py'
 
 test-specialists: ## Run only the specialist-router tests (offline, temp fixtures)
 	@$(TEST_RUN) "test-specialists" python3 -m unittest discover -s scripts/tests -p 'test_specialist*.py'
@@ -711,7 +933,49 @@ test-capabilities: ## Run the capability registry/planner tests (strict JSON, sc
 	@$(TEST_RUN) "test-capabilities: test_specialist_capability_seam.py" python3 -m unittest discover -s scripts/tests -p 'test_specialist_capability_seam.py'
 
 test-kanban-workflow: ## Run the Discord->Kanban workflow tests (fake runner, temp git repos; real hermes CLI on a temp board when installed), the repo_lease tests (leases, writers, manifests), the completion-policy tests and the Dev-test-mode removal tests
+	@$(TEST_RUN) "test-kanban-workflow: test_build_runners.py" python3 -m unittest discover -s scripts/tests -p 'test_build_runners.py'
 	@$(TEST_RUN) "test-kanban-workflow: test_kanban_workflow.py" python3 -m unittest discover -s scripts/tests -p 'test_kanban_workflow.py'
 	@$(TEST_RUN) "test-kanban-workflow: test_repo_lease.py" python3 -m unittest discover -s scripts/tests -p 'test_repo_lease.py'
 	@$(TEST_RUN) "test-kanban-workflow: test_completion.py" python3 -m unittest discover -s scripts/tests -p 'test_completion.py'
 	@$(TEST_RUN) "test-kanban-workflow: test_dev_test_mode_retired.py" python3 -m unittest discover -s scripts/tests -p 'test_dev_test_mode_retired.py'
+
+.PHONY: paperclip-install paperclip-status
+paperclip-install: ## Install the local Paperclip service and regular Hermes task bridge
+	@bash scripts/paperclip-install.sh
+
+paperclip-status: ## Check the local Paperclip API
+	@curl --noproxy '*' -fsS http://127.0.0.1:3141/api/health
+
+.PHONY: mission
+mission: override export MISSION := $(value MISSION)
+mission: ## Plan goals and tasks from a mission with specialist advice (PROJECT, MISSION, APPLY=1 to create)
+	@python3 -B scripts/fleet_mission.py "$(PROJECT)" $(if $(filter 1,$(APPLY)),--apply,)
+
+.PHONY: fleet-paperclip-install
+fleet-paperclip-install: ## Enable the project roadmap sync timer
+	@PROJECT="$(PROJECT)" bash scripts/fleet-paperclip-install.sh
+
+.PHONY: fleet-handoff-install
+fleet-handoff-install: export PROJECT := $(value PROJECT)
+fleet-handoff-install: ## Enable supervised review and integration for a configured project
+	@bash scripts/fleet-handoff-install.sh
+
+.PHONY: company company-status fleet-approve
+company: override export MISSION := $(value MISSION)
+company: export REPO := $(value REPO)
+company: export BASE := $(value BASE)
+company: ## Give a project a company of agents (PROJECT, first time also REPO, BASE and MISSION)
+	@python3 -B scripts/fleet_company_setup.py "$(PROJECT)"
+
+company-status: ## Show the owner page, roles and what waits for the owner (PROJECT=<slug>)
+	@python3 -B scripts/fleet_company.py "$(PROJECT)" --show
+
+fleet-approve: ## Approve one reviewed payment or database change (PROJECT=<slug> ID=<task>)
+	@python3 -B scripts/fleet_handoff.py "$(PROJECT)" --approve "$(ID)"
+
+.PHONY: work-push work-push-install
+work-push: ## Show finished local work GitHub does not have (APPLY=1 pushes each branch under its own name)
+	@python3 -B scripts/work_push.py $(if $(filter 1,$(APPLY)),--apply,)
+
+work-push-install: ## Push finished local work every hour
+	@bash scripts/work-push-install.sh

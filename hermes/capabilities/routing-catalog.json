@@ -109,7 +109,7 @@
   "kind": "agent-ops-kit/capability-routing-catalog",
   "schema_version": 1,
   "sources": {
-    "hermes/capabilities/registry.json": "4d6428d8e1dd38826e16dd7a567939dc67d1118823f63d5b9e5ad24729f1178a",
+    "hermes/capabilities/registry.json": "11e968989f41b6793e0403239491eebb97f195ec5d05408eda073a033cc27590",
     "hermes/capabilities/routing-recipes.json": "0bd461f344a57ca1c3cf3387d86f6eb81084e1e12f905fcf3a5c232b95951042"
   }
 }

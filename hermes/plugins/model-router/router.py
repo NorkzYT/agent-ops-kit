@@ -1,15 +1,10 @@
-"""Router: task-scoped complexity rewrite (llm_request) + fail-closed privacy
-and Astra budget enforcement (llm_execution).
+"""Router: task-scoped complexity rewrite (llm_request) + model floor and
+Astra budget enforcement (llm_execution).
 
-The privacy handler is the load-bearing security boundary. A request is private
-only when its current user turn carries a sender-authored ``#privacy`` marker
-(``privacy_marker``); there is no content classification and no session
-stickiness. Errors while classifying or routing private traffic must return a
-local result or refusal, never fall through to cloud. Once a provider call is
-permitted, its exceptions propagate unchanged instead of being mislabeled as
-privacy refusals.
+The model picked in Hermes decides where a request goes; message content never
+does. Provider exceptions propagate unchanged.
 
-Routing decisions come from the CURRENT user task only (``task_intent``), with
+Legacy routing decisions come from the CURRENT user task only (``task_intent``), with
 bounded per-session state (``task_state``) so a "continue" retains the running
 task's tier while a status question routes cheap. Every managed decision — even
 an unchanged one — is logged with opaque hashes, tier/reason labels and
@@ -26,18 +21,9 @@ from collections import OrderedDict
 from typing import Any, Callable, Dict, Optional
 
 from . import complexity as cx
-from . import privacy as pv
-from . import privacy_marker as pm
 from . import task_intent as ti
-from .local_backend import (
-    LocalBackend,
-    LocalUnavailable,
-    is_local_endpoint,
-    messages_from_request,
-    private_chat_policy,
-    refusal_response,
-    run_local_chain,
-)
+from .attempts import Attempts
+from .local_backend import refusal_response
 from .router_config import RouterSettings
 from .task_state import TaskState, TaskStateStore
 
@@ -211,86 +197,18 @@ _MISS_TEXT = {
 
 
 class Router:
-    def __init__(self, settings: RouterSettings, *, backend: Optional[LocalBackend] = None,
-                 backend_factory: Optional[Callable[[str], Any]] = None,
-                 gpt_catalog: Any = None) -> None:
+    def __init__(self, settings: RouterSettings, *, gpt_catalog: Any = None) -> None:
         self.settings = settings
         # Live orchestrator model catalog (``model_catalog.GptModelCatalog`` or
         # any object with ``snapshot() -> Optional[Sequence[str]]``). None keeps
         # the static table / ``available_gpt_models`` behaviour.
         self._gpt_catalog = gpt_catalog
-        # ``backend`` (tests) answers for every local model; otherwise each
-        # model in the role chain gets its own client on the same endpoint.
-        self._backend = backend
-        self._backend_factory = backend_factory
         self._tasks = TaskStateStore(ttl=settings.task_ttl)
+        self.attempts = Attempts()
         # Request-stage decisions keyed by api_request_id so the execution seam
         # can enforce Astra authorization and correlate outcomes without
         # re-deriving (or logging) anything from the payload. Bounded.
         self._decisions: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
-
-    # ---------------------------------------------------------------- privacy
-    def is_private(self, request: Any, session_id: str = "") -> pv.PrivacyDecision:
-        """Per-request, fail-closed decision: private only when the current user
-        turn carries ``#privacy``. Nothing is remembered for the session. Any
-        internal error => private."""
-        try:
-            return pm.decide(request)
-        except Exception:  # never let classification failure fall open
-            logger.warning("model_router: privacy marker check errored; treating as private")
-            return pv.PrivacyDecision(True, ("classifier-error",))
-
-    def _local_backend(self, model: str) -> Any:
-        if self._backend is not None:
-            return self._backend
-        if self._backend_factory is not None:
-            return self._backend_factory(model)
-        return LocalBackend(self.settings.ollama_base_url, model, timeout=self.settings.ollama_timeout)
-
-    def local_role(self, request: Any, session_id: str, kwargs: Dict[str, Any]) -> str:
-        """Which local role answers a private request: ``agent`` for delegated
-        coding, a forced coding control or a high/max task; ``routine`` for
-        everything else. Decided from the current task only; an error picks
-        the stronger ``agent`` model (the role never affects where data goes)."""
-        try:
-            model = str((request.get("model") if isinstance(request, dict) else "")
-                        or kwargs.get("model") or "")
-            if _is_coding_family(request, model, str(kwargs.get("base_url") or "")):
-                return "agent"
-            decision = ti.classify(ti.extract_current_user_task(request), self._tasks.get(session_id))
-            if decision.forced_coding or decision.tier in ("high", "max"):
-                return "agent"
-            return "routine"
-        except Exception:
-            return "agent"
-
-    def _local_or_refuse(self, request: Any, reason: str, *, role: str = "routine") -> Any:
-        """Answer locally (role model, then the one fallback model) or refuse.
-        Never calls a cloud provider; a non-local endpoint is refused unsent."""
-        try:
-            url = self.settings.ollama_base_url
-            if self._backend is None and url and not is_local_endpoint(url):
-                logger.warning("model_router: private->refuse (endpoint not local) reason=%s role=%s",
-                               reason, role)
-                return refusal_response(reason="local-endpoint-not-local")
-            chain = self.settings.local_chain(role)
-            messages = messages_from_request(request)
-            options, budget = private_chat_policy(
-                messages, context_tokens=self.settings.ollama_context_tokens,
-                base_timeout=self.settings.ollama_timeout)
-            resp, model, attempt = run_local_chain(chain, messages, self._local_backend,
-                                                   budget=budget, options=options)
-            logger.info("model_router: private->local ok reason=%s role=%s model=%s attempt=%d/%d "
-                        "max_tokens=%d budget=%.0fs", reason, role, model, attempt, len(chain),
-                        options["max_tokens"], budget)
-            return resp
-        except LocalUnavailable as exc:
-            logger.warning("model_router: private->refuse (local unavailable: %s) reason=%s role=%s",
-                           getattr(exc, "kind", "error"), reason, role)
-            return refusal_response(reason="local-unavailable")
-        except Exception:  # defensive: still must not raise
-            logger.warning("model_router: private->refuse (unexpected local error)")
-            return refusal_response(reason="local-error")
 
     # ----------------------------------------------------- astra authorization
     def _astra_authorized(self, rid: str, session_id: str, request: Any) -> bool:
@@ -314,40 +232,16 @@ class Router:
         return decision.authorized_max and not self._tasks.retired(session_id, task.task_hash)
 
     def on_llm_execution(self, **kwargs: Any) -> Any:
-        """Fail closed on privacy errors; preserve permitted provider errors."""
+        """Refuse disallowed models with a typed response; preserve provider errors."""
         request = kwargs.get("request")
         next_call: Callable[[Any], Any] = kwargs.get("next_call")  # type: ignore[assignment]
         session_id = str(kwargs.get("session_id") or "")
         rid = str(kwargs.get("api_request_id") or "")
-        try:
-            if self.settings.privacy_routing:
-                decision = self.is_private(request, session_id)
-                if decision.private:
-                    logger.info("model_router: private detected reasons=%s (no cloud egress)", decision.label)
-                    return self._local_or_refuse(request, decision.label,
-                                                 role=self.local_role(request, session_id, kwargs))
-                # Public request: earlier #privacy exchanges in the history stay
-                # off the cloud. A withholding error keeps the request local.
-                try:
-                    request, withheld = pm.withhold_marked_history(request)
-                except Exception:
-                    logger.warning("model_router: private-history withholding errored; treating as private")
-                    return self._local_or_refuse(request, "withhold-error",
-                                                 role=self.local_role(request, session_id, kwargs))
-                if withheld:
-                    logger.info("model_router: public request; withheld %d private-history item(s) "
-                                "sid=%s", withheld, _hash8(session_id))
-        except Exception:  # privacy failures must never fall open to cloud
-            logger.warning("model_router: llm_execution guard tripped; refusing")
-            return refusal_response(reason="router-guard")
-
         # Forced-coding seam: a #opus/#fable control names a Claude coding model
         # that lives behind the coding proxy. The middleware contract cannot move
         # a call to another provider, so a forced control on the orchestrator/GPT
         # seam is refused here with a typed response rather than sent to the wrong
-        # provider or faked with a GPT alias. Privacy is enforced ABOVE, so a
-        # private forced request has already gone local/refused and never reaches
-        # this cloud path — the privacy/local route stays the higher priority.
+        # provider or faked with a GPT alias.
         try:
             if self.settings.complexity_routing and isinstance(request, dict):
                 forced = self._forced_coding_unroutable(rid, session_id, request, kwargs)
@@ -434,7 +328,19 @@ class Router:
         # the request through, so a refusal object is the fail-closed shape.
         managed = False
         try:
-            if self.settings.complexity_routing and isinstance(request, dict):
+            if not self.settings.complexity_routing:
+                managed = True
+                # In picker mode the selected Hermes model is the authorization.
+                # No prompt text or previous decision can authorize a substitution.
+                selected = str(kwargs.get("model") or model)
+                if model.endswith("-astra") and (
+                    self.settings.astra_policy == "never" or selected != model
+                ):
+                    return refusal_response(
+                        model="model-router/astra-blocked", reason="astra-unauthorized",
+                        text="Astra is disabled or differs from the selected model. Check the picker.",
+                    )
+            elif isinstance(request, dict):
                 model = str(request.get("model") or kwargs.get("model") or "")
                 tier = cx.alias_to_tier(model)
                 managed = tier is not None
@@ -457,9 +363,8 @@ class Router:
             logger.warning("model_router: astra gate errored; refusing max-tier request")
             return refusal_response(reason="astra-gate-error")
 
-        # Public traffic (or an explicit privacy opt-out) is permitted here.
-        # Provider failures belong to normal error/retry handling, not to the
-        # privacy guard: catching them above falsely reports private content.
+        # Permitted. Provider failures belong to Hermes' normal error/retry
+        # handling, so they are never caught above.
         if not managed:
             return next_call(request)
         # Managed request: record the transport outcome. The error is re-raised
@@ -500,6 +405,12 @@ class Router:
                 requested = str(req["model"])
             elif kwargs.get("model"):
                 requested = str(kwargs["model"])
+            if not self.settings.complexity_routing:
+                efforts = set(_present_efforts(req).values()) if isinstance(req, dict) else set()
+                effort = next(iter(efforts)) if len(efforts) == 1 else ("mixed" if efforts else "unset")
+                if effort not in ("minimal", "low", "medium", "high", "xhigh", "max", "mixed", "unset"):
+                    effort = "other"
+                logger.info("model_router: picker rid=%s sid=%s effort=%s", rid or "-", _hash8(session_id), effort)
             logger.info(
                 "model_router: outcome rid=%s sid=%s task=%s status=%s requested=%s served=%s usage=%s%s%s",
                 rid or "-", _hash8(session_id), entry.get("task8", "-"), status, requested,
@@ -524,20 +435,13 @@ class Router:
     def _gpt_available(self, request: Any) -> tuple:
         """``(available ids or None, label)`` for an orchestrator request.
 
-        The live catalog is consulted only for a public turn: a ``#privacy``
-        turn (or any marker-check error) causes no catalog fetch at all. When
-        the catalog is off, unavailable or errors, the configured static list
+        When the catalog is off, unavailable or errors, the configured static list
         (or None = trust the static tier table) is used. The label is
-        content-free: live | static | off | unavailable | private | error.
+        content-free: live | static | off | unavailable | error.
         """
         static = list(self.settings.available_gpt_models) or None
         if self._gpt_catalog is None:
             return static, "static" if static else "off"
-        try:
-            if self.settings.privacy_routing and pm.decide(request).private:
-                return static, "private"
-        except Exception:
-            return static, "private"
         try:
             snap = self._gpt_catalog.snapshot()
         except Exception:
@@ -676,6 +580,8 @@ class Router:
             task = ti.extract_current_user_task(request)
             prev = self._tasks.get(session_id)
             decision = ti.classify(task, prev)
+            if self.settings.failure_escalation:
+                decision = self.attempts.baseline(decision, task, coding, current_tier)
 
             # Highest-precedence explicit control: a leading standalone #opus /
             # #fable line forces the Claude coding model regardless of task shape,
@@ -715,6 +621,11 @@ class Router:
                     task.task_hash, tier, decision.effort, authorized,
                 ))
 
+            # Escalations are short-lived and must never be remembered as
+            # the baseline tier of a future "continue" or a new turn.
+            if self.settings.failure_escalation and decision.reasons == ("baseline",):
+                decision = self.attempts.boost(decision, session_id, kwargs.get("turn_id"))
+                tier = decision.tier
             if coding:
                 available, catalog = (self.settings.available_coding_models or None), "-"
             else:
@@ -724,6 +635,9 @@ class Router:
             miss = ""
             if not chosen and family == "gpt" and catalog == "live":
                 chosen, catalog, miss = self._gpt_recheck(tier, available, authorized)
+            if decision.reasons == ("pin",):
+                chosen = current if cx.gpt_model_eligible(current) and (
+                    available is None or current in available) else None
             sid8, task8 = _hash8(session_id), (task.task_hash[:8] if task.task_hash else "-")
 
             if not chosen:
@@ -768,7 +682,8 @@ class Router:
             elif family == "gpt" and self.settings.effort_routing:
                 present = _present_efforts(request)
                 if present:
-                    ceiling = max((r for r in map(_effort_rank, present.values()) if r is not None),
+                    # A stale high transport field must not override a lower session cap.
+                    ceiling = min((r for r in map(_effort_rank, present.values()) if r is not None),
                                   default=None)
                     target_rank = _effort_rank(decision.effort)
                     if ceiling is not None and target_rank is not None:

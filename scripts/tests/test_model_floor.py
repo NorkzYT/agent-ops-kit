@@ -154,14 +154,6 @@ class RuleParity(unittest.TestCase):
         self.assertEqual((mf.DEFAULT_MODEL, mf.STATIC_SOL, mf.STATIC_ASTRA),
                          (cx.GPT_TIER_MODELS["medium"], cx.GPT_TIER_MODELS["high"], cx.GPT_TIER_MODELS["max"]))
 
-    def test_windows_worker_guard_matches_rule(self):
-        ps1 = (REPO / "scripts/windows-vm/install-worker.ps1").read_text(encoding="utf-8-sig")
-        pattern = re.search(r"\[regex\]::Match\(\$Model, '([^']+)'\)", ps1).group(1)
-        for model in CORPUS:
-            m = re.match(pattern, model)
-            ok = bool(m) and (int(m.group(1)), int(m.group(2) or 0)) >= (6, 1)
-            self.assertEqual(ok, mf.eligible(model), model)
-
     def test_floor_status_classification(self):
         cases = {
             "eligible": ("gpt-6.1-terra", "gpt-6.2-sol", "gpt-7-astra", "openai/gpt-6.1-terra",
@@ -572,7 +564,7 @@ class ScriptDefaults(unittest.TestCase):
         self.assertTrue(all(mf.eligible(m) for m in kb.DEFAULT_MODELS), kb.DEFAULT_MODELS)
 
     def test_tracked_executables_default_to_eligible_models(self):
-        files = subprocess.run(["git", "ls-files", "scripts/*.sh", "scripts/*.py", "scripts/windows-vm/*.ps1",
+        files = subprocess.run(["git", "ls-files", "scripts/*.sh", "scripts/*.py",
                                 "hermes/plugins/*.py", ".env.example", "docker-compose.yml",
                                 "hermes/config.yaml.tmpl", "Makefile"],
                                cwd=REPO, capture_output=True, text=True).stdout.split()

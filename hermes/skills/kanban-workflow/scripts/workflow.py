@@ -86,6 +86,7 @@ from typing import Callable, Optional
 SCRIPT = Path(__file__).resolve()
 sys.dont_write_bytecode = True  # keep __pycache__ out of the installed skill dir
 sys.path.insert(0, str(SCRIPT.parent))
+import build_queue as bq  # noqa: E402
 import browserstack as bs  # noqa: E402
 import completion as cp  # noqa: E402
 import repo_lease as rl  # noqa: E402
@@ -789,6 +790,30 @@ def mobile_plan() -> list:
              "does": "same flow once the Windows worker is repaired; not part of the mobile activation"}]
 
 
+def runner_mode():
+    return (state_dir() / "build-only").is_file() or (
+        Path.home() / ".hermes" in SCRIPT.parents and
+        (Path.home() / ".hermes/kanban/workflow-runs/build-only").is_file()
+    )
+
+
+def transport_for(target):
+    return bq.TRANSPORT if target.startswith("runner-") else PEER_TRANSPORT
+
+
+def runner_call(fn, *args):
+    try:
+        return fn(*args)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, bq.sqlite3.Error) as exc:
+        raise WorkflowError(f"build queue: {exc}") from exc
+
+
+def runner_families(target):
+    if not target.startswith("runner-"):
+        return ()
+    return tuple(a[2] for a in runner_call(bq.apps_for, target.removeprefix("runner-")))
+
+
 def peer_setup_hint(lane: str, target: str) -> str:
     return (f"set it up on this host: PROFILE_PEER_NAME={target.partition('/')[0]} "
             f"PROFILE_PEER_URL=http://<worker>:8642 PROFILE_PEER_KEY=<worker API_SERVER_KEY> "
@@ -798,6 +823,10 @@ def peer_setup_hint(lane: str, target: str) -> str:
 def peer_problem(run: Runner, lane: str, target: str) -> Optional[str]:
     """None when the lane profile has the peer registered with a key, else why not.
     Reads `hermes peer list`, which reports only whether a key is set."""
+    if transport_for(target) == bq.TRANSPORT:
+        return None if runner_mode() else "build-only queue is disabled"
+    if runner_mode() and lane in PEER_LANES:
+        return "build-only mode refuses AI validation peers. Use a new build-runner card."
     peer = target.partition("/")[0]
     r = run(["-p", lane, "peer", "list"])
     if r.returncode != 0:
@@ -960,6 +989,9 @@ def code_body(ctx: Ctx, n: int, request: str, feedback: str) -> str:
             if ctx.mobile else "")
     hint = ("; the Xcode scheme, the UI test target, bundle id and the screens to check on iPhone and iPad"
             if ctx.mobile else "")
+    if families := runner_families(ctx.lanes.get(MOBILE_LANE, "")):
+        hint = hint.replace("iPhone and iPad", " and ".join(families))
+        xcui = "\n   Keep XCUITest UI tests for the changed behavior. Run only the configured simulator builds."
     return f"""\
 {header_block([("Workflow", "code"), *ctx.header(), ("Round", n), TRANSPORT_HEADER])}
 
@@ -1038,6 +1070,29 @@ Steps:
 
 def validate_body(ctx: Ctx, n: int, lane: str, code_id: str, request: str, devices: list = ()) -> str:
     """A validation card; with `devices` it is the BrowserStack real-device card of round n."""
+    if transport_for(ctx.lanes[lane]) == bq.TRANSPORT:
+        if devices:
+            raise WorkflowError("build-only runners cannot sign or submit device builds")
+        return f"""\
+{header_block([("Workflow", "validate"), ("Key", ctx.key), ("Round", n), ("Transport", bq.TRANSPORT),
+               ("Peer", ctx.lanes[lane]), ("Lane", lane), ("Code", code_id), ("Repo", ctx.repo),
+               ("Branch", ctx.branch), ("Mobile", ctx.mobile), TRANSPORT_HEADER])}
+
+Run only these commands in your own local terminal for the pinned commit.
+Never invoke a peer, shell on the worker, sign, edit or fix code.
+1. python3 {SCRIPT} dispatch {TASK_TOKEN}
+2. python3 {SCRIPT} wait {TASK_TOKEN} --timeout 540
+Repeat wait on exit 3. On exit 0 call kanban_complete with the printed summary
+and metadata, including for failing tests. On other errors call kanban_block
+with the printed blocker or setup error. The coordinator fixes failures.
+
+{NATIVE_PROTOCOL}
+
+{HUMAN_GATES}
+
+{REQUEST_MARKER}
+{request}
+"""
     where = LANE_WHERE.get(lane, f"the '{lane}' worker")
     what = ("builds, tests, installs and launches it, and\nreturns structured evidence" if not devices else
             "builds the signed app and its XCUITest\nrunner, runs them on BrowserStack real devices "
@@ -1118,6 +1173,8 @@ NO_DEVICES = "the BrowserStack real-device stage did not run (disabled): nothing
 
 def review_body(ctx: Ctx, n: int, code_id: str, round_id: str, sha: str, request: str, devices: str = "") -> str:
     mobile = MOBILE_REVIEW.format(devices=devices or NO_DEVICES) if ctx.mobile else ""
+    if families := runner_families(ctx.lanes.get(MOBILE_LANE, "")):
+        mobile = mobile.replace("an iPhone and an iPad", " and ".join(families))
     scratch = (f"\n   Never read from or write to the coordinator's checkout {ctx.checkout}." if ctx.checkout else "")
     return f"""\
 {header_block([("Workflow", "review"), *ctx.header(), ("Round", n), ("Code", code_id),
@@ -1160,6 +1217,8 @@ MOBILE_REPORT = """
 
 def report_body(ctx: Ctx, request: str) -> str:
     mobile = MOBILE_REPORT if ctx.mobile else ""
+    if families := runner_families(ctx.lanes.get(MOBILE_LANE, "")):
+        mobile = mobile.replace("iPhone, iPad", ", ".join(families))
     return f"""\
 {header_block([("Workflow", "report"), ("Key", ctx.key), ("Title", ctx.title), TRANSPORT_HEADER])}
 
@@ -1337,6 +1396,15 @@ def intake(args, run: Runner = default_runner, git: Optional[GitRunner] = None) 
     peers = peer_targets(lanes, args.peer)
     check_settings(args)
     repo = check_repo(args.repo)
+    preferred = getattr(args, "build_project", "")
+    if runner_mode():
+        if args.peer or any(lane not in PEER_LANES for lane in lanes):
+            raise WorkflowError("build-only mode refuses peer overrides and custom validation lanes")
+        for lane in lanes:
+            project = runner_call(bq.project_for, repo, PEER_LANES[lane], preferred)
+            peers[lane] = "runner-" + project
+    elif preferred or any(transport_for(t) == bq.TRANSPORT for t in peers.values()):
+        raise WorkflowError("Enable build-only mode before selecting a recipe")
     checkout = check_checkout(args.checkout, repo, git or default_git)
     origin = discord_origin(args)
     base_key = idempotency_base(args.key, origin)
@@ -1351,7 +1419,7 @@ def intake(args, run: Runner = default_runner, git: Optional[GitRunner] = None) 
     plan = {
         "key": base_key, "repo": repo, "base": args.base, "branch": branch, "max_rounds": ctx.max_rounds,
         "code": {"assignee": ctx.coder, "title": f"[code 1] {title}", "idempotency_key": f"{base_key}:code:1"},
-        "lanes": [{"assignee": lane, "title": f"[{label(lane)} 1] {title}", "transport": PEER_TRANSPORT,
+        "lanes": [{"assignee": lane, "title": f"[{label(lane)} 1] {title}", "transport": transport_for(peers[lane]),
                    "peer": peers[lane], "idempotency_key": f"{base_key}:{lane}:1"} for lane in lanes],
         "round": {"assignee": ctx.orchestrator, "title": f"[round 1] {title}",
                   "idempotency_key": f"{base_key}:round:1"},
@@ -1364,7 +1432,9 @@ def intake(args, run: Runner = default_runner, git: Optional[GitRunner] = None) 
         plan["checkout"] = checkout
     if ctx.mobile:
         plan["mobile"] = ctx.mobile
-        plan["stages"] = mobile_plan()
+        families = runner_families(peers[MOBILE_LANE]) or SIMULATORS
+        plan["stages"] = [stage for stage in mobile_plan() if not stage["stage"].startswith("mac-")
+                          or stage["stage"][4:] in families]
     if args.dry_run:
         plan["dry_run"] = True
         return plan
@@ -1512,11 +1582,15 @@ def validate_lane(show: dict) -> tuple:
     """(lane, target, header) of a validation card, or raise."""
     task = show.get("task") or {}
     h = card_header(task.get("body") or "")
-    if h.get("workflow") != "validate" or h.get("transport") != PEER_TRANSPORT:
+    if h.get("workflow") != "validate" or h.get("transport") != transport_for(h.get("peer", "")):
         raise WorkflowError(f"{task.get('id')} is not a validation card (no 'Workflow: validate' header)")
     target, lane = h.get("peer", ""), task.get("assignee") or ""
     if not PEER_TARGET_RE.match(target) or not lane or not h.get("code"):
         raise WorkflowError(f"{task.get('id')}: validation card without a valid peer, assignee or code card")
+    if transport_for(target) == bq.TRANSPORT:
+        if not runner_mode() or lane not in PEER_LANES or h.get("stage"):
+            raise WorkflowError("Invalid build-only card")
+        runner_call(bq.project_for, h["repo"], PEER_LANES[lane], target.removeprefix("runner-"))
     return lane, target, h
 
 
@@ -1799,6 +1873,11 @@ def peer_runs(show: dict) -> list:
 
 
 def peer_status(run: Runner, lane: str, target: str, run_id: str) -> dict:
+    if transport_for(target) == bq.TRANSPORT:
+        info = runner_call(bq.status, run_id)
+        if target != "runner-" + info["project"]:
+            raise WorkflowError("Job belongs to a different project")
+        return info
     return hermes_json(run, ["-p", lane, "peer", "status", target, run_id, "--json"])
 
 
@@ -1810,16 +1889,24 @@ def start_run(run: Runner, show: dict, lane: str, target: str, h: dict, sha_rec:
     task_id = show["task"]["id"]
     if _BOX.readback:
         raise Stale(f"re-evaluation of {task_id} would start another peer run")
+    if runner_mode() and transport_for(target) != bq.TRANSPORT:
+        raise WorkflowError("Build-only mode cannot start or retry a legacy peer run")
     idem = idem or f"kanban:{task_id}:{attempt}" + (":report" if kind == "report" else "")
-    if kind == "report":
+    if transport_for(target) == bq.TRANSPORT:
+        if kind != "run" or sha_rec["branch"] != h["branch"] or sha_rec["repo"] != h["repo"]:
+            raise WorkflowError("Runner request differs from the recorded branch or repository")
+    elif kind == "report":
         message = report_only_message(task_id, sha_rec["sha"], h.get("mobile", ""), h.get("stage", ""))
     else:
         message = validation_task(task_id, lane, h, sha_rec, request_of(show), attempt, redact(note))
     pending = {"rid": idem, "idempotency_key": idem, "attempt": attempt, "kind": kind, "lane": lane,
-               "peer": target, "sha": sha_rec["sha"], "transport": PEER_TRANSPORT, "run_id": "",
+               "peer": target, "sha": sha_rec["sha"], "transport": transport_for(target), "run_id": "",
                "events_seen": len(show.get("events") or [])}
     append_ledger(task_id, {**pending, "type": "peer-run", "ts": time.time()})
-    started = hermes_json(run, ["-p", lane, "peer", "run", target, message, "--idempotency-key", idem, "--json"])
+    if transport_for(target) == bq.TRANSPORT:
+        started = runner_call(bq.submit, target.removeprefix("runner-"), h["branch"], sha_rec["sha"], idem)
+    else:
+        started = hermes_json(run, ["-p", lane, "peer", "run", target, message, "--idempotency-key", idem, "--json"])
     if not started.get("run_id"):
         raise WorkflowError(f"peer '{target}' returned no run id")
     rec = {**pending, "run_id": str(started["run_id"]), "session_id": str(started.get("session_id") or "")}
@@ -1918,7 +2005,7 @@ def _exit(value) -> Optional[int]:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def mobile_evidence(raw: dict, status: str, sha: str, tested: str) -> tuple:
+def mobile_evidence(raw: dict, status: str, sha: str, tested: str, recipe: str = "") -> tuple:
     """(status, extra fields, failures) for an iOS/iPad lane. Fails closed: a "pass"
     needs the exact full SHA, a clone under MAC_REPO_ROOT, and an iPhone and an iPad
     simulator that each built, tested, installed and launched with exit 0."""
@@ -1927,7 +2014,8 @@ def mobile_evidence(raw: dict, status: str, sha: str, tested: str) -> tuple:
     if status != "blocked":
         if tested != sha:
             raise EvidenceError(f"mobile evidence must name the full SHA {sha}, not {tested[:40] or 'nothing'}")
-        mac_repo_dir(raw)
+        if not recipe:
+            mac_repo_dir(raw)
     sims = {}
     for item in raw.get("simulators") or [] if isinstance(raw.get("simulators"), list) else []:
         kind = str((item or {}).get("kind") or "").strip().lower() if isinstance(item, dict) else ""
@@ -1942,7 +2030,7 @@ def mobile_evidence(raw: dict, status: str, sha: str, tested: str) -> tuple:
                 if isinstance(item.get("screenshots"), list) else [],
                 "log_excerpt": clip(item.get("log_excerpt"), 1500),
             }
-    for kind in SIMULATORS:
+    for kind in runner_families(recipe) or SIMULATORS:
         sim = sims.get(kind)
         if sim is None:
             if status == "pass":
@@ -2031,7 +2119,7 @@ def device_evidence(raw: dict, task_id: str, sha: str, lane: str, status: str, d
 
 
 def normalize_evidence(raw: dict, task_id: str, sha: str, lane: str, mobile: str = "", stage: str = "",
-                       devices: list = ()) -> dict:
+                       devices: list = (), recipe: str = "") -> dict:
     """Validate the worker's evidence against the card and the exact SHA, and
     bound every field. A dirty tree or failed tests turn a "pass" into "fail"."""
     task = str(raw.get("task") or task_id)
@@ -2060,8 +2148,10 @@ def normalize_evidence(raw: dict, task_id: str, sha: str, lane: str, mobile: str
         elif c:
             commands.append({"cmd": clip(c, 300), "exit_code": None})
     extra = {}
-    if mobile:
-        status, extra, sim_failures = mobile_evidence(raw, status, sha, tested)
+    if mobile or runner_families(recipe):
+        status, extra, sim_failures = mobile_evidence(raw, status, sha, tested, recipe)
+        if recipe:
+            extra["recipe"] = recipe
         failures += [f for f in sim_failures if f not in failures]
     elif lane == MOBILE_LANE and status != "blocked":
         extra = {"repo_dir": clip(mac_repo_dir(raw), 300)}  # the Mac validates in its own clone
@@ -2107,6 +2197,8 @@ def settle(task_id: str, lane: str, rec: dict, remote: dict, sha: str, mobile: s
     state = remote.get("status")
     base = {"task": task_id, "peer": rec["peer"], "run_id": rec["run_id"], "attempt": rec.get("attempt"),
             "remote_status": state}
+    if state == "interrupted" and rec.get("transport") == bq.TRANSPORT:
+        return 4, {**base, "blocker": "build runner interrupted twice. Check the worker and unblock."}
     if state == "waiting_for_approval":
         what = ((remote.get("approval") or {}).get("description") or "a command")[:200]
         return 4, {**base, "blocker": f"human-approval: the {rec['peer']} worker waits for approval of {what} "
@@ -2119,7 +2211,10 @@ def settle(task_id: str, lane: str, rec: dict, remote: dict, sha: str, mobile: s
     if raw is None:
         return 1, {**base, "error": "remote run completed without the evidence block", "retry": "report"}
     try:
-        ev = normalize_evidence(raw, task_id, sha, lane, mobile, stage, devices)
+        recipe = rec["peer"] if rec.get("transport") == bq.TRANSPORT else ""
+        if recipe and (raw.get("sha_tested") != sha or "runner-" + str(raw.get("project")) != recipe):
+            raise EvidenceError("Build result identity mismatch")
+        ev = normalize_evidence(raw, task_id, sha, lane, mobile, stage, devices, recipe)
     except EvidenceError as exc:
         return 1, {**base, "error": f"unusable evidence: {exc}"}
     if ev["status"] == "blocked":
@@ -2130,7 +2225,7 @@ def settle(task_id: str, lane: str, rec: dict, remote: dict, sha: str, mobile: s
               else clip("; ".join(ev["failures"]), 300))
     if ev.get("simulators"):
         detail += f" [{clip(ev['device'], 200)}]"
-    meta = {"state": st, "verdict": ev["status"], "commit": sha, "lane": lane, "transport": PEER_TRANSPORT,
+    meta = {"state": st, "verdict": ev["status"], "commit": sha, "lane": lane, "transport": rec.get("transport", PEER_TRANSPORT),
             "peer": rec["peer"], "run_id": rec["run_id"], "tests": t}
     if stage == DEVICE_STAGE:
         if ev["build_id"]:
@@ -2172,6 +2267,8 @@ def wait(task_id: str, timeout: float, interval: float, run: Runner = default_ru
                 return 0, redact({k: v for k, v in result.items() if k != "evidence"})
             if code == 4:
                 return 4, redact({k: v for k, v in result.items() if k != "evidence"})
+            if rec.get("transport") == bq.TRANSPORT:
+                return 4, {"blocker": result["error"]}
             if result.get("retry") == "report" and rec.get("kind") != "report":
                 rec = start_run(run, show, lane, target, h, sha_rec, int(rec.get("attempt") or 1), kind="report")
             elif attempts < limit:
@@ -2286,8 +2383,11 @@ def mobile_stages(rows: list, sha: str, stage: str = "") -> list:
             else:
                 sims[sim["kind"]] = "pass" if None not in exits else "incomplete"
     out = [{"stage": "writer", "status": "pushed", "commit": sha}]
-    out += [{"stage": f"mac-{kind}", "status": sims.get(kind, "missing")} for kind in SIMULATORS]
-    if rows and all(r["verdict"] == "pass" for r in rows) and all(sims.get(k) == "pass" for k in SIMULATORS):
+    recipe = ((rows[0].get("evidence") or {}).get("recipe", "") if rows else "")
+    required = runner_families(recipe) or SIMULATORS
+    out += [{"stage": f"mac-{kind}", "status": sims.get(kind, "missing") if kind in required else "excluded"}
+            for kind in SIMULATORS]
+    if rows and all(r["verdict"] == "pass" for r in rows) and all(sims.get(k) == "pass" for k in required):
         out.append(browserstack_stage())
     else:
         out.append({"stage": "browserstack", "status": "skipped", "reason": "the local simulators did not both pass"})
@@ -2351,6 +2451,8 @@ def advance(task_id: str, run: Runner = default_runner) -> tuple:
             return 4, {"task": task_id, "blocker": f"browserstack: {stages[3]['reason']}. Complete the activation "
                                                    f"(docs/mobile-validation.md) or set {BROWSERSTACK_FLAG}=false "
                                                    "in it, then unblock this card"}
+        if runner_families(ctx.lanes.get(MOBILE_LANE, "")):
+            return 4, {"task": task_id, "blocker": "BrowserStack requires a separate approved signing lane"}
         nxt = open_device_stage(run, show, ctx, n, h["code"], stages[3]["devices"])
         state = "SIMULATORS_PASSED"
         summary = (f"SIMULATORS_PASSED {sha[:12]}: iPhone and iPad simulators passed; BrowserStack real devices "
@@ -2367,7 +2469,9 @@ def advance(task_id: str, run: Runner = default_runner) -> tuple:
         state, nxt = "VALIDATED", {"review": review["id"]}
         summary = f"VALIDATED {sha[:12]}: every lane passed; review {review['id']}"
         if ctx.mobile:
-            summary = (f"VALIDATED {sha[:12]}: iPhone and iPad simulators passed; "
+            families = runner_families(ctx.lanes.get(MOBILE_LANE, ""))
+            passed = " and ".join(families) if families else "iPhone and iPad"
+            summary = (f"VALIDATED {sha[:12]}: {passed} simulators passed; "
                        f"browserstack {stage_text(stages[3])}; windows deferred; review {review['id']}")
     else:
         limit = round_limit(ctx, show)
@@ -2589,7 +2693,7 @@ def status(task_id: str, run: Runner = default_runner) -> list:
         elif row["kind"] == "validate":
             runs = [r for r in peer_runs(show) if r.get("run_id")]
             ev = latest(show, "evidence")
-            row.update({"transport": PEER_TRANSPORT, "peer": h.get("peer"),
+            row.update({"transport": h.get("transport", PEER_TRANSPORT), "peer": h.get("peer"),
                         "run_id": runs[-1]["run_id"] if runs else None, "attempts": len(runs),
                         "evidence": ev})
         elif row["kind"] in ("round", "review"):
@@ -2862,6 +2966,7 @@ def parser() -> argparse.ArgumentParser:
     i.add_argument("--body-file", default="", help="read the request from a file (a long CSV-derived task set)")
     i.add_argument("--lane", action="append", default=[],
                    help="validation lane: mac, windows, or a lane profile with --peer (repeatable)")
+    i.add_argument("--build-project", default="", help="restrict a build-only run to one approved project recipe")
     i.add_argument("--repo", default="", help="clone URL every card checks out (never a local path)")
     i.add_argument("--checkout", default="",
                    help="the operator's existing checkout on this host (absolute path, origin == --repo) the "

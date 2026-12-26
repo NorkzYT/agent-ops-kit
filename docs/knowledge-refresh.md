@@ -43,6 +43,52 @@ Books assigned through a reviewed plan (`make knowledge-apply`, see
 counts them as "canonical (referenced, not copied)" and never copies them
 again.
 
+## Update an existing book in both installations
+
+Check one assigned profile against the source library. This preview
+hashes canonical sources without calling a model. Review the list first.
+
+```bash
+make knowledge-update NAME=business
+```
+
+With `APPLY=1`, the kit converts changed editions, repairs moved references,
+updates tracked assignment hashes and runs the regular staging and sync step.
+It keeps existing reference filenames so the learner can recognize a revision.
+Removed or renamed converted files require review. Review the assignment diff
+before committing it. No original books are edited.
+
+```bash
+make knowledge-update NAME=business APPLY=1
+make knowledge-learn NAME=business DRY_RUN=1
+```
+
+Learning can send book content to the regular profile's configured provider.
+Only run it for material approved for that provider. Verify the updated
+references before copying them to private Hermes.
+
+```bash
+make knowledge-learn NAME=business
+make knowledge-learn-status NAME=business
+make orca-local-specialist-sync
+```
+
+The last command previews all eligible profiles. After reviewing the scope,
+apply the [private snapshot](orca-local.md) and check the result.
+
+```bash
+make orca-local-specialist-sync APPLY=1 WAIT=1
+make orca-local-specialists
+```
+
+For trusted sources, after approving regular provider access and a private
+sync of all eligible profiles, combine those steps. The command waits for
+private idle time and skips publication if the named profile is incomplete.
+
+```bash
+make knowledge-update NAME=business APPLY=1 BOTH=1
+```
+
 ## What the refresh does
 
 For each profile with `hermes/profiles/<name>/knowledge-sources.txt`:

@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /python/bin/python3 -m hermes_cli.main "$@"

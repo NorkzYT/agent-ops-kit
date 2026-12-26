@@ -345,7 +345,7 @@ def hermes_home() -> Path:
 
 def read_settings(h: Hermes, keys: Tuple[str, ...] = KEYS) -> Dict[str, Any]:
     """The named plugin settings that are set, one key at a time: other
-    settings (private_terms, private_paths) are never read."""
+    settings are never read."""
     got = {}
     for key in keys:
         found, value = h.get(f"{PREFIX}.{key}")
@@ -471,9 +471,9 @@ def apply(args, enable: bool, label: str) -> int:
             warn("selection mode ai with classifier none selects no specialist (fail-closed): set "
                  "CLASSIFIER=cliproxy (or local), or MODE=hybrid/keywords for deterministic routing")
         if want["specialist_classifier"] == "cliproxy":
-            warn("classifier cliproxy sends public turns that reach the classifier (typed task plus "
+            warn("classifier cliproxy sends turns that reach the classifier (typed task plus "
                  "verified attachments) to CLIProxyAPI; it needs CLIPROXY_API_KEY in the gateway "
-                 "environment (~/.hermes/.env) and never runs for #privacy turns")
+                 "environment (~/.hermes/.env)")
 
     dest = home / "plugins" / PLUGIN
     changed = plugin_diff(dest) if enable else []

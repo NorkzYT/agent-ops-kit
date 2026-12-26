@@ -1,0 +1,9 @@
+services:
+  agent:
+    volumes:
+      - type: bind
+        source: ./neo
+        target: /neo
+        read_only: true
+        bind:
+          create_host_path: false

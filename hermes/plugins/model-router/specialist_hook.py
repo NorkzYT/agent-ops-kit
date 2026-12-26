@@ -22,9 +22,8 @@ never in a subagent turn, so a specialist never fans out to other specialists.
 Classifiers (``specialist_classifier``): ``local`` asks the routine Ollama model;
 ``cliproxy`` asks CLIProxyAPI (``specialist_classifier_model``, default
 ``gpt-6.1-terra``, at ``specialist_classifier_effort``, default ``medium``).
-Either is reached only through ``specialists.route_text``, which never calls it
-for a ``#privacy`` turn; the cliproxy client also refuses any input carrying a
-privacy marker. Neither prompt nor answer is logged.
+Either is reached only through ``specialists.route_text``. Neither prompt nor
+answer is logged.
 """
 
 from __future__ import annotations
@@ -43,8 +42,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from . import chat_model
 from . import complexity as cx
-from . import privacy_marker as pm
 from . import specialists as sp
 from .local_backend import (
     BackendFactory,
@@ -302,7 +301,7 @@ def render_capability_lines(trace: dict, catalog: Optional[CapabilityCatalog], r
     if cs.get("outcome") != "ok" or not picks:
         return []
     lines = [f"[capability-router] Capabilities the classifier selected for the current task (task "
-             f"{trace.get('task', '-')}, privacy {trace.get('privacy')}): pending coordinator input; "
+             f"{trace.get('task', '-')}): pending coordinator input; "
              "this is not a plan and nothing has run."]
     for cid in picks:
         skill, life = catalog.skills.get(cid), catalog.lifecycle.get(cid)
@@ -427,29 +426,34 @@ def _post_chat(url: str, key: str, body: dict, timeout: float, opener: Any) -> s
     return content if isinstance(content, str) else ""
 
 
-def cliproxy_classifier(settings: RouterSettings, *, opener: Any = None) -> Optional[sp.Classifier]:
-    """Specialist classifier on CLIProxyAPI (cloud; public turns only).
+def cliproxy_classifier(settings: RouterSettings, *, opener: Any = None,
+                        chat: Optional[dict] = None) -> Optional[sp.Classifier]:
+    """Specialist classifier on CLIProxyAPI (cloud).
 
     One OpenAI-compatible call to ``<base>/chat/completions`` with
     ``specialist_classifier_model`` and ``reasoning_effort`` =
     ``specialist_classifier_effort``, inside ``specialist_classifier_timeout``
     and never past the route deadline carried by the input
-    (``ClassifierText.deadline``). Input carrying a ``#privacy``/``#private``
-    marker is refused unsent. Returns no names on any failure; the outcome
-    label (``ok``, ``unavailable:<kind>``, ``refused:private-marker``) is the
-    only thing that reaches the trace or log.
+    (``ClassifierText.deadline``). Returns no names on any failure; the outcome
+    label (``ok``, ``unavailable:<kind>``) is the only thing that reaches the
+    trace or log. ``chat`` (chat_model.current) sends the call to the model picked
+    for the chat instead, with thinking off.
     """
     base_url = settings.cliproxy_base_url()
     key_env = settings.specialist_classifier_key_env or "CLIPROXY_API_KEY"
     model = settings.specialist_classifier_model
     effort = settings.specialist_classifier_effort
+    key = os.environ.get(key_env, "").strip()
+    if chat:
+        base_url, model, effort = chat["base_url"], chat["model"], "none"
+        key = chat["api_key"] if isinstance(chat.get("api_key"), str) else ""
     if not base_url.startswith(("http://", "https://")) or not model:
         logger.warning("model_router: specialist classifier cliproxy disabled (base URL or model unset)")
         return None
-    if not os.environ.get(key_env, "").strip():
+    if not chat and not key:
         logger.warning("model_router: specialist classifier cliproxy disabled (%s not set)", key_env)
         return None
-    below_floor = not cx.gpt_model_eligible(model)
+    below_floor = (not chat or model.startswith("gpt")) and not cx.gpt_model_eligible(model)
     if below_floor:
         # Model floor: never call a GPT model older than 6.1 or below Terra
         # (a stale MODEL_ROUTER_SPECIALIST_CLASSIFIER_MODEL or config value).
@@ -465,8 +469,6 @@ def cliproxy_classifier(settings: RouterSettings, *, opener: Any = None) -> Opti
             return Picks([], dict(meta, outcome="empty-pool"))
         if below_floor:
             return Picks([], dict(meta, outcome="refused:model-below-floor"))
-        if pm.has_marker(text):  # route_text never sends a private turn; belt and braces
-            return Picks([], dict(meta, outcome="refused:private-marker"))
         timeout = budget
         deadline = getattr(text, "deadline", None)
         if deadline is not None:
@@ -487,7 +489,7 @@ def cliproxy_classifier(settings: RouterSettings, *, opener: Any = None) -> Opti
                              {"role": "user", "content": f"Profiles:\n{profiles}{caps}\n\n{task}"}]}
         meta["attempt"] = 1
         try:
-            answer = _post_chat(url, os.environ.get(key_env, "").strip(), body, timeout, http)
+            answer = _post_chat(url, key if chat else os.environ.get(key_env, "").strip(), body, timeout, http)
         except _CloudError as exc:
             return Picks([], dict(meta, outcome=f"unavailable:{exc.kind}"))
         return Picks(cap_names(answer_names(answer, pool), text), dict(meta, outcome="ok"))
@@ -523,6 +525,7 @@ class SpecialistHook:
     def __init__(self, settings: RouterSettings, *, profile_name: str = "default",
                  backend_factory: Optional[BackendFactory] = None, cloud_opener: Any = None) -> None:
         self.settings = specialist_settings(settings)
+        self._router_settings, self._cloud_opener = settings, cloud_opener
         self.profile_name = profile_name or "default"
         self.orchestrators = tuple(settings.specialist_orchestrators or ("default",))
         self._classifier: Optional[sp.Classifier] = None
@@ -548,31 +551,35 @@ class SpecialistHook:
         same single classifier call; an unavailable catalog offers nothing."""
         return self._route(text)[0]
 
-    def _route(self, text: str) -> Tuple[dict, Optional[CapabilityCatalog]]:
+    def _route(self, text: str, chat: Optional[dict] = None) -> Tuple[dict, Optional[CapabilityCatalog]]:
+        classifier = self._classifier
+        if chat and classifier is not None:  # never the default cloud model for a chat on another one
+            classifier = cliproxy_classifier(self._router_settings, opener=self._cloud_opener, chat=chat)
         # The catalog is per turn and returned, never kept on the shared hook (concurrent sessions).
         if not self.capability_root:
-            return sp.route_text(text, self.settings, classifier=self._classifier), None
+            return sp.route_text(text, self.settings, classifier=classifier), None
         try:
             catalog = load_capability_catalog(self.capability_root, self.capability_pin)
         except CapabilityCatalogUnavailable as exc:
-            trace = sp.route_text(text, self.settings, classifier=self._classifier)
+            trace = sp.route_text(text, self.settings, classifier=classifier)
             trace["capability_selection"] = {"outcome": "unavailable", "reason": f"catalog:{exc.reason}",
                                              "offered": 0, "picks": [], "dropped": []}
             return trace, None
-        return sp.route_text(text, self.settings, classifier=self._classifier,
+        return sp.route_text(text, self.settings, classifier=classifier,
                              capabilities=catalog.capabilities, capability_guidance=catalog.guidance), catalog
 
     def on_pre_llm_call(self, **kwargs: Any) -> Optional[dict]:
         if not self.active or kwargs.get("parent_session_id"):
             return None
         try:
-            trace, catalog = self._route(_message_text(kwargs.get("user_message")))
+            chat = chat_model.current()
+            trace, catalog = self._route(_message_text(kwargs.get("user_message")), chat)
             routes = trace.get("routes") or []
             ctx = trace.get("classifier_context") or {}
             logger.info(
-                "model_router: specialists task=%s mode=%s privacy=%s tier=%s source=%s routes=%s dropped=%s "
-                "classifier=%s gate=%s classifier_model=%s classifier_outcome=%s context=%s reason=%s attach=%s%s",
-                str(trace.get("task", "-"))[:8], trace.get("selection_mode", "-"), trace.get("privacy"), trace.get("tier"),
+                "model_router: specialists task=%s mode=%s tier=%s source=%s routes=%s dropped=%s "
+                "classifier=%s gate=%s classifier_model=%s classifier_outcome=%s context=%s reason=%s attach=%s%s%s",
+                str(trace.get("task", "-"))[:8], trace.get("selection_mode", "-"), trace.get("tier"),
                 trace.get("task_source", "-"),
                 ",".join(f"{r['profile']}:{r['execution']}:{r['knowledge']['status']}" for r in routes) or "-",
                 ",".join(f"{d['profile']}:{d['reason']}" for d in trace.get("dropped") or []) or "-",
@@ -585,8 +592,9 @@ class SpecialistHook:
                 trace.get("reason", "-"),
                 ",".join(trace.get("attachment_signals") or []) or "-",
                 _capability_log(trace),
+                f" follow={chat['provider'] or 'default'}/{chat['model']}" if chat else "",
             )
-            plan = sp.render_plan(trace)
+            plan = sp.render_plan(trace, chat)
             extra = render_capability_lines(trace, catalog, self.capability_root)
             if extra:
                 plan = (plan[: -len(sp.PLAN_CLOSE)] if plan else sp.PLAN_OPEN + "\n") + "\n".join(extra) \

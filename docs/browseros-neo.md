@@ -361,6 +361,9 @@ It does **not**:
 
 ## Hermes connection
 
+For private Ollama chats in Orca, follow [Connect BrowserOS Neo](orca-local.md#connect-browseros-neo).
+The following commands configure the public host profile.
+
 Hermes connects with its native MCP client over Streamable HTTP; no Hermes code
 changes. Do not hand-edit `~/.hermes/config.yaml`. Register the entry with
 Hermes' own config commands, which validate each key:
@@ -494,16 +497,12 @@ Hermes that condition is applied only when the system-prompt skills index is
 built (`agent/prompt_builder.py`): the skill is left out of that index while
 Neo's tools are not registered. It is not hidden elsewhere: `hermes skills
 list`, `skills_list` and an explicit `skill_view(name='browseros-neo-browser')`
-can still show or load it on a host that never enabled Neo. Nothing makes Neo
-the enforced default either: the skill is model guidance, and the agent can
-still pick another browser tool. It tells the agent to use Neo for ordinary
-browsing unless the user names another browser; to fall back only to Hermes'
-own native browser tools, saying so, when Neo errors or times out, never to
-the user's signed-in browser or another authenticated session unless the user
-asks for it; when Neo is paused, to stop that task and tell the user rather
-than continue it in another browser; never to enter secrets or move a sign-in
-between browsers; and never to reach Neo around a pause. Disable the skill per
-host with Hermes' usual skill settings.
+can still show or load it on a host that never enabled Neo. In Orca the
+visible worktree pane takes priority when configured. Outside Orca the
+skill recommends Neo for ordinary browsing. On errors it directs Hermes
+to report the failure and use its native browser tools. A pause stops
+the task. Keep secrets and signed-in sessions separate. Disable the
+skill per host with Hermes' usual skill settings.
 
 Exclusions verified at registration, not only in a tool listing:
 `scripts/test_browseros_neo_hermes_registration.sh` (opt-in; needs a local
@@ -521,8 +520,8 @@ no-restart path): no tool and no request to the server. After the final
 a fresh process; the gateway's tick timing itself is not exercised. It never
 reads or writes the live Hermes home.
 
-- `trust: untrusted`: Neo marks no tool `readOnlyHint: true`, so every Neo tool
-  call asks for approval (Allow once / Session / Always per tool). This is the
+- `trust: untrusted` makes Hermes check approval even if a tool advertises
+  `readOnlyHint: true` (Allow once / Session / Always per tool). This is the
   fail-closed default; loosen it per tool, not per server.
 - Unannotated tools are not replayed after an MCP session expires; a call cut
   by pause returns an error and must be checked before it is retried.

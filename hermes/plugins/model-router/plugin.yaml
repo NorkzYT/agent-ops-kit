@@ -1,10 +1,8 @@
 name: model-router
-version: 0.5.0
+version: 0.7.0
 description: >-
-  Complexity-based model routing (terra/sol/astra for the orchestrator, GPT 6.1+ Terra floor,
-  opus/fable for delegated coding) and fail-closed privacy routing that keeps
-  #privacy-marked requests off cloud providers. Optional deterministic specialist-router
-  pilot (off by default) that suggests book-backed profiles per task.
+  Monitor model usage, enforce configured model restrictions, and
+  suggest optional specialist profiles. Task-based rewriting is opt-in.
 author: agent-ops-kit
 kind: standalone
 requires_hermes: ">=0.21"
@@ -15,9 +13,8 @@ requires_hermes: ">=0.21"
 provides_middleware:
   - llm_request
   - llm_execution
-# Specialist-router pilot: pre_llm_call is registered only when
-# specialist_routing is true in the orchestrator profile (validate warns
-# "declared but not added" while it is off). register() also adds the
-# /route-specialists dry-run command.
+# Regular hosts can add optional terminal compression and concise guidance.
 provides_hooks:
+  - transform_tool_result
+  - post_tool_call
   - pre_llm_call

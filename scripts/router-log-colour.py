@@ -65,7 +65,7 @@ BAD_WORDS = re.compile(r"refus|error|errored|fail|unavailable|unroutable|no-cand
 VALUE_COLOUR = {
     "model": CYAN, "served": CYAN, "requested": CYAN, "classifier_model": CYAN,
     "routes": MAGENTA, "source": MAGENTA, "mode": MAGENTA,
-    "tier": BLUE, "family": BLUE, "privacy": BLUE,
+    "tier": BLUE, "family": BLUE,
     "reason": YELLOW, "reasons": YELLOW, "miss": YELLOW, "dropped": YELLOW,
 }
 STATUS_KEYS = ("outcome", "status", "classifier_outcome")

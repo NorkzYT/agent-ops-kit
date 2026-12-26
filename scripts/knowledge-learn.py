@@ -411,6 +411,12 @@ def learn_request(p: Profile, u: dict, total: int) -> str:
         shared = (f"\nThis file is the shared canonical copy of the library book `{u.get('source')}`; the profile "
                   f"holds only the reference `{p.knowledge / u['rel']}` (validated: path and sha256). The canonical "
                   "store is read-only too; never write, move or copy anything there.\n")
+    if u["class"] == "changed" or u["record"].get("new_edition"):
+        resume = ("The source has changed. Re-read every chapter and update this source's existing "
+                  "references and index. Replace obsolete claims. Do not skip previously covered chapters.")
+    else:
+        resume = (f"If `references/{u['slug']}-*.md` files already exist from an interrupted run, keep them, "
+                  "skip those chapters, and continue with the rest.")
     return f"""Learn the knowledge-base skill `{sk}` for the `{p.name}` profile from ONE source file:
 
 {src}
@@ -422,8 +428,7 @@ Requirements (all load-bearing):
 - This run covers only the file above ({u['size'] // 1024} KB; one of {total} files in
   {p.knowledge}). The other files are learned in separate runs; do not read them now.
 - Name every reference file for this source `references/{u['slug']}-<chapter-or-topic>.md`.
-- If `references/{u['slug']}-*.md` files already exist from an interrupted run, keep them, skip
-  those chapters, and continue with the rest.
+- {resume}
 - In SKILL.md, keep the index of every reference file and list this source under a "Sources"
   heading as `{u['rel']}` (slug `{u['slug']}`). The frontmatter description should say the skill
   is the {p.name} knowledge base built from profiles/{p.name}/knowledge.
@@ -608,7 +613,7 @@ def learn_unit(p: Profile, u: dict, total: int, args, tag: str) -> str:
     state = p.load_state()
     rec = dict(state["units"].get(u["rel"], {}))
     if rec.get("sha256") != u["sha256"]:
-        rec = {"attempts": 0}
+        rec = {"attempts": 0, "new_edition": bool(rec)}
     rec.update({"sha256": u["sha256"], "size": u["size"], "slug": u["slug"],
                 "last_run": now_iso(), "log": str(log_path)})
     if args.retry or args.force:
@@ -624,6 +629,14 @@ def learn_unit(p: Profile, u: dict, total: int, args, tag: str) -> str:
     cmd = hermes_cmd(p.name, prompt_path, args.timeout, args.max_turns)
     s = style()
     say(f"{tag} {s.step('learning')} {u['rel']} (timeout {args.timeout}s) -> {log_path}")
+    def edition_files():
+        skill = p.skill()
+        if skill is None:
+            return {}
+        return {f.name: f.stat().st_mtime_ns for f in (skill / "references").glob(u["slug"] + "-*.md")
+                if f.is_file() and not f.is_symlink()}
+
+    previous = edition_files() if rec.get("new_edition") else {}
     started = time.time()
     with log_path.open("w", encoding="utf-8") as log:
         log.write(f"# {now_iso()} {p.name} {u['rel']}\n# sha256 {u['sha256']}\n# {shlex.join(cmd)}\n\n")
@@ -653,6 +666,8 @@ def learn_unit(p: Profile, u: dict, total: int, args, tag: str) -> str:
             status = "failed"
         elif skill is None:
             status = "no-skill"
+        elif previous and not any(previous.get(name) != stamp for name, stamp in edition_files().items()):
+            status = "unverified"
         elif not touched or not (refs or listed):
             status = "unverified"
         else:
@@ -663,6 +678,7 @@ def learn_unit(p: Profile, u: dict, total: int, args, tag: str) -> str:
     progressed = status == "timeout" and refs > rec.get("refs", 0)
     rec.update({"status": status, "rc": rc, "elapsed": elapsed, "refs": refs})
     if status == "learned":
+        rec.pop("new_edition", None)
         rec.update({"learned_at": now_iso(), "attempts": 0})
         rec.pop("blocked", None)
     elif progressed:  # a big book saved more chapters before the timeout: resume, not a failure

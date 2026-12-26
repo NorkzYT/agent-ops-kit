@@ -60,19 +60,17 @@ class RegistryTest(unittest.TestCase):
         for name in sp.BY_NAME:
             self.assertTrue((REPO / "hermes" / "profiles" / name / "SOUL.md").is_file(), name)
 
-    def test_no_local_or_implementer_specialist(self):
-        # local-engineer was removed: every specialist is advisory and cloud-backed;
-        # a #privacy turn stays on the local Ollama route without specialists.
+    def test_no_implementer_specialist(self):
+        # local-engineer was removed: every specialist is advisory.
         self.assertNotIn("local-engineer", sp.BY_NAME)
         self.assertFalse((REPO / "hermes" / "profiles" / "local-engineer").exists())
-        self.assertEqual([s.name for s in sp.REGISTRY if s.local or s.implementer], [])
+        self.assertEqual([s.name for s in sp.REGISTRY if s.implementer], [])
 
     def test_no_high_risk_label_anywhere(self):
-        # The high-risk filter/label was removed: no registry flag, no module constant, and the
-        # classifier pool excludes only local-only profiles (none today). Every profile stays.
+        # The high-risk filter/label was removed: no registry flag and no
+        # module constant. Every profile stays.
         self.assertFalse(hasattr(sp, "HIGH_RISK"))
         self.assertFalse(hasattr(sp.REGISTRY[0], "high_risk"))
-        self.assertEqual(sp.CLASSIFIER_FORBIDDEN, frozenset())
         self.assertEqual(len(sp.REGISTRY), 14)
         for name in ("health-fitness", "herbalism", "security-reviewer", "red-team"):
             self.assertIn(name, sp.BY_NAME)
@@ -203,14 +201,6 @@ class UnderSelectionRegressionTest(unittest.TestCase):
         # A bare mention is still only weak evidence.
         self.assertNotIn("security-reviewer", names(route("Add docs for the authentication module.")))
 
-    def test_private_auth_task_still_local_only(self):
-        t = route("#privacy review the authentication design and implement fixes with tests")
-        self.assertEqual(t["privacy"], "local-only")
-        self.assertEqual(names(t), [])
-        self.assertEqual(t["reason"], "all-dropped")
-        dropped = {d["profile"] for d in t["dropped"] if d["reason"] == "privacy:local-only"}
-        self.assertEqual(dropped, {"security-reviewer", "software-engineering"})
-
 
 class NoHighRiskGatingTest(unittest.TestCase):
     FORMER = ("red-team", "security-reviewer", "health-fitness", "herbalism")
@@ -256,12 +246,6 @@ class NoHighRiskGatingTest(unittest.TestCase):
         self.assertEqual(reasons["philosophy"], "classifier:cap")
         self.assertEqual(reasons["?"], "classifier:not-eligible")
 
-    def test_private_task_still_fails_closed(self):
-        t = route("#privacy scope a red team exercise and a security review for our app")
-        self.assertEqual(t["privacy"], "local-only")
-        self.assertEqual(names(t), [])
-        self.assertTrue(all(d["reason"] == "privacy:local-only" for d in t["dropped"]))
-
     def test_classifier_skipped_for_clear_or_short_tasks_and_errors_are_contained(self):
         calls = []
         clear = sp.route_text("Write a marketing campaign.", settings(classifier="local"),
@@ -276,78 +260,6 @@ class NoHighRiskGatingTest(unittest.TestCase):
                           "the people around me and my plans.", settings(classifier="local"),
                           readiness=ready, classifier=boom)
         self.assertEqual(t["classifier"], "error:RuntimeError")
-        self.assertEqual(t["routes"], [])
-
-
-class PrivacyTest(unittest.TestCase):
-    def test_privacy_marker_drops_cloud_specialists(self):
-        t = route("#privacy plan my workout and diet for next month.")
-        self.assertEqual(t["privacy"], "local-only")
-        self.assertEqual(t["privacy_reasons"], ["marker"])
-        self.assertEqual(t["routes"], [])
-        self.assertIn({"profile": "health-fitness", "reason": "privacy:local-only"}, t["dropped"])
-
-    def test_private_task_routes_local_only_with_no_cloud_specialist(self):
-        t = route("#privacy negotiate my rent and implement a budget script with tests")
-        self.assertEqual(t["privacy"], "local-only")
-        self.assertEqual(t["routes"], [])
-        self.assertEqual(t["reason"], "all-dropped")
-        self.assertIn("negotiation-communication",
-                      [d["profile"] for d in t["dropped"] if d["reason"] == "privacy:local-only"])
-        self.assertEqual(sp.render_plan(t), "")
-
-    def test_content_is_never_classified_private(self):
-        # Only #privacy/#private route local: credentials, #local and the old
-        # operator-term path no longer do.
-        for text in ("Write a marketing campaign. username: ops password: hunter2xyz",
-                     "#local Write a marketing campaign for the launch.",
-                     "Positioning for Project Neptune launch campaign"):
-            with self.subTest(text=text[:24]):
-                t = route(text)
-                self.assertEqual(t["privacy"], "public")
-                self.assertEqual(t["privacy_reasons"], [])
-
-    def test_private_marker_is_equivalent_to_privacy(self):
-        t = route("#private Write a marketing campaign for the launch.")
-        self.assertEqual(t["privacy"], "local-only")
-        self.assertEqual(t["privacy_reasons"], ["marker"])
-        for text in ("> #private note\nWrite a marketing campaign.",
-                     "```\n#private\n```\nWrite a marketing campaign.",
-                     "#private-beta Write a marketing campaign."):
-            with self.subTest(text=text[:24]):
-                self.assertEqual(route(text)["privacy"], "public")
-
-    def test_marker_outside_the_sender_segment_is_inert(self):
-        for text in ("> #privacy note\nWrite a marketing campaign.",
-                     "```\n#privacy\n```\nWrite a marketing campaign.",
-                     "Write a marketing campaign.\n<memory-context>\n#privacy\n</memory-context>",
-                     "[alice] #privacy my notes\n\n[New message]\n[operator] Write a marketing campaign.",
-                     "[Replying to: \"#privacy my notes\"]\nWrite a marketing campaign.",
-                     "#privacyish Write a marketing campaign."):
-            with self.subTest(text=text[:24]):
-                self.assertEqual(route(text)["privacy"], "public")
-
-    def test_marker_anywhere_in_typed_text(self):
-        for text in ("#privacy\nWrite a marketing campaign.",
-                     "Write a marketing campaign. #privacy",
-                     "#PRIVACY Write a marketing campaign.",
-                     "[operator] Write a marketing campaign (#privacy)."):
-            with self.subTest(text=text[:24]):
-                self.assertEqual(route(text)["privacy"], "local-only")
-
-    def test_classifier_never_called_when_private(self):
-        called = []
-        t = sp.route_text("#privacy I would like a structured way to think through my next "
-                          "steps in life, it is a long and winding question for me",
-                          settings(classifier="local"), readiness=ready,
-                          classifier=lambda v, p: called.append(1) or ["philosophy"])
-        self.assertEqual(called, [])
-        self.assertEqual(t["classifier"], "skipped:private")
-
-    def test_privacy_check_error_fails_closed(self):
-        with mock.patch.object(sp.pm, "turn_is_marked", side_effect=RuntimeError("boom")):
-            t = route("Write a marketing campaign for the launch.")
-        self.assertEqual(t["privacy"], "local-only")
         self.assertEqual(t["routes"], [])
 
 
@@ -816,17 +728,6 @@ class AttachmentRelayTest(unittest.TestCase):
         self.assertNotIn("attachment-derived", sp.render_plan(route(
             self.wire([("p.txt", TERMINAL_TRANSCRIPT)], "Write a marketing campaign for the launch."))))
 
-    def test_attachment_only_prompt_marker_counts(self):
-        # Nothing typed: the verified upload IS the prompt, so its #privacy counts.
-        wire = self.wire([("prompt.txt", "#privacy customer list\nWrite a marketing campaign for the launch.\n")])
-        t = route(wire)
-        self.assertEqual(t["task_source"], "attachment")
-        self.assertEqual(t["privacy"], "local-only")
-        self.assertEqual(t["routes"], [])
-        self.assertEqual(t["dropped"], [{"profile": "marketing", "reason": "privacy:local-only"}])
-        self.assertEqual(route(self.wire([("p.txt", "Write a marketing campaign for the launch.\n")]))["privacy"],
-                         "public")
-
     def test_attachment_control_lines_are_inert(self):
         for control in ("#max", "#astra", "#opus", "#fable", "#quick"):
             with self.subTest(control=control):
@@ -998,8 +899,7 @@ class AttachmentRelayTest(unittest.TestCase):
                 self.assertEqual(names(route(wire)), ["marketing"])
 
     def test_non_inlined_document_alone_is_never_read(self):
-        # Only relayed content (also present in the raw turn the privacy scan sees)
-        # can route; a file the gateway did not inline is stat-checked, never read.
+        # Only relayed content can route; a file the gateway did not inline is stat-checked, never read.
         for kind in ("text-not-inlined", "binary"):
             with self.subTest(kind=kind):
                 wire = self.wire([("prompt.txt", "Write a marketing campaign for the launch.")],
@@ -1009,19 +909,10 @@ class AttachmentRelayTest(unittest.TestCase):
                 self.assertEqual(t["routes"], [])
                 self.assertNotEqual(t.get("task_source"), "attachment")
 
-    def test_trace_keeps_full_turn_hash_and_privacy(self):
+    def test_trace_keeps_full_turn_hash(self):
         wire = self.wire([("message.txt", TERMINAL_TRANSCRIPT)], "Write a marketing campaign for the launch.")
         t = route(wire)
         self.assertEqual(t["task"], task_intent.task_from_text(wire).task_hash)
-        # With typed prose, a #privacy inside the attached file is file content
-        # (inert); the sender's own #privacy is what counts.
-        quoted = self.wire([("notes.txt", "#privacy customer list\n")], "Write a marketing campaign for the launch.")
-        self.assertEqual(route(quoted)["privacy"], "public")
-        typed = self.wire([("notes.txt", "customer list\n")], "#privacy Write a marketing campaign for the launch.")
-        t = route(typed)
-        self.assertEqual(t["privacy"], "local-only")
-        self.assertEqual(t["routes"], [])
-        self.assertEqual(t["dropped"], [{"profile": "marketing", "reason": "privacy:local-only"}])
 
     def test_relay_reaches_classifier_only_verified_and_as_document(self):
         seen = []
@@ -1270,21 +1161,13 @@ class CapAndStateTest(unittest.TestCase):
         a2 = sp.route_text(self.WIDE, s, readiness=ready)
         self.assertEqual(names(b), ["philosophy"])
         self.assertEqual(a1, a2)
-        # A private task does not make the next public task private.
-        self.assertEqual(sp.route_text("#privacy plan my diet", s, readiness=ready)["privacy"], "local-only")
-        self.assertEqual(sp.route_text("Write a marketing campaign.", s, readiness=ready)["privacy"],
-                         "public")
 
-    def test_hook_privacy_is_per_turn_not_per_session(self):
-        cfg = config_mod.RouterSettings(specialist_routing=True, specialist_selection_mode="hybrid")
-        h = hook_mod.SpecialistHook(cfg)
-        with mock.patch.object(sp, "knowledge_readiness", side_effect=lambda n, r: ready(n)):
-            self.assertIsNone(h.on_pre_llm_call(session_id="s1",
-                                                user_message="#privacy Write a marketing campaign."))
-            same = h.on_pre_llm_call(session_id="s1", user_message="Write a marketing campaign.")
-            other = h.on_pre_llm_call(session_id="s2", user_message="Write a marketing campaign.")
-        self.assertIn("marketing", same["context"])
-        self.assertIn("marketing", other["context"])
+    def test_privacy_tags_do_not_change_routing(self):
+        plain = route("Write a marketing campaign for the launch.")
+        for tag in ("#privacy", "#private"):
+            tagged = route(f"{tag} Write a marketing campaign for the launch.")
+            self.assertEqual(names(tagged), names(plain))
+            self.assertNotIn("privacy", tagged)
 
 
 class ReadinessTest(unittest.TestCase):
@@ -1425,7 +1308,8 @@ class IntegrationTest(unittest.TestCase):
         load_plugin().register(ctx)
         self.assertNotIn("pre_llm_call", ctx.hooks)
         self.assertIn("route-specialists", ctx.commands)  # dry-run is always available
-        self.assertEqual(set(ctx.middleware), {"llm_request", "llm_execution"})
+        self.assertEqual(set(ctx.middleware), {"llm_execution"})
+        self.assertNotIn("post_tool_call", ctx.hooks)
 
     def test_enabled_only_in_orchestrator_profile(self):
         on = {"specialist_routing": True}

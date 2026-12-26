@@ -1,0 +1,16 @@
+[Unit]
+Description=One private Hermes command on the pinned Tailscale peer
+PartOf=orca-local-ssh.socket
+
+[Service]
+ExecStart=/usr/bin/python3 -I -B %h/.local/share/agent-ops-kit/orca-local/ssh/tail_ssh.py --host
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_NETLINK
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LimitCORE=0
+RuntimeMaxSec=320
+UMask=0077

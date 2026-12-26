@@ -184,7 +184,8 @@ class ProxyHealthWaitColour(unittest.TestCase):
         proxy_dir.mkdir(parents=True)
         (home / ".local" / "bin").mkdir(parents=True)
         shutil.copy(REPO / "scripts" / "lib.sh", kit / "scripts" / "lib.sh")
-        shutil.copy(REPO / "scripts" / "claude-max-proxy" / "claude-max-proxy.service.tmpl", proxy_dir)
+        for unit in ("claude-max-proxy.service.tmpl", "claude-hermes-bridge.service.tmpl"):
+            shutil.copy(REPO / "scripts" / "claude-max-proxy" / unit, proxy_dir)
         text = INSTALL.read_text()
         self.assertEqual(text.count(NEW_LINE), 1, "install.sh progress line changed; update the test")
         if baseline:

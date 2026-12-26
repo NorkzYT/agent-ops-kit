@@ -1,0 +1,8 @@
+{
+  "repo": "/absolute/path/to/checkout",
+  "base": "main",
+  "agent": "codex",
+  "model": "choose-your-model",
+  "effort": "medium",
+  "limit": 2
+}

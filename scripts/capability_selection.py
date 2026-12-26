@@ -3,7 +3,7 @@
 
 One natural-language current task goes through the model-router plugin's own
 ``specialists.route_text`` (current-task extraction, runtime-envelope and status
-gates, ``#privacy`` precedence, the ai-mode classifier and its closed catalog);
+gates, the ai-mode classifier and its closed catalog);
 the registry's capability IDs ride the same single classifier call
 (``route_text(capabilities=...)``). The validated closed IDs become a selection v1
 record for ``capability-plan.py``. Nothing here classifies text itself: there is no
@@ -202,7 +202,7 @@ def select(text: str, envelope: Any, registry: dict, *, sp: Any, settings: Any,
     ``fixture``; ``cloud`` says whether the classifier sends text off-host.
 
     Gates before any call: the envelope must validate, and a company-private or
-    egress_class=deny envelope never reaches a cloud classifier (the router's own #privacy gate also applies). The router's
+    egress_class=deny envelope never reaches a cloud classifier. The router's
     trace is content-free; it is returned trimmed to routing labels."""
     if classifier_kind not in CLASSIFIER_LABELS:
         raise cr.RegistryError(f"classifier kind must be one of {sorted(CLASSIFIER_LABELS)}")
@@ -238,7 +238,7 @@ def select(text: str, envelope: Any, registry: dict, *, sp: Any, settings: Any,
     errs = cr.schema_errors(selection, "selection.schema.json", "selection")
     if errs:
         raise cr.RegistryError("; ".join(errs))
-    router = {k: trace[k] for k in ("task", "privacy", "privacy_reasons", "tier", "selection_mode", "classifier",
+    router = {k: trace[k] for k in ("task", "tier", "selection_mode", "classifier",
                                     "classifier_detail", "reason", "task_source", "capability_selection")
               if k in trace}
     router["routes"] = [r["profile"] for r in routes]

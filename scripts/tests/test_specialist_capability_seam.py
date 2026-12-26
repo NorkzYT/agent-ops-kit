@@ -93,7 +93,7 @@ class RouterSeamTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             sp.route_text(TASK, settings(), readiness=ready, classifier=Recorder(), capabilities={"pm.ok": "x\n- marketing: y"})
 
-    def test_failed_unconfigured_private_and_envelope_turns_select_no_capability(self):
+    def test_failed_unconfigured_and_envelope_turns_select_no_capability(self):
         cases = {
             "failed": dict(classifier=Recorder(raise_exc=TimeoutError())),
             "failed-outcome": dict(classifier=Recorder(["gstack.qa"], meta={"outcome": "unavailable:http"})),
@@ -106,22 +106,12 @@ class RouterSeamTest(unittest.TestCase):
                 self.assertEqual(cs["picks"], [])
                 self.assertEqual(cs["outcome"], label.split("-")[0])
         fake = Recorder(["gstack.qa"])
-        t = sp.route_text(TASK + " #private", settings(), readiness=ready, classifier=fake, capabilities=CAPS)
-        self.assertEqual((t["capability_selection"]["outcome"], fake.calls), ("skipped", []))
-        self.assertEqual(t["capability_selection"]["reason"], "privacy:local-only")
         wake = ("[kanban] Task t_0123abcd completed.\nTitle: Draft a discovery brief\nAssignee: @strategy\n"
                 "Board: default\n\nCheck the result or decide the next step.\nResult: done.")
         t = sp.route_text(wake, settings(), readiness=ready, classifier=fake, capabilities=CAPS)
         self.assertEqual((t["reason"], t["capability_selection"]["outcome"]), ("runtime-envelope", "skipped"))
         self.assertEqual(t["capability_selection"]["reason"], "runtime-envelope")
         self.assertEqual(fake.calls, [])
-
-    def test_private_turn_with_a_local_classifier_may_select_capabilities(self):
-        fake = Recorder(["kit.problem-definition"])
-        t = sp.route_text(TASK + " #private", settings(classifier="local"), readiness=ready, classifier=fake,
-                          capabilities=CAPS)
-        self.assertEqual(t["privacy"], "local-only")
-        self.assertEqual(t["capability_selection"]["picks"], ["kit.problem-definition"])
 
     def test_capabilities_are_offered_when_no_profile_is_eligible(self):
         fake = Recorder(["pm.competitor-research"])

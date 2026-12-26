@@ -1,0 +1,21 @@
+[Unit]
+Description=Restricted private Hermes workstation command
+PartOf=orca-local-host.socket
+
+[Service]
+ExecStart=/usr/bin/python3 -I -B %h/.local/share/agent-ops-kit/orca-local/host/run.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+NoNewPrivileges=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service landlock_create_ruleset landlock_add_rule landlock_restrict_self
+SystemCallFilter=~@network-io @keyring @privileged @debug @mount @raw-io io_uring_setup io_uring_register io_uring_enter
+SystemCallErrorNumber=EPERM
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RuntimeMaxSec=86500
+TimeoutStopSec=5
+UMask=0077
+LimitCORE=0

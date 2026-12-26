@@ -52,8 +52,7 @@ starts only after the last round passed and was reviewed.
 | `reviewer` | exact diff against the base, evidence for the exact SHA, verdict | push, merge, edit; approve the coordinator's or a relay's own work |
 | Operator | merge, release, signing, store submission, production, logins/MFA, raising the fix-loop limit | |
 
-Ollama stays available for explicit `#privacy` turns (see
-[model-routing.md](model-routing.md)); it is not part of this workflow.
+Ollama is not part of this workflow.
 
 ## The loop
 
@@ -307,8 +306,7 @@ the new script; let them finish or archive them, then start a new intake (for
 the same work, `--key <old key>-v2 --branch <existing feature branch>`).
 
 The `local-engineer` profile (private Ollama implementation) is removed. Coding
-goes through the coordinator's Claude path; Ollama stays for explicit
-`#privacy` turns. To remove it from an existing install:
+goes through the coordinator's Claude path. To remove it from an existing install:
 
 ```bash
 hermes kanban list --assignee local-engineer                 # open cards still assigned to it

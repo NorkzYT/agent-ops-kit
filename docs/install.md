@@ -4,13 +4,7 @@ One Linux host runs everything. Hermes and the Claude proxy run on the host
 (they need the terminal, the browser, your repos and your toolchains).
 Honcho, Ollama and CLIProxyAPI run in Docker.
 
-```
-Discord ──► Hermes (host, ~/.hermes)
-              ├── model ........... CLIProxyAPI      :8317  Docker  (ChatGPT subscription)
-              ├── coding subagents  claude-max-proxy :3456  host    (Claude Max subscription, runs Claude Code)
-              ├── memory .......... Honcho API       :8000  Docker  (+ deriver, Postgres, Redis, Ollama)
-              └── browser ......... Browser Use             host    (local Chromium, or Cloud with a key)
-```
+![Daily Orca and Hermes workflow](assets/flow.drawio.svg)
 
 ## Prerequisites
 
@@ -20,29 +14,35 @@ Discord ──► Hermes (host, ~/.hermes)
 - Node.js 24+ (`node -v`), `git`, `curl`, `make`
 - A ChatGPT subscription (Plus, Pro or Team) for the orchestrator model
 - A Claude Max subscription for the coding worker
-- A Discord application with a bot user. Enable **Message Content Intent** and
+- Optional gateway only. Create a Discord application with a bot user. Enable **Message Content Intent** and
   **Server Members Intent** under Bot, and invite it to your server with the
   `bot` and `applications.commands` scopes.
 - 4 CPU / 8 GB RAM minimum. Ollama runs a small embedding model on the CPU;
   each concurrent Claude Code session wants about a core and 4 GB more.
 
-## Install in seven commands
+## Install
+
+For Orca Chat, see [Orca setup](orca-hermes.md). To add a private Ollama
+account, [configure the local tags](orca-local.md) in step 6 and run
+`make orca-local-install` after Hermes Chat works. The Discord settings
+below are for the optional bot.
 
 ```bash
-git clone https://github.com/NorkzYT/agent-ops-kit.git /opt/agent-ops-kit
-cd /opt/agent-ops-kit
+git clone https://github.com/NorkzYT/agent-ops-kit.git
+cd agent-ops-kit
 
 make init                 # 1. .env with generated secrets, CLIProxyAPI config
 make up                   # 2. start Honcho, Ollama, CLIProxyAPI (Docker)
 make auth-codex           # 3. sign in with the ChatGPT account (device code)
 make claude-proxy-install # 4. build claude-max-proxy, install it as a systemd user service
 make auth-claude-proxy    # 5. sign in with the Claude Max account (token is stored in .env)
-$EDITOR .env              # 6. DISCORD_BOT_TOKEN, DISCORD_ALLOWED_USERS, DISCORD_HOME_CHANNEL
-make hermes-install       # 7. install Hermes, render its config, start the Discord gateway
-make doctor               #    everything green?
+# 6. Optional bot only. Set DISCORD_BOT_TOKEN, DISCORD_ALLOWED_USERS and DISCORD_HOME_CHANNEL in .env
+make hermes-install       # 7. install and configure Hermes
+make doctor
 ```
 
-Then `@mention` the bot in Discord, or run `hermes chat` in a terminal.
+Open the checkout in Orca and [verify your first chat](../README.md#work-from-orca).
+The gateway check may warn on an Orca-only host.
 
 ## What each step does
 
@@ -119,17 +119,17 @@ inside Hermes kills that turn).
    `~/.hermes/.env`, refreshes the kit skills and plugins, and runs
    `hermes doctor`. `HERMES_SKIP_GATEWAY=1` skips the gateway install and
    restart, so the running bot keeps the old config. Only the
-   `MODEL_ROUTER_SPECIALIST*` and `MODEL_ROUTER_PRIVATE_TERMS`/`_PATHS` keys
+   `MODEL_ROUTER_SPECIALIST*` keys
    are presence-aware: left out of `.env`, they keep the value already in
    `config.yaml`. Every other key is rendered from `.env` or its default, so a
    `hermes config set` change to it is overwritten.
 
-3. Restart and read back:
+3. Start a fresh Hermes chat in Orca. Only if you run the gateway, restart it from your own terminal when idle and check the logs.
 
    ```bash
    make hermes-restart
-   make router-logs LINES=5      # model_router registered (privacy=... specialists=on) ... classifier=cliproxy:gpt-6.1-terra/medium
-   make local-route-status       # aux routes, fallback chains, privacy, specialist knobs as Hermes resolves them
+   make router-logs LINES=5      # model_router registered (... specialists=on) ... classifier=cliproxy:gpt-6.1-terra/medium
+   make local-route-status       # aux routes, fallback chains, specialist knobs as Hermes resolves them
    make specialist-status        # plugin vs repo, specialist_* settings, restart pending
    ```
 
@@ -137,7 +137,7 @@ Rollback: copy the newest `~/.hermes/config.yaml.bak.<timestamp>` back over
 `config.yaml`, revert the `.env` lines, then `make hermes-restart`.
 
 Plain `make hermes-install` does not pass `--force` (an existing `config.yaml`
-is left alone) and installs and restarts the gateway; for a settings change use
+is left alone) and installs and restarts the gateway when configured; for a settings change use
 `make hermes-config-apply`.
 
 ## Ports
@@ -157,16 +157,39 @@ stays on loopback (verify with `make windows-vm-network-status`, remove with
 `make windows-vm-network-off`). Do not bind Docker to a Tailscale IP or `0.0.0.0`
 — the host's own Hermes and `make doctor` probe `127.0.0.1`. Honcho has no auth,
 so only ever share it over the tailnet, and only when you accept that (see
-[windows-vm-worker.md](windows-vm-worker.md)).
+[proxies.md](proxies.md)).
 
 ## Updating
 
+Start from a clean tracking branch in your own terminal. Keep a private
+backup of `.env`, `~/.hermes` and persistent service data before deployment.
+
 ```bash
-git pull
-make update          # pull images, restart containers, pull + rebuild + restart the Claude proxy
-make hermes-config-apply && make hermes-restart   # re-render Hermes config if templates changed
-hermes update        # Hermes itself
+git rev-parse HEAD          # save the previous revision
+make kit-update
 ```
+
+The preview fetches upstream refs and prints the changes and full target
+revision. Run the printed diff command and review scripts, dependency changes
+and `.env.example`. Run the printed `make kit-update REV=…` command to fast-forward.
+If upstream moved, preview again. If you have local commits or changes
+(including knowledge assignments), review them separately. The updater
+never stashes or resets your work.
+
+Apply only the parts you changed, when idle.
+
+| Change | Action |
+| --- | --- |
+| Docs | Finished after the fast-forward |
+| Hermes settings, prompts or plugins | [Preview and apply](#change-a-setting), reopen Chat and repeat the first request |
+| Docker images or proxy | `make update` pulls images, restarts containers and refreshes and restarts the Claude proxy. Upstream versions can change independently of the kit revision. |
+| Hermes or Orca itself | Preview separately with `make hermes-upgrade-check` or `make orca-upgrade-check` |
+
+Run `make doctor` and check the affected workflow. To inspect the previous
+source safely, use `git worktree add --detach ../kit-before "$PREVIOUS"`
+with PREVIOUS set to the saved revision. Service data, installed config and
+images have separate lifecycles. Recover those from backups or the relevant
+service rollback instructions.
 
 ## Uninstall
 

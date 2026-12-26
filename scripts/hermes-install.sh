@@ -107,20 +107,21 @@ HERMES_MODEL="$(getenv HERMES_MODEL gpt-6.1-terra)"; export HERMES_MODEL
 HERMES_CODING_MODEL="$(getenv HERMES_CODING_MODEL opus)"; export HERMES_CODING_MODEL
 CLIPROXY_BASE_URL="http://127.0.0.1:$(getenv CLIPROXY_PORT 8317)/v1"; export CLIPROXY_BASE_URL
 CLAUDE_MAX_PROXY_BASE_URL="http://127.0.0.1:$(getenv CLAUDE_MAX_PROXY_PORT 3456)/v1"; export CLAUDE_MAX_PROXY_BASE_URL
+CLAUDE_HERMES_BRIDGE_BASE_URL="http://127.0.0.1:$(getenv CLAUDE_HERMES_BRIDGE_PORT 3457)/v1"; export CLAUDE_HERMES_BRIDGE_BASE_URL
 REPOS_DIR="$(getenv REPOS_DIR /opt/repos)"; export REPOS_DIR
 cfg="$HERMES_HOME/config.yaml"
 
-# Local Ollama (OpenAI-compatible) — used by the model-router plugin for private
-# and auxiliary work, and as the tail of the fallback chains. These render into
-# config.yaml even when Ollama is not yet host-reachable; until then private work
-# fails closed (refuses) and the fallback tail is simply inert. See
+# Local Ollama (OpenAI-compatible) — used by the local specialist
+# classifier, auxiliary work and the tail of the fallback chains. These render into
+# config.yaml even when Ollama is not yet host-reachable; until then the fallback
+# tail is simply inert. See
 # docs/model-routing.md for the readiness steps (publish the port, pull a chat model).
 OLLAMA_BASE_URL="$(getenv OLLAMA_BASE_URL "http://127.0.0.1:$(getenv OLLAMA_PORT 11434)/v1")"; export OLLAMA_BASE_URL
 # Explicit local model roles (docs/model-routing.md, Local model roles), all on
 # OLLAMA_BASE_URL:
-#   routine  — ordinary private turns, title/compression, specialist classifier
+#   routine  — title/compression, specialist classifier
 #   fallback — tried once when a role model fails (and the last native fallback hop)
-#   agent    — difficult private turns, private coding, the native fallback agent
+#   agent    — the native fallback agent
 # OLLAMA_CHAT_MODEL is the legacy single-model knob. When it is set, it is the
 # default for routine and agent and there is no default fallback, so an
 # upgraded single-model install keeps answering on the model it has pulled.
@@ -133,6 +134,15 @@ else
   OLLAMA_FALLBACK_MODEL="$(getenv OLLAMA_FALLBACK_MODEL qwen3.6:27b)"
 fi
 export OLLAMA_FALLBACK_MODEL
+# Keep the picker independent of server availability and exclude empty or repeated roles.
+OLLAMA_PICKER_MODELS="$(python3 - "$OLLAMA_AGENT_MODEL" "$OLLAMA_ROUTINE_MODEL" "$OLLAMA_FALLBACK_MODEL" \
+  "$(getenv OLLAMA_EXTRA_CHAT_MODELS "")" <<'PY'
+import json, sys
+tags = sys.argv[1:4] + sys.argv[4].split(",")
+print(json.dumps(list(dict.fromkeys(tag.strip() for tag in tags if tag.strip()))))
+PY
+)"
+export OLLAMA_PICKER_MODELS
 if [[ -n "$LEGACY_CHAT_MODEL" ]] && ! env_file_get OLLAMA_ROUTINE_MODEL "$ENV_FILE" >/dev/null; then
   warn "OLLAMA_CHAT_MODEL=$LEGACY_CHAT_MODEL names the routine/agent models; set OLLAMA_ROUTINE_MODEL," \
        "OLLAMA_FALLBACK_MODEL and OLLAMA_AGENT_MODEL for the local hierarchy (docs/model-routing.md)"
@@ -166,8 +176,7 @@ AUX_FALLBACK_CHAIN="$(aux_fallback_chain)"; export AUX_FALLBACK_CHAIN
 # AUX_COMPRESSION_MODEL (gpt-6.1-terra), no fallback by default
 # (AUX_COMPRESSION_FALLBACK_MODEL: `none`, or an eligible GPT id on the same
 # proxy; never a model below the GPT floor). The key stays in .env
-# (${CLIPROXY_API_KEY} / key_env). The model-router plugin's aux guard refuses
-# #privacy/#private payloads on this route. AUX_COMPRESSION_ROUTE=aux: the
+# (${CLIPROXY_API_KEY} / key_env). AUX_COMPRESSION_ROUTE=aux: the
 # title-generation route above (AUX_BASE_URL or the main provider).
 AUX_COMPRESSION_ROUTE="$(getenv AUX_COMPRESSION_ROUTE cliproxy)"
 case "$AUX_COMPRESSION_ROUTE" in
@@ -220,16 +229,12 @@ else
 fi
 export AUX_COMPRESSION_EFFORT AUX_COMPRESSION_EXTRA_BODY AUX_COMPRESSION_TIMEOUT \
   COMPRESSION_IDLE_SECONDS COMPRESSION_CEILING_SECONDS
-# model-router plugin knobs. Both default to true when unset in .env:
-#   - complexity_routing: rewrite each request to the cheapest model that fits.
-#   - privacy_routing:     the fail-closed guard that keeps a #privacy-marked
-#     request off every cloud provider (local Ollama or refuse). Setting
-#     MODEL_ROUTER_PRIVACY=false is a deliberate opt-out that disables the guard
-#     (and #privacy) entirely. When on, it stays fail-closed: a marked request
-#     never auto-escalates to the cloud on a local outage.
-# Explicit false is preserved verbatim (not forced back to true by --force).
-MODEL_ROUTER_COMPLEXITY="$(getenv MODEL_ROUTER_COMPLEXITY true)"; export MODEL_ROUTER_COMPLEXITY
-MODEL_ROUTER_PRIVACY="$(getenv MODEL_ROUTER_PRIVACY true)"; export MODEL_ROUTER_PRIVACY
+HERMES_GOAL_REQUEST_LIMIT="$(getenv HERMES_GOAL_REQUEST_LIMIT 100)"
+[[ "$HERMES_GOAL_REQUEST_LIMIT" =~ ^(0|[1-9][0-9]{0,8})$ ]] || die "Invalid HERMES_GOAL_REQUEST_LIMIT"
+export HERMES_GOAL_REQUEST_LIMIT
+# Preserve the selected model and effort unless an operator opts into legacy routing.
+MODEL_ROUTER_COMPLEXITY="$(getenv MODEL_ROUTER_COMPLEXITY false)"; export MODEL_ROUTER_COMPLEXITY
+MODEL_ROUTER_FAILURE_ESCALATION="$(getenv MODEL_ROUTER_FAILURE_ESCALATION false)"; export MODEL_ROUTER_FAILURE_ESCALATION
 # Balanced-routing knobs (same preserve-explicit-value rule):
 #   - MODEL_ROUTER_EFFORT: rewrite reasoning-effort fields already present on
 #     managed orchestrator requests per task (never above the config ceiling).
@@ -240,8 +245,8 @@ MODEL_ROUTER_PRIVACY="$(getenv MODEL_ROUTER_PRIVACY true)"; export MODEL_ROUTER_
 #     the current user task authorizes the newest eligible Astra) | always (legacy) | never.
 #   - MODEL_ROUTER_TASK_TTL: seconds a session's current-task state (and its
 #     Astra authorization) stays live without a substantive follow-up.
-MODEL_ROUTER_EFFORT="$(getenv MODEL_ROUTER_EFFORT true)"; export MODEL_ROUTER_EFFORT
-MODEL_ROUTER_CODING_EFFORT="$(getenv MODEL_ROUTER_CODING_EFFORT true)"; export MODEL_ROUTER_CODING_EFFORT
+MODEL_ROUTER_EFFORT="$(getenv MODEL_ROUTER_EFFORT false)"; export MODEL_ROUTER_EFFORT
+MODEL_ROUTER_CODING_EFFORT="$(getenv MODEL_ROUTER_CODING_EFFORT false)"; export MODEL_ROUTER_CODING_EFFORT
 MODEL_ROUTER_CODING_EFFORT_CEILING="$(getenv MODEL_ROUTER_CODING_EFFORT_CEILING max)"; export MODEL_ROUTER_CODING_EFFORT_CEILING
 MODEL_ROUTER_ASTRA="$(getenv MODEL_ROUTER_ASTRA task)"; export MODEL_ROUTER_ASTRA
 MODEL_ROUTER_TASK_TTL="$(getenv MODEL_ROUTER_TASK_TTL 1800)"; export MODEL_ROUTER_TASK_TTL
@@ -255,7 +260,7 @@ MODEL_ROUTER_TASK_TTL="$(getenv MODEL_ROUTER_TASK_TTL 1800)"; export MODEL_ROUTE
 #   MODEL_ROUTER_SPECIALIST_REQUIRE_READY      true|false        (default false)
 #   MODEL_ROUTER_SPECIALIST_CLASSIFIER         none|local|cliproxy (default none)
 #   MODEL_ROUTER_SPECIALIST_MODE               ai|hybrid|keywords (default ai: the classifier selects;
-#                                              deterministic code enforces privacy/allowlist/readiness/caps)
+#                                              deterministic code enforces allowlist/readiness/caps)
 #   MODEL_ROUTER_SPECIALIST_CLASSIFIER_TIMEOUT seconds, total    (default 10, max 25)
 #   MODEL_ROUTER_SPECIALIST_PROFILES           a,b allowlist     (default all)
 SETTINGS_KEY="plugins.entries.model-router.settings"
@@ -305,18 +310,12 @@ router_knob MODEL_ROUTER_SPECIALIST_CLASSIFIER specialist_classifier none classi
 router_knob MODEL_ROUTER_SPECIALIST_MODE specialist_selection_mode ai mode
 router_knob MODEL_ROUTER_SPECIALIST_CLASSIFIER_TIMEOUT specialist_classifier_timeout 10 seconds
 router_knob MODEL_ROUTER_SPECIALIST_PROFILES specialist_profiles "" list
-# Legacy privacy terms/paths follow the same rule, so --force never wipes them.
-# Request routing ignores them (#privacy only). Values are never logged.
-router_knob MODEL_ROUTER_PRIVATE_TERMS private_terms "" list
-router_knob MODEL_ROUTER_PRIVATE_PATHS private_paths "" list
 log "specialist_routing=$MODEL_ROUTER_SPECIALISTS ($MODEL_ROUTER_SPECIALISTS_SOURCE)" \
     "max=$MODEL_ROUTER_SPECIALIST_MAX ($MODEL_ROUTER_SPECIALIST_MAX_SOURCE)" \
     "classifier=$MODEL_ROUTER_SPECIALIST_CLASSIFIER ($MODEL_ROUTER_SPECIALIST_CLASSIFIER_SOURCE)" \
     "mode=$MODEL_ROUTER_SPECIALIST_MODE ($MODEL_ROUTER_SPECIALIST_MODE_SOURCE)"
 [[ "$MODEL_ROUTER_SPECIALISTS" == "true" && "$MODEL_ROUTER_SPECIALIST_MODE" == "ai" && "$MODEL_ROUTER_SPECIALIST_CLASSIFIER" == "none" ]] && \
   warn "specialist_selection_mode=ai with specialist_classifier=none selects no specialist (fail-closed); set MODEL_ROUTER_SPECIALIST_CLASSIFIER=cliproxy or local"
-[[ "$MODEL_ROUTER_PRIVACY" == "false" ]] && \
-  warn "MODEL_ROUTER_PRIVACY=false: private data is NOT kept local in ordinary turns (docs/model-routing.md)"
 
 # Dangerous-command approvals the operator answered "Always" to live in the top-level
 # command_allowlist (pattern keys or command globs, docs: Hermes user-guide/security).
@@ -344,8 +343,13 @@ if [[ -f "$cfg" && "$FORCE" != "1" ]]; then
   warn "compare with: diff $cfg $cfg.agent-ops-kit   (or re-run with --force)"
 else
   [[ -f "$cfg" ]] && cp -f "$cfg" "$cfg.bak.$(date +%Y%m%d%H%M%S)"
+  # Preserve local MCP settings only on live replacement, never in exported previews.
+  servers="$(python3 "$ROOT/scripts/notion_mcp.py" --retain --config "$cfg")"
   render_template hermes/config.yaml.tmpl "$cfg"
   chmod 600 "$cfg"
+  if [[ -n "$servers" ]]; then
+    printf '\n%s\n' "$servers" >> "$cfg"
+  fi
   log "wrote $cfg"
 fi
 

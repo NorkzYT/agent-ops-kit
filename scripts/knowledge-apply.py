@@ -124,7 +124,7 @@ def err(msg: str) -> None:
 class Settings:
     def __init__(self, args: argparse.Namespace):
         env = os.environ.get
-        self.plan_path = Path(args.plan).resolve()
+        self.plan_path = Path(args.plan).resolve() if args.plan else None
         self.books = Path(env("BOOKS_ROOT", "/mnt/books"))
         self.kroot = Path(env("KNOWLEDGE_ROOT", str(ROOT / "data" / "knowledge")))
         self.canon = kp.canonical_root()
@@ -402,7 +402,7 @@ def write_references(s: Settings, v: kp.Validated, canon_meta: Dict[str, Dict[st
         rdir = s.kroot / prof / kp.REF_DIR
         rdir.mkdir(parents=True, exist_ok=True)
         for f in meta["files"]:
-            name = kp.ref_name(src, str(f["rel"]), ident.source_id)
+            name = it.get("_ref_names", {}).get(f["rel"]) or kp.ref_name(src, str(f["rel"]), ident.source_id)
             path = rdir / name
             fields = {"canonical-ref": 1, "source": src, "source_id": ident.source_id, "canonical_root": root,
                       "canonical_rel": f"sources/{ident.source_id}/{f['rel']}", "sha256": f["sha256"], "profile": prof,
@@ -418,7 +418,7 @@ def write_references(s: Settings, v: kp.Validated, canon_meta: Dict[str, Dict[st
                     old = kp.parse_ref(path)
                 except ValueError:
                     old = {}
-                same = all(old.get(k) == str(fields[k]) for k in ("source_id", "canonical_rel", "sha256", "profile"))
+                same = all(old.get(k) == str(fields[k]) for k in ("source_id", "canonical_root", "canonical_rel", "sha256", "profile"))
                 if not same:
                     path.write_text(text, encoding="utf-8")
                     state = "updated"
@@ -637,9 +637,79 @@ def next_command(s: Settings, res: kp.Resolution) -> str:
 # --------------------------------------------------------------------------- #
 # Main
 # --------------------------------------------------------------------------- #
+def refresh_profile(s: Settings, profile: str) -> int:
+    """Refresh only existing assignments. Keep stable learning keys across editions."""
+    if not kp.PROFILE_RE.fullmatch(profile) or ".." in profile:
+        raise kp.PlanError("Invalid profile name")
+    seed = s.profiles_dir / profile
+    refs = s.kroot / profile / kp.REF_DIR
+    manifest = seed / kp.MANIFEST_FILE
+    if not manifest.is_file() or seed.is_symlink() or refs.resolve() != refs.absolute():
+        raise kp.PlanError("Expected a profile manifest and unlinked reference directory")
+    listed = {line.strip() for line in manifest.read_text().splitlines()}
+    data = kp.load_assignments(seed)
+    if data["profile"] != profile:
+        raise kp.PlanError("Profile does not match assignments")
+    existing = {}
+    for path in refs.glob("*" + kp.REF_SUFFIX):
+        if path.is_symlink():
+            raise kp.PlanError("Refusing a linked reference")
+        ref = kp.parse_ref(path)
+        prefix = f"sources/{ref['source_id']}/"
+        if ref.get("profile") != profile or not ref["canonical_rel"].startswith(prefix):
+            raise kp.PlanError(f"Unexpected reference {path}")
+        rel = ref["canonical_rel"][len(prefix):]
+        files = existing.setdefault(ref["source"], {})
+        if rel in files:
+            raise kp.PlanError(f"Duplicate references for {ref['source']}. Review them first.")
+        files[rel] = (path.name, ref)
+
+    pending = []
+    for row in data["assignments"]:
+        if row.get("mode") != "canonical":
+            continue
+        src = row["source"]
+        if src not in listed:
+            raise kp.PlanError(f"Review unlisted assignment {src}")
+        ident = kp.source_identity(s.books, src)
+        files = existing.get(src, {})
+        changed = ident.sha256 != row["source_sha256"]
+        repair = not files or any(ref["source_id"] != ident.source_id or kp.resolve_ref(ref, s.canon)[1]
+                                  for _, ref in files.values())
+        print(f"{'changed' if changed else 'repair' if repair else 'current'}  {src}")
+        if changed or repair:
+            pending.append((row, ident, files))
+    if not s.approve or s.dry_run or not pending:
+        return 0
+
+    # Finish all conversions before repointing any profile. A renamed or removed
+    # file needs explicit review because its old learned material may still exist.
+    prepared = []
+    for row, ident, files in pending:
+        dest = canonical_dir(s, ident.source_id)
+        if dest.resolve() != dest.absolute() or any(f.is_symlink() for f in dest.rglob("*")):
+            raise kp.PlanError("Refusing linked canonical output")
+        meta = canonicalize(s, ident)
+        if kp.source_identity(s.books, ident.source) != ident:
+            raise kp.PlanError("Library changed during conversion")
+        if files.keys() - {f["rel"] for f in meta["files"]}:
+            raise kp.PlanError(f"Review removed or renamed files in {ident.source}")
+        prepared.append((row, ident, files, meta))
+    for row, ident, files, meta in prepared:
+        s.plan_id = row["plan_id"]
+        item = dict(row, profile=profile, _ref_names={rel: name for rel, (name, _) in files.items()})
+        batch = kp.Validated({}, [item], [], [], {ident.source: ident}, {}, {}, [profile])
+        write_references(s, batch, {ident.source_id: meta})
+        row.update(source_id=ident.source_id, source_sha256=ident.sha256)
+    kp.save_assignments(seed, data)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="knowledge-apply", description="Apply one reviewed knowledge plan.")
-    p.add_argument("--plan", required=True, help="plan JSON written by knowledge-classify (edited by you)")
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--plan", help="plan JSON written by knowledge-classify (edited by you)")
+    source.add_argument("--refresh-profile", help="recheck existing canonical assignments against the library")
     p.add_argument("--approve", action="store_true", help="apply the plan exactly as written (APPROVE=1)")
     p.add_argument("--dry-run", action="store_true", help="validate and show the plan's states; write nothing")
     p.add_argument("--approve-all", nargs="?", const="1", default=None, metavar="PLAN_ID",
@@ -660,6 +730,8 @@ def run(argv: Optional[Sequence[str]] = None) -> int:
     s = Settings(args)
     try:
         s.check()
+        if args.refresh_profile is not None:
+            return refresh_profile(s, args.refresh_profile)
         plan = kp.load_plan(s.plan_path)
         s.plan_id = plan["_plan_id"]
         ck = Checkpoint(s)
@@ -679,7 +751,7 @@ def run(argv: Optional[Sequence[str]] = None) -> int:
         res = kp.resolve_plan(plan, kp.existing_profiles(s.profiles_dir), approve_all=s.approve_all,
                               skip_errors=s.skip_errors)
         v = kp.validate_plan(kp.executable_plan(res), s.books, s.profiles_dir, ck.data.get("profiles_created", []))
-    except kp.PlanError as exc:
+    except (kp.PlanError, StepError, ValueError, OSError) as exc:
         err(str(exc))
         return 1
     print_summary(s, res, v, args.dry_run)

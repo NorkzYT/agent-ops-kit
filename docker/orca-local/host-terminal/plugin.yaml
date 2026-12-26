@@ -1,0 +1,4 @@
+name: host-terminal
+version: 1.0.0
+kind: backend
+description: Use the workstation terminal through the private Hermes socket.

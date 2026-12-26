@@ -1,7 +1,7 @@
 """Milestone D: current-task capability selection through the existing model-router seam.
 
 Natural-language tasks go through the plugin's own route_text (current-task, envelope
-and #privacy gates, ai-mode classifier, closed catalog); capability IDs ride the same
+gates, ai-mode classifier, closed catalog); capability IDs ride the same
 classifier call. Classifier answers here are FIXTURES (coordinator-authored, offline):
 parser, gates, catalog validation, selection schema and planner are real; model
 judgement is not exercised. Temp dirs only; no live home, no network.
@@ -184,14 +184,6 @@ class SelectorFailureTest(unittest.TestCase):
 
     def test_unconfigured_classifier_is_reported_not_substituted(self):
         self.assert_nothing_selected(run(self.TEXT, classifier=None, kind="live"), "unconfigured")
-
-    def test_private_marker_never_reaches_a_cloud_classifier(self):
-        spy = Spy("kit.problem-definition")
-        rep = run(self.TEXT + " #private", classifier=spy, kind="live")
-        self.assertEqual(spy.calls, [])
-        self.assert_nothing_selected(rep, "skipped")
-        self.assertEqual(rep["router"]["privacy"], "local-only")
-        self.assertEqual(rep["router"]["capability_selection"]["reason"], "privacy:local-only")
 
     def test_company_private_envelope_never_reaches_a_cloud_classifier(self):
         spy = Spy("kit.problem-definition")

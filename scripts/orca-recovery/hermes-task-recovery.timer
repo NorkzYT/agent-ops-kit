@@ -1,0 +1,10 @@
+[Unit]
+Description=Check local Hermes task progress
+
+[Timer]
+OnStartupSec=30s
+OnUnitInactiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

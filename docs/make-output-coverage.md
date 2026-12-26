@@ -6,7 +6,7 @@ coloured today, and which route still owns the rest. Rows are what is on this
 branch; colour work that lives on other, unmerged branches is not counted here
 and stays listed as a gap until it lands.
 
-Basis: the Makefile (110 targets) plus a static read of each producer script
+Basis: the Makefile (185 targets) plus a static read of each producer script
 (stream, use of `scripts/lib.sh` / `scripts/make-ui.py` /
 `scripts/router-log-colour.py`, `scripts/term_style.py`,
 `scripts/lifecycle_term_style.py`, the rule copy embedded in
@@ -466,6 +466,8 @@ that runs.
 | init | human | none | prefix (stack-init.sh, lib.sh) | message text → R-shell |
 | up | mixed | status | native (compose; `--ansi never` when off, verified) | compose → R-3p |
 | down, restart, pull, ps, status | native | status ✔ (step/ok on stderr; verified) | native (compose; `--ansi never` when off) | compose → R-3p |
+| kit-update | mixed | none | plain preview and errors (kit-update.sh) + native (git) | R-shell |
+| public-check | human | none | plain refusal (check-public-files.py) | R-py |
 | update | mixed | status | native (compose; `--ansi never` when off, verified) + prefix + sync outcome words ✔ (claude-proxy-update; `test_proxy_sync_upstream_colour.py`) | R-3p |
 | logs | streaming | none | native, `--no-color` when off | none (native policy, verified) |
 | clean | human prompt + native | prompt painted on a terminal ✔ + step / `warn` on abort (verified) | native | compose → R-3p |
@@ -494,6 +496,13 @@ that runs.
 | hermes-runtime-patch-status, hermes-runtime-patch-apply | human stderr + structured stdout | none | label on stderr diagnostics ✔ (verified) + native git | stdout report and `--json` protected |
 | hermes-native-patch-verify | human | none | label ✔ (hermes-native-patch.py; verified) | none known |
 | hermes-logs | streaming, file log | none | record (`--hermes`) on a terminal ✔ (verified); exec'd tail when off | lines that are not Hermes records pass plain (by design) |
+| notion-search, notion-read, notion-comments, notion-sources, notion-sync-all, notion-write | JSON | plain | plain | no colour |
+| notion-connect, notion-status, notion-discover, notion-test, notion-sync, notion-update | human and JSON | plain | plain | no colour |
+| notion-setup | human | plain | plain | no colour |
+| fleet-add, fleet-alert, fleet-update, fleet-pause, fleet-resume, fleet-dispatch, fleet-backlog, fleet-review, fleet-status, fleet-limits, fleet-supervise, fleet-report, fleet-roadmap, fleet-team-status, fleet-candidate, fleet-approve | JSON | plain | machine | no colour |
+| work-push, paperclip-status | JSON | plain | machine | no colour |
+| mission, company, company-status | human | plain | plain | no colour |
+| paperclip-install, fleet-paperclip-install, fleet-handoff-install, work-push-install | human | plain | plain + native tools (systemctl, Docker, npm) | no colour |
 | workflow-status | human (`--json` not exposed) | usage `fail` ✔ | status/state fields ✔ on a terminal only, `COLOR=1` does not force pipes (workflow.py; verified) | none known |
 | workflow-gate | hybrid: human `OK`/`FAIL` lines + `review gate: PASS/FAIL` on stdout, captured by the report card; exit 0/1, 2 on error | usage `fail` ✔ | none: plain even on a terminal with `COLOR=1`, `FORCE_COLOR` or `CLICOLOR_FORCE` (workflow.py; verified) | stdout and exit protected (no colour by design); stderr `kanban-workflow:` error plain → R-py |
 | hermes-ui, hermes-ui-status, hermes-ui-stop | human | none | prefix (hermes-ui.sh) | R-shell |
@@ -508,6 +517,16 @@ that runs.
 | router-logs, router-logs-follow | streaming (grep selection) | none | record on a terminal ✔ (verified); notes are status lines | none on the record stream |
 | local-route-status, local-route-readback | human | none | label ✔ (local-route.py; verified) | none known |
 | local-models | human / structured with JSON=1 | none | label ✔ in human mode (local-route.py catalog; verified) | JSON protected (verified plain under `COLOR=1`) |
+| hermes-upgrade | human | none | Python upgrade and native tools | plain summary → R-python, native tools → R-3p |
+| hermes-upgrade-check | human | none | Python runtime comparison and isolated probe | plain summary → R-python, native tools → R-3p |
+| orca-upgrade-check, orca-upgrade, orca-rollback | human | none | Python orca_server.py and native tools | plain summary → R-python |
+| hermes-private-update | human | none | Python runtime check and native tools | plain summary → R-python, native tools → R-3p |
+| orca-local-install | human | none | Python installer and native Docker, Git and uv output | plain summary → R-python, native tools → R-3p |
+| orca-local-ssh, orca-refuseless-ssh | human | none | Python enable_ssh.py | plain summary → R-python |
+| orca-refuseless | human | none | Python refuseless.py | plain summary → R-python |
+| orca-private-recovery-status | human | none | Python supervise.py + systemctl | plain summary → R-python |
+| orca-local-specialist-sync | human | none | Python sync_specialists.py | plain summary → R-python |
+| orca-local-specialists, orca-local-specialist-logs | human | none | Python specialist_status.py | plain summary → R-python |
 | specialist-classify-probe | human summary after a JSON trace | none | label ✔ on the summary (local-route.py probe; verified) | JSON trace protected |
 
 ### Specialist routing
@@ -526,6 +545,7 @@ that runs.
 
 | Target | Class | Make-owned | Producer | Gap → route |
 |---|---|---|---|---|
+| knowledge-update | human | none | Python edition preview and optional refresh | plain summary → R-python, staging → R-shell |
 | knowledge-inventory, knowledge-refresh | human report | none | prefix + label ✔ (knowledge-refresh.sh: heading, STATUS column, section counts, `Next:`; verified) | per-book detail lines → R-shell; porcelain protected |
 | knowledge-convert | human progress | usage `fail` ✔ | status table + error prefix ✔ (doc2md.py, per stream; verified) | none; `--json` protected |
 | knowledge-stage | human | usage `fail` ✔ | prefix + terminal-only summary counts / `next:` label ✔ (knowledge-stage.sh; verified) + doc2md.py status table ✔ | other `echo`/`printf` lines → R-shell |
@@ -550,6 +570,9 @@ that runs.
 | browseros-neo-access | human | none | `LOGIN:` / `NO-GO` warning labels ✔ (browseros-neo.sh; verified) | other prose → R-shell; SSH command and URLs stay plain by design |
 | marketing-video-install | mixed (npm) | none | prefix (incl. the unknown-`ENGINE` error, exit 2; verified) + native | R-shell, R-3p |
 | marketing-video-render, marketing-video-gates | mixed (engine render logs) | none | prefix + HyperFrames headings / `✓` `✗` / `✓ passed` / `gates passed` / `!` labels ✔ (render-campaign.mjs via term_style.mjs; verified, `ENGINE=hyperframes` only) | other prose → R-shell; Remotion lane and renderer log → R-3p |
+| understand-install, understand-status, understand-update, understand-query, caveman-install, caveman-status, caveman-benchmark, caveman-mode, caveman-enable, caveman-disable, caveman-compress, caveman-recover | human and native | compressed or recovered bytes | plain | local engine and graph tools |
+| tools-list, tools-status, tools-install, tools-enable, tools-disable, tools-update, tools-remove, tools-doctor | human and native | none | plain status and uv | R-py |
+| optional-tools | plain Markdown guide | none | plain | static file |
 | tool-pilots-check, tool-pilots-install | human + native (npm) | none | prefix + `MISSING:` label ✔ (tool-pilots.sh; verified) | other report rows → R-shell; npm → R-3p |
 | ui-audit-install | native (npm ci) | status ✔ (step/ok; verified) | native (`--color=false` when off) | R-3p |
 | ui-audit | mixed (runner status lines, npm) + reports | status ✔ (step per tool, ok/warn with exit; verified) | runner labels ✔ (run-axe/-lhci/-impeccable.mjs; verified, refusal paths and line builders only) + native (npm run audit:*) | report files protected; npm → R-3p |
@@ -560,7 +583,7 @@ that runs.
 | Target | Tool output | Producer colour | Remaining gap |
 |---|---|---|---|
 | test-make-ui | unittest + bash harnesses (`test_knowledge_profile_color.sh`, `test_network_status_colour.sh`: plain `ok`/`FAIL`/`SKIP`) | none | R-3p (unittest), R-shell (harness) |
-| test-hermes-native-patch, test-apply-dev-workflow, test-anatomy, test-router, test-local-route, test-private-honcho, test-specialists, test-specialist-activate, test-knowledge-learn, test-knowledge-classify, test-knowledge-apply, test-document-converter, test-capabilities, test-kanban-workflow | unittest (stderr dots, tracebacks, summary) | none | R-3p (stdlib unittest has no colour; a coloured runner is a design decision) |
+| test-hermes-native-patch, test-apply-dev-workflow, test-anatomy, test-router, test-local-route, test-specialists, test-specialist-activate, test-knowledge-learn, test-knowledge-classify, test-knowledge-apply, test-document-converter, test-capabilities, test-kanban-workflow | unittest (stderr dots, tracebacks, summary) | none | R-3p (stdlib unittest has no colour; a coloured runner is a design decision) |
 | test-hermes-runtime-patch, test-tool-pilots, test-knowledge-refresh, test-knowledge-stage, test-browseros-neo | bash harness, plain `ok`/`FAIL` | none | R-shell (harness `ok`/`bad` helpers) |
 | test-marketing-video | node --test (engine suite), bash harness (dispatcher), verbose unittest (`test_node_marketing_colour.py`) | none | R-3p (node/unittest), R-shell (harness) |
 | test-ui-audit-pilot | npm test (node runner; real axe/LHCI/Impeccable, needs Chrome; includes the browser-free `colour.test.mjs` and `env.test.mjs`) | native | R-3p; the full suite is not run in CI, only the two browser-free files are (see [Checks](#checks)) |
