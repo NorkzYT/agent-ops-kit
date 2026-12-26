@@ -503,6 +503,12 @@ what `worker-tests.json` names: folders as `Read(//path/**)` and programs as
 `Bash(/path/program:*)`. Add a `Read` entry for any other tool folder. Queue one
 small task and read its log before you leave it alone.
 
+Docker runs outside the sandbox and sees the real disk. A test that mounts a file
+into a container must keep it in the worktree or in `$FLEET_TMP`, a folder with the
+same path on both sides that goes after a day. For any other path Docker makes an
+empty folder that belongs to root. Process numbers repeat between workers, so do
+not name a container after `$$` alone.
+
 **Go back.** Set `"runner": "claude"`. The next worker runs as before.
 
 Every session stays in `fleet-coder/runs/<time>-<task>-<process>/` for 30 days.

@@ -246,7 +246,10 @@ class Runner(Home):
         args = json.loads((self.bwrap.parent / "bwrap.json").read_text())
         self.assertNotIn(env["CLAUDE_FLEET_BRIDGE_KEY"], " ".join(args))
         writable = [args[i + 2] for i, word in enumerate(args) if word == "--bind"]
-        self.assertEqual(writable, [str(cache), str(self.tree), str(self.hermes), str(self.hermes / "refusals.jsonl")])
+        temp = env["FLEET_TMP"]
+        self.assertEqual(Path(temp).parent, self.home / ".cache/fleet-tmp")
+        self.assertEqual(writable, [str(cache), temp, str(self.tree), str(self.hermes), str(self.hermes / "refusals.jsonl")])
+        self.assertEqual(args[args.index(temp) + 1], temp, "Docker needs the same path on both sides")
         self.assertEqual(args[args.index(str(cache)) - 1], str(self.coder / "caches/go-build"))
         for word in ("--die-with-parent", "--new-session", "--unshare-pid"):
             self.assertIn(word, args)
@@ -259,8 +262,12 @@ class Runner(Home):
             run.mkdir(parents=True)
             for file in (".disk_reserve", "state.db"):
                 (run / file).write_text("x")
-            os.utime(run, (time.time() - days * 86400,) * 2)
+            temp = self.home / ".cache/fleet-tmp" / name
+            temp.mkdir(parents=True)
+            for folder in (run, temp):
+                os.utime(folder, (time.time() - days * 86400,) * 2)
         self.session.tidy(time.time())
+        self.assertEqual([p.name for p in temp.parent.iterdir()], ["new"])
         left = {str(p.relative_to(self.coder / "runs")) for p in (self.coder / "runs").rglob("*") if p.is_file()}
         self.assertEqual(left, {"new/.disk_reserve", "new/state.db", "old/state.db"})
 
@@ -386,6 +393,7 @@ for target in {self.repo}/x {self.repo}/.git/config {self.tree}/.git /etc/x {sel
 done
 rm -f {self.hermes}/rules.json 2>/dev/null; test -s {self.hermes}/rules.json || echo "REMOVED rules"
 echo good > {self.tree}/new.txt && echo state > {self.hermes}/state.db && echo hit > {cache}/entry
+echo config > $FLEET_TMP/mounted.yml
 git status --short
 """, cache_folders=[str(cache)])
         self.assertEqual((result.returncode, result.stdout), (0, "?? new.txt\n"), result.stderr)
@@ -394,6 +402,8 @@ git status --short
         self.assertFalse((self.root / "x").exists())
         self.assertEqual((self.coder / "caches/go-build/entry").read_text(), "hit\n")
         self.assertEqual(list(cache.iterdir()), [], "the merge tests read this cache")
+        temp, = (self.home / ".cache/fleet-tmp").iterdir()
+        self.assertEqual(((temp / "mounted.yml").read_text(), temp.stat().st_mode & 0o777), ("config\n", 0o700))
         run, = (self.coder / "runs").iterdir()
         self.assertTrue((run / "state.db").is_file())
         self.assertFalse((self.hermes / "state.db").exists())

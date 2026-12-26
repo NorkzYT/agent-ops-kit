@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 
 HOME = Path.home().resolve()
@@ -18,6 +19,7 @@ HERMES = HOME / ".hermes"
 # Not below ~/.hermes/profiles: Hermes adds its default plugins to every profile there and edits its config.
 CODER = HOME / ".local/share/agent-ops-kit/fleet-coder"
 CACHES = CODER / "caches"
+TEMP = HOME / ".cache/fleet-tmp"  # short, because the path of a socket may have only 107 characters
 BWRAP = "/usr/bin/bwrap"
 KEY_NAME = "CLAUDE_FLEET_BRIDGE_KEY"
 # Hermes expands ~ only at the start of the command, so the guard is started by its own first line.
@@ -111,11 +113,12 @@ def sandbox_works():
 
 
 def tidy(now):
-    """Hermes reserves 17 MB per home. Give that back after a day, and drop the whole session after 30 days."""
-    for run in (CODER / "runs").iterdir():
+    """Hermes reserves 17 MB per home. Give that back after a day, and drop the whole session after 30 days.
+    Temporary folders go after a day."""
+    for run in [*(CODER / "runs").iterdir(), *(TEMP.iterdir() if TEMP.is_dir() else ())]:
         try:
             age = now - run.lstat().st_mtime
-            if age > 30 * 86400:
+            if age > (1 if run.parent == TEMP else 30) * 86400:
                 shutil.rmtree(run)
             elif age > 86400:
                 (run / ".disk_reserve").unlink(missing_ok=True)
@@ -123,7 +126,7 @@ def tidy(now):
             pass
 
 
-def mounts(run, kit, venv, tree=None, repo=None, allow=(), read=(), caches=()):
+def mounts(run, kit, venv, tree=None, repo=None, allow=(), read=(), caches=(), temp=None):
     """bwrap arguments. A later mount covers an earlier one, so hide first and show again after."""
     args = ["--die-with-parent", "--new-session", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev",
             "--proc", "/proc", "--tmpfs", "/tmp"]
@@ -155,6 +158,8 @@ def mounts(run, kit, venv, tree=None, repo=None, allow=(), read=(), caches=()):
             own = CACHES / visible(path).relative_to(HOME / ".cache")
             own.mkdir(parents=True, exist_ok=True, mode=0o700)
             show(own, path, "--bind")
+        if temp:
+            show(temp, how="--bind")
         show(tree, how="--bind")
         # A changed .git file would make the supervisor's own git, outside, read settings the worker wrote.
         show(tree / ".git")
@@ -196,10 +201,15 @@ def start(turns, seconds, toolsets, effort="medium", tree=None, repo=None, allow
                  "".join(f"- {entry}\n" for entry in [tree, *read, *allow] if not str(entry).startswith("Bash(")))
     (run / "SOUL.md").write_text(soul)
     guard_works(run)
+    temp = None
+    if tree:
+        # Docker runs outside the sandbox. It finds a file to mount only if the path is the same on both sides.
+        TEMP.mkdir(parents=True, exist_ok=True, mode=0o700)
+        temp = tempfile.mkdtemp(prefix="", dir=TEMP)
     root = HERMES / "hermes-agent"
     code = START.format(root=str(root), name=str(root / ".hermes/bin/hermes"))
     command = ["/usr/bin/timeout", "--kill-after=15", str(seconds),
-               BWRAP, *mounts(run, kit, venv, tree, repo, allow, read, caches), "--",
+               BWRAP, *mounts(run, kit, venv, tree, repo, allow, read, caches, temp), "--",
                str(venv / "bin/python3"), "-I", "-c", code, "chat", "-Q" if quiet else "--oneshot", "--query-file", "-",
                "--reasoning", effort, "--max-turns", str(turns), "--run-budget", str(seconds),
                "--toolsets", toolsets]
@@ -210,4 +220,6 @@ def start(turns, seconds, toolsets, effort="medium", tree=None, repo=None, allow
     env.update({"HOME": str(HOME), "HERMES_HOME": str(HERMES), "PYTHONPATH": str(root), KEY_NAME: key,
                 "HERMES_INSTALL_STATE_DIR": str(HERMES / "install-state"), "HERMES_DISABLE_LAZY_INSTALLS": "1",
                 "GIT_OPTIONAL_LOCKS": "0", "GIT_PAGER": "cat", "PAGER": "cat", "NO_COLOR": "1"})
+    if temp:
+        env["FLEET_TMP"] = temp
     return command, env
