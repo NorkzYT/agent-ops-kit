@@ -227,7 +227,7 @@ test-hermes-runtime-patch: ## Run the runtime-patch helper tests (throwaway git 
 hermes-logs: ## Tail Hermes gateway logs, records coloured on a terminal (COLOR=0|1)
 	@bash scripts/hermes-logs.sh
 
-.PHONY: notion-setup fleet-add fleet-alert fleet-update fleet-pause fleet-resume fleet-dispatch fleet-backlog fleet-review fleet-status fleet-report
+.PHONY: notion-setup fleet-add fleet-alert fleet-update fleet-withdraw fleet-supersede fleet-send-back fleet-pause fleet-resume fleet-dispatch fleet-backlog fleet-review fleet-status fleet-report
 notion-setup: ## Preview regular Hermes Notion OAuth registration (APPLY=1 to register)
 	@python3 scripts/notion_mcp.py $(if $(filter 1,$(APPLY)),--apply,)
 
@@ -277,6 +277,15 @@ fleet-alert: ## Deduplicate an incident ID from JSON on stdin (PROJECT=<slug>)
 
 fleet-update: ## Record a worker transition and evidence from JSON on stdin (PROJECT=<slug>)
 	@python3 scripts/fleet.py update
+
+fleet-withdraw: ## Take a queued task back with a reason from JSON on stdin (PROJECT=<slug>)
+	@python3 scripts/fleet.py withdraw
+
+fleet-supersede: ## Close a blocked task that another finished task replaced, from JSON on stdin (PROJECT=<slug>)
+	@python3 scripts/fleet.py supersede
+
+fleet-send-back: ## Return a finished task to its worker with the reason on stdin (PROJECT=<slug> ID=<task>)
+	@python3 -B scripts/fleet_handoff.py "$(PROJECT)" --send-back "$(ID)"
 
 fleet-pause: ## Pause new dispatch without interrupting workers (PROJECT=<slug>)
 	@python3 scripts/fleet.py pause
@@ -955,12 +964,24 @@ mission: ## Plan goals and tasks from a mission with specialist advice (PROJECT,
 fleet-paperclip-install: ## Enable the project roadmap sync timer
 	@PROJECT="$(PROJECT)" bash scripts/fleet-paperclip-install.sh
 
+.PHONY: fleet-coder
+fleet-coder: ## Build the locked worker home for Hermes coding workers and the reviewer (previews; APPLY=1 writes)
+	@python3 -B scripts/fleet_coder.py $(if $(filter 1,$(APPLY)),--apply,)
+
+.PHONY: profile-fallbacks
+profile-fallbacks: ## Take the full-shell Claude proxy out of the advisory profiles' fallback chain (previews; APPLY=1 writes)
+	@python3 -B scripts/profile-fallbacks.py $(if $(filter 1,$(APPLY)),--apply,)
+
+.PHONY: fleet-bridge-install
+fleet-bridge-install: ## Install the workers' own Claude bridge without restarting the other two services
+	@bash scripts/claude-max-proxy/install.sh --fleet-bridge
+
 .PHONY: fleet-handoff-install
 fleet-handoff-install: export PROJECT := $(value PROJECT)
 fleet-handoff-install: ## Enable supervised review and integration for a configured project
 	@bash scripts/fleet-handoff-install.sh
 
-.PHONY: company company-status fleet-approve
+.PHONY: company company-status fleet-approve fleet-consult
 company: override export MISSION := $(value MISSION)
 company: export REPO := $(value REPO)
 company: export BASE := $(value BASE)
@@ -969,6 +990,10 @@ company: ## Give a project a company of agents (PROJECT, first time also REPO, B
 
 company-status: ## Show the owner page, roles and what waits for the owner (PROJECT=<slug>)
 	@python3 -B scripts/fleet_company.py "$(PROJECT)" --show
+
+fleet-consult: export TO := $(value TO)
+fleet-consult: ## Ask up to 3 specialists the question on stdin, or list them without TO (PROJECT=<slug> TO="strategy marketing")
+	@python3 -B scripts/fleet_company.py "$(PROJECT)" --consult
 
 fleet-approve: ## Approve one reviewed payment or database change (PROJECT=<slug> ID=<task>)
 	@python3 -B scripts/fleet_handoff.py "$(PROJECT)" --approve "$(ID)"
@@ -979,3 +1004,27 @@ work-push: ## Show finished local work GitHub does not have (APPLY=1 pushes each
 
 work-push-install: ## Push finished local work every hour
 	@bash scripts/work-push-install.sh
+
+.PHONY: company-backup company-backup-install
+company-backup: ## Show what the private backup of company notes and the board would save (APPLY=1 saves it)
+	@python3 -B scripts/company_backup.py $(if $(filter 1,$(APPLY)),--apply,)
+
+company-backup-install: ## Back up company notes and the board every day
+	@bash scripts/company-backup-install.sh
+
+.PHONY: kit-incidents
+kit-incidents: override export PROJECT := $(value PROJECT)
+kit-incidents: ## Count agent failures by class from the fleet folders (PROJECT=<slug>, APPLY=1 saves them privately)
+	@python3 -B scripts/kit_incidents.py --project "$$PROJECT" $(if $(filter 1,$(APPLY)),--apply,)
+
+.PHONY: kit-eval kit-protected
+kit-eval: override export BASE := $(value BASE)
+kit-eval: override export HEAD := $(value HEAD)
+kit-eval: override export CASE := $(value CASE)
+kit-eval: override export REPEATS := $(value REPEATS)
+kit-eval: ## Check the eval cases, or compare two kit revisions with APPLY=1, which calls models (BASE, HEAD, CASE=<id>, REPEATS=3)
+	@python3 -B scripts/kit_eval.py --base "$$BASE" --head "$$HEAD" --case "$$CASE" $${REPEATS:+--repeats "$$REPEATS"} $(if $(filter 1,$(APPLY)),--apply,)
+
+kit-protected: override export BASE := $(value BASE)
+kit-protected: ## Name the changed files only the owner may merge (BASE=<ref>, STRICT=1 fails on one)
+	@python3 -B scripts/kit_protected.py $(if $(filter 1,$(STRICT)),--strict,) -- "$$BASE"

@@ -56,6 +56,10 @@ middle of a turn continues from the conversation Hermes sends. It counts against
 the plan's normal limits; at the limit it answers 429 and Hermes uses its
 fallback chain.
 
+Fleet workers and reviews use a second copy, `claude-hermes-bridge-fleet.service`
+on port 3458 with its own key and 24 turns (`CLAUDE_FLEET_BRIDGE_*` in `.env`,
+`make fleet-bridge-install`). The install does not touch the other two services.
+
 ```bash
 make claude-proxy-install    # node 24+ check, claude CLI, build, systemd unit, start
 make auth-claude-proxy       # login URL -> sk-ant-oat01-... token, stored in .env, service restarted

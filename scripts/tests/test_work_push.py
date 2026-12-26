@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import fleet
 import work_push as work
 
 
@@ -139,6 +140,15 @@ class Push(unittest.TestCase):
                          ["managers/OWNER.md", "state.json"])
         self.assertEqual(self.run_push(folder=str(folder))["status"], "nothing to push")
 
+    def test_notes_can_stay_here_while_worker_branches_go(self):
+        folder = self.root / "fleet"
+        self.checkout("fleet/waits", 2, {"waits.txt": "x\n"})
+        task = dict(state="review", branch="fleet/waits", updated=int(time.time()) - 4000)
+        self.write("state.json", json.dumps(dict(tasks=dict(waits=task))), folder)
+        self.assertEqual(self.run_push(folder=str(folder), notes=False)["branches"], ["fleet/waits"])
+        self.assertEqual(self.remote_branches(), ["fleet/waits", "main"])
+        self.assertEqual(self.run_push(folder=str(folder), notes=True)["branches"], ["company/notes"])
+
     def test_secrets_private_and_large_files_stay_here(self):
         leak = self.branch("fix/leaky", "synthetic\n")
         self.found = [(leak, "sample-rule", "key.txt")]
@@ -160,16 +170,13 @@ SCANNER = shutil.which("gitleaks") or next(iter(sorted(map(str, Path.home().glob
 
 @unittest.skipUnless(SCANNER, "needs gitleaks")
 class Checksums(unittest.TestCase):
-    def test_only_checksums_in_state_files_are_allowed(self):
+    def test_a_marked_checksum_passes_and_a_bare_value_is_found(self):
         with tempfile.TemporaryDirectory() as temp:
-            notes, rules = Path(temp, "notes"), Path(temp, "rules.toml")
-            notes.mkdir()
-            rules.write_text(work.CHECKSUMS)
+            notes = Path(temp)
             digest = "9f86d081884c7d659a2feaa0c55ad015" + "a3bf4f1b2b0b822cd15d6c15b0f00a08"
-            (notes / "state.json").write_text('{"free-access.md": "%s"}' % digest)
-            (notes / "NOTES.md").write_text('api_key = "%s"\n' % digest)
-            (notes / "approvals.json").write_text('{"api_key": "%s"}' % ("Zq8" + "vK2mN7xR4tB9wL3p" + "Yc6D"))
-            self.assertEqual({row[2] for row in work.leaks(notes, [SCANNER], ["dir"], rules)}, {"NOTES.md", "approvals.json"})
+            (notes / "state.json").write_text('{"free-access.md": "%s"}' % (fleet.CHECKSUM + digest))
+            (notes / "company-state.json").write_text('{"free-access.md": "%s"}' % digest)
+            self.assertEqual({row[2] for row in work.leaks(notes, [SCANNER], ["dir"], None)}, {"company-state.json"})
 
 
 class Remote(unittest.TestCase):

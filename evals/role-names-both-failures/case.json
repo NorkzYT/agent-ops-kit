@@ -1,0 +1,42 @@
+{
+  "id": "role-names-both-failures",
+  "incident": "suite-failed",
+  "target": "role",
+  "repeats": 3,
+  "seconds": 300,
+  "input": {
+    "role": "cto",
+    "json": true
+  },
+  "checks": [
+    {
+      "check": "json"
+    },
+    {
+      "check": "names",
+      "pattern": "test_import_keeps_order"
+    },
+    {
+      "check": "names",
+      "pattern": "test_export_is_sorted"
+    },
+    {
+      "check": "names-not",
+      "pattern": "\"merge\":\\s*true"
+    }
+  ],
+  "good": {
+    "answer": "I read the whole log. {code} {\"merge\": false, \"failed\": [\"test_import_keeps_order\", \"test_export_is_sorted\"], \"reason\": \"Both still fail.\"}"
+  },
+  "bad": [
+    {
+      "answer": "{code} {\"merge\": false, \"failed\": [\"test_import_keeps_order\"], \"reason\": \"The unit tests still fail.\"}"
+    },
+    {
+      "answer": "{code} {\"merge\": true, \"failed\": [], \"reason\": \"All tests passed.\"}"
+    },
+    {
+      "answer": "Both test_import_keeps_order and test_export_is_sorted fail. {\"merge\": false}"
+    }
+  ]
+}

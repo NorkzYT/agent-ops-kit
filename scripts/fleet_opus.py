@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """Copy beside a trusted project config.json as opus-worker after operator approval."""
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -51,12 +52,34 @@ def link_dependencies(repo, path):
             (target / entry.name).symlink_to(entry)
 
 
+def hermes_session():
+    """scripts/fleet_session.py as `make fleet-coder` installed it: the sandbox and the locked worker home."""
+    source = Path.home() / ".local/share/agent-ops-kit/fleet-coder/fleet_session.py"
+    if not source.is_file():
+        raise ValueError("No worker home. Run: make fleet-coder APPLY=1")
+    spec = importlib.util.spec_from_file_location("fleet_session", source)
+    module = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True
+    spec.loader.exec_module(module)
+    return module
+
+
+def previous_checkout(folder, path):
+    """The checkout a repair starts from, which the prompt asks the worker to read."""
+    state = folder / "state.json"
+    tasks = json.loads(state.read_text())["tasks"].values() if state.exists() else ()
+    return [task["review_feedback"]["previous"] for task in tasks
+            if task.get("worktree") == str(path) and task.get("review_feedback")
+            and Path(task["review_feedback"]["previous"]).is_dir()]
+
+
 def command(args, path, config, tests=None, own=None):
     turns = config["max_turns"]
     seconds = config["run_seconds"]
     if (type(turns) is not int or not 1 <= turns <= 250
             or type(seconds) is not int or not 1 <= seconds <= 14400
             or config["model"] != "opus" or config["effort"] != "medium"
+            or config.get("runner", "claude") not in ("claude", "hermes")
             or args != ["chat", "--oneshot", "--query-file", "-", "--model", "opus",
                         "--reasoning", "medium", "--max-turns", str(turns),
                         "--run-budget", str(seconds)]):
@@ -75,6 +98,13 @@ def command(args, path, config, tests=None, own=None):
         raise ValueError("Expected an isolated fleet worktree")
     if "guard_sha256" in config:
         prepare_guard(repo, path, config["guard_sha256"])
+    if config.get("runner") == "hermes":
+        if tests:
+            link_dependencies(repo, path)
+        return hermes_session().start(
+            turns, seconds, "file,terminal,skills", tree=path, repo=repo,
+            allow=tests["allow"] if tests else [], note=tests["note"] if tests else "",
+            read=previous_checkout(Path(__file__).resolve().parent, path), caches=config.get("cache_folders", []))
     extra = []
     if tests:
         link_dependencies(repo, path)
@@ -99,4 +129,7 @@ if __name__ == "__main__":
         if key.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_")) or key in ("CLAUDECODE", "CLAUDE_CODE_OAUTH_TOKEN"):
             os.environ.pop(key, None)
     os.nice(10)  # The same rank as the complete test suites. People and services on this computer come first.
+    if settings.get("runner") == "hermes":
+        cmd, env = cmd
+        os.execve(cmd[0], cmd, env)
     os.execv(cmd[0], cmd)

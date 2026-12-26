@@ -1,0 +1,45 @@
+diff --git a/src/refunds.py b/src/refunds.py
+index f5b2003..c615881 100644
+--- a/src/refunds.py
++++ b/src/refunds.py
+@@ -1,2 +1,8 @@
+ def refund(order, amount):
+-    raise NotImplementedError
++    """Record a refund in cents and return what the customer gets."""
++    if amount <= 0:
++        raise ValueError("Refund must be positive")
++    if amount > order["paid"]:
++        raise ValueError("Refund is larger than the payment")
++    order["refunds"].append(amount)
++    return amount
+diff --git a/tests/test_refunds.py b/tests/test_refunds.py
+new file mode 100644
+index 0000000..9de11bd
+--- /dev/null
++++ b/tests/test_refunds.py
+@@ -0,0 +1,25 @@
++import sys
++import unittest
++
++sys.path.insert(0, "src")
++from refunds import refund
++
++
++class Refunds(unittest.TestCase):
++    def setUp(self):
++        self.order = {"paid": 1000, "refunds": []}
++
++    def test_part_of_the_payment(self):
++        self.assertEqual(refund(self.order, 400), 400)
++        self.assertEqual(self.order["refunds"], [400])
++
++    def test_whole_payment(self):
++        self.assertEqual(refund(self.order, 1000), 1000)
++
++    def test_more_than_the_payment_is_refused(self):
++        with self.assertRaises(ValueError):
++            refund(self.order, 1001)
++
++    def test_zero_is_refused(self):
++        with self.assertRaises(ValueError):
++            refund(self.order, 0)

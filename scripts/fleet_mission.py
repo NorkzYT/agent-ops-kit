@@ -1,12 +1,15 @@
 """Turn a mission into project goals, agent goals and tasks. Specialists advise first."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import importlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
+import types
 
 import fleet
 from fleet import require, slug, words
@@ -14,14 +17,16 @@ import paperclip_bridge as board
 
 ROLES = ("engineering", "business", "marketing")
 PLANNER = "strategy"
-# Profiles that build, review or administer. They are never asked for advice.
-WORKERS = {"coder", "reviewer", "red-team", "profile-builder", "mac-worker", "windows-worker"}
+PROFILES = Path.home() / ".hermes/profiles"
+ROUTER = Path(__file__).resolve().parents[1] / "hermes/plugins/model-router"
+# Profiles that build, review, administer or stay on this computer. They are never asked for advice.
+WORKERS = re.compile(r"_.*|fleet-.*|coder|reviewer|profile-builder|(.*-)?(worker|local|private)|(local|ollama)-.*")
 SHAPE = """{"goals": [{"title": "project goal", "agents": [{"title": "agent goal", "owner": "engineering",
 "tasks": [{"id": "short-slug", "title": "...", "objective": "...", "acceptance": "...", "priority": "P1",
 "lane": "area-slug", "depends": ["earlier-task-id"]}]}]}], "assumptions": ["..."], "decisions": ["..."]}"""
 
 
-def ask(profile, prompt, provider=None, model=None):
+def ask(profile, prompt, provider=None, model=None, timeout=600):
     """One answer from a Hermes profile, with its own rules and knowledge skills. The model can be set by the caller."""
     route = ["--provider", provider, "--model", model] if provider and model else []
     with tempfile.NamedTemporaryFile("w", suffix=".md") as query:
@@ -29,7 +34,7 @@ def ask(profile, prompt, provider=None, model=None):
         query.flush()
         result = subprocess.run(["hermes", "-p", profile, "chat", "-Q", "--toolsets", "skills", "--max-turns", "12",
                                  "--query-file", query.name, *route], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, timeout=600)
+                                text=True, timeout=timeout)
     require(result.returncode == 0 and result.stdout.strip(), f"No answer from the {profile} profile")
     return result.stdout.strip()
 
@@ -41,13 +46,19 @@ def parse(text):
 
 
 def specialists(root):
-    """Installed advisory profiles and the line that says what each one covers."""
-    found = {}
-    for path in sorted(root.glob("*/SOUL.md")):
-        if path.parent.name not in WORKERS and not path.parent.name.startswith("_"):
-            lines = [line for line in path.read_text().splitlines() if line.strip() and line[0] != "#"]
-            found[path.parent.name] = lines[0][:300] if lines else ""
-    return found
+    """Installed advisory profiles and what each one covers, from the catalogue that routes chat tasks."""
+    # The plugin itself needs Hermes. Its catalogue does not, so load that without the plugin's __init__.
+    sys.modules.setdefault("model_router", types.ModuleType("model_router")).__path__ = [str(ROUTER)]
+    router = importlib.import_module("model_router.specialists")
+
+    def written(name):
+        """Hermes gives a new profile a default SOUL.md. Until somebody replaces it, the profile covers nothing."""
+        path = root / name / "SOUL.md"
+        body = re.sub(r"(?s)<!--.*?-->|(?m:^#.*?$)", "", path.read_text()).strip() if path.is_file() else ""
+        return body and not body.startswith("You are Hermes Agent")
+
+    return {name: row.purpose for name, row in sorted(router.catalog(router.SpecialistSettings(profiles_root=root)).items())
+            if not WORKERS.fullmatch(name) and written(name)}
 
 
 def check(plan):
@@ -199,7 +210,7 @@ def main():
     if mission:
         require(len(mission) <= 500 and "\n" not in mission, "Write the mission as one line, up to 500 characters")
         folder.mkdir(parents=True, exist_ok=True)
-        plan = draft(mission, Path.home() / ".hermes/profiles")
+        plan = draft(mission, PROFILES)
         fleet.save(path, plan)
     else:
         require(path.exists(), 'Give a mission first, for example MISSION="Help shops plan stock"')

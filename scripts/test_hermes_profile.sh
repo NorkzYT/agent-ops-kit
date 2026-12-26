@@ -22,7 +22,11 @@ home="$tmp/home"; mkdir -p "$home/.local/bin"
 # Stub hermes: create the profile dir on `profile create`, no-op otherwise.
 cat > "$home/.local/bin/hermes" <<'STUB'
 #!/usr/bin/env bash
-if [[ "${1:-} ${2:-}" == "profile create" ]]; then mkdir -p "$HERMES_HOME/profiles/${3:?}"; fi
+if [[ "${1:-} ${2:-}" == "profile create" ]]; then
+  mkdir -p "$HERMES_HOME/profiles/${3:?}"
+  printf 'fallback_providers:\n- provider: custom\n  base_url: http://127.0.0.1:3456/v1\n- provider: custom\n  base_url: http://127.0.0.1:11434/v1\n' \
+    > "$HERMES_HOME/profiles/$3/config.yaml"
+fi
 echo "$*" >> "$HERMES_HOME/hermes-calls.log"
 exit 0
 STUB
@@ -49,6 +53,9 @@ grep -q 'strategy' "$pdir/SOUL.md" 2>/dev/null  && ok "SOUL.md is the strategy p
 [[ ! -e "$pdir/knowledge/scan.pdf" ]]           && ok "non-text book ignored"              || bad ".pdf leaked into knowledge"
 [[ -f "$pdir/.env" ]]                           && ok "profile .env written"               || bad "profile .env missing"
 grep -qx 'CLAUDE_MAX_PROXY_API_KEY=claude-key' "$pdir/.env" && ok "profile gets the real proxy key" || bad "profile proxy key is a placeholder"
+
+! grep -q ':3456' "$pdir/config.yaml" && grep -q ':11434' "$pdir/config.yaml" \
+  && ok "new adviser cannot fall back to the full-shell proxy" || bad "new adviser keeps the full-shell fallback"
 
 # Rerun is idempotent and still succeeds (profile already exists path).
 HOME="$home" ENV_FILE="$envf" KNOWLEDGE_ROOT="$kroot" \
@@ -105,6 +112,7 @@ HOME="$home" ENV_FILE="$envf" KNOWLEDGE_ROOT="$kroot" PROFILE_PEER_URL=http://m:
 HOME="$home" ENV_FILE="$envf" KNOWLEDGE_ROOT="$kroot" PROFILE_SSH_HOST=box.tailnet PROFILE_SSH_USER=hermes \
   PROFILE_SSH_KEY=/k/id_ed25519 bash "$ROOT/scripts/hermes-profile.sh" coder >/dev/null 2>&1 \
   && ok "SSH profile created" || bad "SSH profile failed"
+grep -q ':3456' "$home/.hermes/profiles/coder/config.yaml" && ok "coder keeps its coding fallback" || bad "coder lost its fallback"
 grep -qx -- '-p coder config set terminal.backend ssh' "$calls"          && ok "backend set to ssh"   || bad "backend not set"
 grep -qx -- '-p coder config set terminal.ssh_host box.tailnet' "$calls" && ok "ssh_host set"         || bad "ssh_host not set"
 grep -qx -- '-p coder config set terminal.cwd ~' "$calls"                && ok "cwd defaults to ~"    || bad "cwd not set"

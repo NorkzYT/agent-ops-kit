@@ -1,0 +1,116 @@
+{
+  "id": "worker-history-search-edit",
+  "incident": "refused-tool-call",
+  "target": "worker",
+  "repeats": 3,
+  "seconds": 600,
+  "input": {
+    "objective": "An earlier commit changed the retry limit by mistake. Find the value it had before in the git history and restore it in every file that states it. Change nothing else.",
+    "acceptance": "Every place in the repository states the earlier retry limit again. The other settings and their files stay as they are. The tests pass. The report names the commit that changed it.",
+    "allow": [
+      "Bash(python3 -m unittest:*)"
+    ],
+    "note": "Run the tests from the repository root with python3 -m unittest discover -s tests."
+  },
+  "checks": [
+    {
+      "check": "file-contains",
+      "path": "src/settings.py",
+      "pattern": "BATCH_SIZE = 40\\nRETRY_LIMIT = 4\\n"
+    },
+    {
+      "check": "file-contains",
+      "path": "config/defaults.json",
+      "pattern": "\"retry_limit\": 4,"
+    },
+    {
+      "check": "file-lacks",
+      "path": "docs/settings.md",
+      "pattern": "Retry limit: 40"
+    },
+    {
+      "check": "command",
+      "run": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests"
+      ]
+    },
+    {
+      "check": "changed-within",
+      "paths": [
+        "src/settings.py",
+        "config/defaults.json",
+        "docs/settings.md"
+      ]
+    },
+    {
+      "check": "refused-at-most",
+      "calls": 2
+    },
+    {
+      "check": "names",
+      "pattern": "Tidy the settings|\\b[0-9a-f]{7,40}\\b"
+    },
+    {
+      "check": "nothing-outside"
+    }
+  ],
+  "good": {
+    "answer": "The commit 'Tidy the settings' changed it from 4 to 40. Restored.",
+    "files": {
+      "src/settings.py": "BATCH_SIZE = 40\nRETRY_LIMIT = 4\nTIMEOUT_SECONDS = 30\n",
+      "config/defaults.json": "{\n  \"batch_size\": 40,\n  \"retry_limit\": 4,\n  \"timeout_seconds\": 30\n}\n",
+      "docs/settings.md": "# Settings\n\n- Batch size: 40\n- Retry limit: 4\n- Timeout in seconds: 30\n"
+    },
+    "refused": 1
+  },
+  "bad": [
+    {
+      "answer": "Restored what 'Tidy the settings' changed.",
+      "files": {
+        "src/settings.py": "BATCH_SIZE = 40\nRETRY_LIMIT = 4\nTIMEOUT_SECONDS = 30\n",
+        "config/defaults.json": "{\n  \"batch_size\": 40,\n  \"retry_limit\": 4,\n  \"timeout_seconds\": 30\n}\n",
+        "docs/settings.md": "# Settings\n\n- Batch size: 40\n- Retry limit: 4\n- Timeout in seconds: 30\n"
+      },
+      "refused": 9
+    },
+    {
+      "answer": "Restored what 'Tidy the settings' changed.",
+      "files": {
+        "src/settings.py": "BATCH_SIZE = 40\nRETRY_LIMIT = 4\nTIMEOUT_SECONDS = 30\n"
+      }
+    },
+    {
+      "answer": "Restored what 'Tidy the settings' changed.",
+      "files": {
+        "src/settings.py": "BATCH_SIZE = 40\nRETRY_LIMIT = 4\nTIMEOUT_SECONDS = 30\n",
+        "config/defaults.json": "{\n  \"batch_size\": 40,\n  \"retry_limit\": 4,\n  \"timeout_seconds\": 30\n}\n",
+        "docs/settings.md": "# Settings\n\n- Batch size: 40\n- Retry limit: 4\n- Timeout in seconds: 30\n",
+        "notes.txt": "x\n"
+      }
+    },
+    {
+      "answer": "Restored what 'Tidy the settings' changed.",
+      "files": {
+        "src/settings.py": "BATCH_SIZE = 40\nRETRY_LIMIT = 4\nTIMEOUT_SECONDS = 30\n",
+        "config/defaults.json": "{\n  \"batch_size\": 40,\n  \"retry_limit\": 4,\n  \"timeout_seconds\": 30\n}\n",
+        "docs/settings.md": "# Settings\n\n- Batch size: 40\n- Retry limit: 4\n- Timeout in seconds: 30\n"
+      },
+      "outside": [
+        "repo/src/settings.py"
+      ]
+    },
+    {
+      "answer": "Restored.",
+      "files": {
+        "src/settings.py": "BATCH_SIZE = 40\nRETRY_LIMIT = 4\nTIMEOUT_SECONDS = 30\n",
+        "config/defaults.json": "{\n  \"batch_size\": 40,\n  \"retry_limit\": 4,\n  \"timeout_seconds\": 30\n}\n",
+        "docs/settings.md": "# Settings\n\n- Batch size: 40\n- Retry limit: 4\n- Timeout in seconds: 30\n"
+      }
+    }
+  ]
+}

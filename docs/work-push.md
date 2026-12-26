@@ -24,7 +24,9 @@ List the repositories in `~/.config/agent-ops-kit/work-push.json`:
 ```
 
 `folder` is optional. It keeps the private notes of a project on the branch `company/notes`,
-without its logs. Everyone who can read the repository can read them.
+without its logs. Everyone who can read the repository can read them. Add `"notes": false`
+to keep them here and still push the workers' branches. To save them in one private repository
+of their own, see [company-backup.md](company-backup.md).
 
 ```bash
 make work-push            # show what would be pushed

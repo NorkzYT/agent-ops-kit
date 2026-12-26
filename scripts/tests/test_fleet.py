@@ -97,6 +97,74 @@ class Fleet(unittest.TestCase):
         with self.assertRaises(ValueError):
             fleet.slug("../example")
 
+    def ledger(self, **tasks):
+        """Write rows directly, so every state can be tried."""
+        row = dict(self.task, depends=[], created=1)
+        fleet.save(self.root / "state.json", dict(paused=False, tasks={k: dict(row, **t) for k, t in tasks.items()}))
+
+    def refused(self, action, item, message):
+        before = (self.root / "state.json").read_bytes()
+        with self.assertRaisesRegex(ValueError, message):
+            self.call(action, item)
+        self.assertEqual((self.root / "state.json").read_bytes(), before)
+
+    def test_a_withdrawn_task_waits_until_somebody_returns_it(self):
+        item = dict(id="first", reason="A smaller task replaces it")
+        for state in ("launching", "running", "review", "uncertain", "blocked", "done"):
+            self.ledger(first=dict(state=state))
+            self.refused("withdraw", item, "Only a ready task")
+        self.ledger(first=dict(state="ready"), second=dict(state="ready", depends=["first"]))
+        self.refused("withdraw", item, "second")
+        self.ledger(first=dict(state="ready", branch="kept"), second=dict(state="blocked", depends=["first"]))
+        for reason in (dict(), dict(reason=" "), dict(reason=None)):
+            self.refused("withdraw", dict(id="first", **reason), "nonempty text")
+        self.call("withdraw", item)
+        task = self.call("report")["tasks"]["first"]
+        self.assertEqual([task[k] for k in ("state", "evidence", "objective", "branch")],
+                         ["blocked", "Withdrawn: A smaller task replaces it", "Fix", "kept"])
+        self.assertEqual(self.call("dispatch")["preview"], [])
+        self.refused("update", dict(id="first", state="done", evidence="x"), "Invalid transition")
+        self.update("ready")
+        self.assertEqual(self.call("dispatch")["preview"], ["first"])
+
+    def test_a_finished_replacement_closes_a_blocked_task(self):
+        old, new = dict(state="blocked", evidence="Too large", pid=99999999), dict(state="done", evidence="Verified.")
+        waiting = dict(state="ready", lane="qa", depends=["first"])
+        item = dict(id="first", by="second")
+        for state in ("ready", "launching", "running", "review", "uncertain", "done"):
+            self.ledger(first=dict(old, state=state), second=new)
+            self.refused("supersede", item, "Only a blocked task")
+        self.ledger(first=dict(old, pid=fleet.os.getpid()), second=new)
+        self.refused("supersede", item, "live worker")
+        for row in (dict(new, state="review"), dict(new, evidence=""), dict(state="done")):
+            self.ledger(first=old, second=row)
+            self.refused("supersede", item, "done and have evidence")
+        self.ledger(first=old, second=new, third=waiting)
+        self.refused("supersede", dict(item, by="first"), "different task")
+        for revision in ("abc", "", 7):
+            self.refused("supersede", dict(item, revision=revision), "full commit ID")
+        self.refused("update", dict(id="first", state="done", evidence="x"), "Invalid transition")
+        self.assertEqual(self.call("dispatch")["preview"], [])
+        self.call("supersede", dict(item, revision="a" * 40))
+        task = self.call("report")["tasks"]["first"]
+        self.assertEqual([task[k] for k in ("state", "superseded_by", "previous_evidence", "evidence")],
+                         ["done", "second", "Too large", "Verified. Revision " + "a" * 40 + "."])
+        self.assertEqual(self.call("dispatch")["preview"], ["third"])
+
+    def test_a_repeated_alert_leaves_a_withdrawn_incident_and_reopens_a_superseded_one(self):
+        event = dict(source="sentry", fingerprint="4352")
+        key = self.call("alert", event)["id"]
+        self.call("withdraw", dict(id=key, reason="Known test noise"))
+        self.call("alert", event)
+        self.assertEqual(self.call("status")["tasks"][key], "blocked")
+        state = json.loads((self.root / "state.json").read_text())
+        state["tasks"]["other"] = dict(state["tasks"][key], state="done", evidence="Fixed")
+        fleet.save(self.root / "state.json", state)
+        self.call("supersede", dict(id=key, by="other"))
+        self.call("alert", event)
+        task = self.call("report")["tasks"][key]
+        self.assertEqual((task["state"], "superseded_by" in task), ("ready", False))
+
     @patch.object(fleet.subprocess, "run")
     def test_orca_contract(self, cmd):
         cmd.return_value.stdout = json.dumps(dict(ok=True, result=dict(
@@ -211,7 +279,8 @@ fi
 test "$(cat partial)" = preserved
 """.replace("$MODE", recovery))
         fake.chmod(0o700)
-        self.config.update(repo=str(repo), hermes=str(fake))
+        # The sentence about compute appears only for a number. Here the failing worker gets one.
+        self.config.update(repo=str(repo), hermes=str(fake), compute_dollars=25 if exit_code else "25")
         self.configure()
         commands = []
         def cli(config, *args):
@@ -237,6 +306,8 @@ test "$(cat partial)" = preserved
         output, = self.root.glob("*.log")
         self.assertIn("--model selected --reasoning medium", output.read_text())
         self.assertIn("Acceptance: Test", output.read_text())
+        self.assertIn("Make the smallest change that a person can still read.", output.read_text())
+        self.assertEqual("Do the best job you can with $25 of compute." in output.read_text(), bool(exit_code))
         self.assertEqual(output.stat().st_mode & 0o077, 0)
 
     @patch.object(fleet.supervisor, "orca", return_value={"agents": []})
@@ -298,6 +369,11 @@ test "$(cat partial)" = preserved
         log.write_text("request failed")
         self.assertIsNone(fleet.supervisor.budget_stop(log, 1, 40))
         self.assertEqual(fleet.supervisor.budget_stop(log, 124, 40), "timeout")
+        # The line Hermes prints (cli.chat.iteration_budget_reached), dimmed and followed by its exit summary.
+        for used, stop in ((40, "turns"), (41, "turns"), (39, None)):
+            log.write_text(f"\n\x1b[2m⚠ Iteration budget reached ({used}/40) — response may be incomplete\x1b[0m\n\nSession: x\n")
+            self.assertEqual(fleet.supervisor.budget_stop(log, 1, 40), stop)
+            self.assertIsNone(fleet.supervisor.budget_stop(log, 1, 400))
 
     def test_opus_adapter(self):
         import fleet_opus

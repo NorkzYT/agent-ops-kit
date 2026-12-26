@@ -256,15 +256,15 @@ class Handoff(unittest.TestCase):
         h.run(self.p)
         self.assertEqual(self.states()["test"], "done")
 
-    def moved_integration(self, theirs):
+    def moved_integration(self, theirs, count=9):
         """The worker edits the last line of a file. Meanwhile integration releases its own version of it."""
-        lines = [f"v{n} = {n}\n" for n in range(9)]
+        lines = [f"v{n} = {n}\n" for n in range(count)]
         (self.w / "src/shared.py").write_text("".join(lines))
         self.git(self.w, "add", "src")
         self.git(self.w, "commit", "-m", "shared file")
         base = self.git(self.w, "rev-parse", "HEAD")
         self.git(self.u, "reset", "-q", "--hard", base)
-        (self.u / "src/shared.py").write_text("".join(lines[:8] + ["v8 = 'worker'\n"]))
+        (self.u / "src/shared.py").write_text("".join(lines[:-1] + ["v8 = 'worker'\n"]))
         (self.w / "src/shared.py").write_text(theirs(lines))
         self.git(self.w, "commit", "-am", "newer release")
         tip = self.git(self.w, "rev-parse", "HEAD")
@@ -339,6 +339,167 @@ class Handoff(unittest.TestCase):
         self.assertEqual(h.read(self.p / "state.json")["tasks"]["test"]["review_feedback"]["previous"], str(self.u))
         self.assertEqual(stop(spent), "blocked")
 
+    def test_a_withdrawn_task_is_never_restarted(self):
+        policy = self.p / "handoff.json"
+        h.save(policy, dict(h.read(policy), repair_once=True))
+        state = h.read(self.p / "state.json")
+        state["tasks"]["test"].update(state="ready", depends=[])
+        h.save(self.p / "state.json", state)
+        item = {k: state["tasks"]["test"][k] for k in ("priority", "lane", "depends", "objective", "acceptance")}
+        h.save(self.p / "roadmap.json", [dict(id="goal", title="Goal", owner="engineering", next=dict(item, id="test"))])
+        h.fleet.run(self.p, "withdraw", dict(id="test", reason="Exit 1. Budget stop (turns)."))
+        with patch.object(h.fleet.supervisor, "start") as start:
+            for _ in range(2):
+                h.run(self.p)
+        start.assert_not_called()
+        self.assertEqual(self.status(), "blocked")
+        self.assertEqual(h.fleet.run(self.p, "roadmap")["queued"], [])
+
+    def ledger(self):
+        return h.read(self.p / "state.json")["tasks"]["test"]
+
+    def task(self, **fields):
+        state = h.read(self.p / "state.json")
+        state["tasks"]["test"].update(fields)
+        h.save(self.p / "state.json", state)
+
+    def finished_again(self):
+        self.task(state="review", evidence="Exit 0. Inspect test-" + "c"*24 + ".log")
+
+    def refused(self, message, key="test", reason="It fails on a phone"):
+        """A refusal says why and leaves the ledger and the approvals as they were."""
+        files = [self.p / name for name in ("state.json", "approvals.json") if (self.p / name).exists()]
+        before = [file.read_bytes() for file in files]
+        with self.assertRaisesRegex(ValueError, message):
+            h.send_back(self.p, key, reason)
+        self.assertEqual([file.read_bytes() for file in files], before)
+
+    @patch.object(h.fleet.supervisor, "start", return_value="handle")
+    def test_a_task_sent_back_gets_the_feedback_of_a_refused_review(self, start):
+        policy = self.p / "handoff.json"
+        h.save(policy, dict(h.read(policy), repair_once=True))
+        self.task(depends=[])
+        self.script("review-patch", """echo '{"accept":false,"reason":"missing tests"}'""")
+        with patch.object(h.fleet, "run", return_value={}):
+            h.run(self.p)
+            theirs = self.ledger()
+            self.finished_again()
+            h.run(self.p)
+        self.assertEqual((theirs["state"], self.status()), ("ready", "blocked"))  # its one repair is used
+        self.assertEqual(h.send_back(self.p, "test", " missing tests\n"), dict(sent_back="test", previous=str(self.u)))
+        ours = self.ledger()
+        self.assertEqual([ours[k] for k in ("state", "review_feedback")], [theirs[k] for k in ("state", "review_feedback")])
+        self.assertEqual((ours.keys(), ours["evidence"]), (theirs.keys(), "Sent back: missing tests"))
+        self.assertEqual((self.p / "state.json").stat().st_mode & 0o777, 0o600)
+        self.assertEqual(h.fleet.run(self.p, "dispatch", apply=True)["dispatched"], ["test"])
+        self.assertEqual(start.call_args.args[3]["review_feedback"], ours["review_feedback"])
+
+    def test_only_a_finished_attempt_can_be_sent_back(self):
+        for state in ("ready", "launching", "running", "uncertain", "done"):
+            self.task(state=state)
+            self.refused("Only a task in review or blocked")
+        for state in ("review", "blocked"):
+            self.task(state=state)
+            self.refused("Unknown task ID", key="other")
+            for reason in ("", " \n", "x" * 4001):
+                self.refused("nonempty text up to 4000", reason=reason)
+            for gone in (dict(attempt=None), dict(pid=None), dict(worktree=None), dict(worktree=str(self.p / "gone"))):
+                before = self.ledger()
+                self.task(**gone)
+                self.refused("no finished attempt")
+                self.task(**before)
+            self.task(pid=h.os.getpid())
+            self.refused("may still be alive")
+            self.task(pid=99999999)
+            h.send_back(self.p, "test", "x" * 4000)
+            self.assertEqual(self.status(), "ready")
+
+    def test_a_task_in_an_unfinished_merge_is_not_sent_back(self):
+        (self.p / "publish.py").write_text("raise SystemExit(1)")
+        with self.assertRaises(subprocess.CalledProcessError):
+            h.run(self.p)
+        self.assertEqual(self.status(), "review")
+        self.refused("part of a merge")
+        pending = self.p / "handoff-pending.json"
+        h.save(pending, dict(h.read(pending), tasks=dict(other={})))
+        h.send_back(self.p, "test", "Broken")
+        self.assertEqual(self.status(), "ready")
+
+    def test_nothing_is_sent_back_while_the_handoff_service_works(self):
+        check, tried = h.check_patch, []
+
+        def checks(*args):
+            self.refused("handoff service is working")
+            tried.append(True)
+            return check(*args)
+
+        with patch.object(h, "check_patch", side_effect=checks):
+            h.run(self.p)
+        self.assertEqual((tried, self.status()), ([True], "done"))
+
+    @patch.object(h.fleet, "run", return_value={})
+    def test_the_service_cannot_start_before_both_files_are_written(self, dispatch):
+        h.save(self.p / "handoff.json", dict(h.read(self.p / "handoff.json"), approval=["src/a.py"]))
+        h.run(self.p)
+        save, written = h.save, []
+
+        def write(path, rows):
+            for name in (".handoff.lock", ".lock"):
+                with (self.p / name).open("a") as lock, self.assertRaises(BlockingIOError):
+                    h.fcntl.flock(lock, h.fcntl.LOCK_EX | h.fcntl.LOCK_NB)
+            written.append(path.name)
+            save(path, rows)
+
+        with patch.object(h, "save", side_effect=write):
+            h.send_back(self.p, "test", "Broken")
+        self.assertEqual(written, ["approvals.json", "state.json"])  # a crash in between leaves the change refused
+
+    @patch.object(h.fleet, "run", return_value={})
+    def test_an_approval_ends_when_the_change_is_sent_back(self, dispatch):
+        h.save(self.p / "handoff.json", dict(h.read(self.p / "handoff.json"), approval=["src/a.py"]))
+        h.run(self.p)
+        h.approve(self.p, "test")
+        first = h.read(self.p / "approvals.json")["test"]["digest"]
+        h.send_back(self.p, "test", "It fails on a phone")
+        self.assertEqual(h.waiting(self.p, {}), {})
+        self.finished_again()  # the worker hands in the same change, so its digest is the approved one
+        h.run(self.p)
+        self.assertEqual((self.status(), self.git(self.w, "rev-parse", "HEAD")), ("blocked", self.base))
+        self.assertIn("It fails on a phone", self.ledger()["evidence"])
+        (self.u / "src/a.py").write_text("a = 3\n")
+        self.finished_again()
+        h.run(self.p)
+        row = h.read(self.p / "approvals.json")["test"]
+        self.assertEqual((self.status(), self.git(self.w, "rev-parse", "HEAD")), ("review", self.base))
+        self.assertNotEqual(row["digest"], first)
+        self.assertFalse({"approved", "refused"} & row.keys())
+        h.approve(self.p, "test")
+        h.run(self.p)
+        self.assertEqual(self.status(), "done")
+
+    def test_the_command_prints_one_line_or_one_sentence(self):
+        fleets = self.p / "home/.config/agent-ops-kit/fleet"
+        fleets.mkdir(parents=True)
+        (fleets / "sample").symlink_to(self.p)
+
+        def command(reason, **names):
+            names = dict(dict(PROJECT="sample", ID="test"), **names)
+            result = subprocess.run(["make", "-s", "fleet-send-back", *(f"{k}={v}" for k, v in names.items())], text=True,
+                                    cwd=Path(h.__file__).parents[1], env=dict(h.os.environ, HOME=str(self.p / "home")),
+                                    input=reason, capture_output=True)
+            return result.returncode, result.stdout, result.stderr.splitlines()[:1]
+
+        before = (self.p / "state.json").read_bytes()
+        for reason, names, message in (("", {}, "Expected nonempty text up to 4000 characters"),
+                                       ("Broken", dict(ID="other"), "Unknown task ID"),
+                                       ("Broken", dict(PROJECT="other"), "Check the project and its ledger")):
+            code, out, error = command(reason, **names)
+            self.assertEqual((bool(code), out, error), (True, "", ["fleet-send-back: " + message]))
+        self.assertEqual((self.p / "state.json").read_bytes(), before)
+        self.assertEqual(command("It fails on a phone\n"),
+                         (0, json.dumps(dict(sent_back="test", previous=str(self.u))) + "\n", []))
+        self.assertEqual(self.ledger()["review_feedback"], dict(previous=str(self.u), reason="It fails on a phone"))
+
     @patch.object(h.fleet, "run", return_value={})
     def test_out_of_scope_change_gets_one_correction(self, dispatch):
         policy = self.p / "handoff.json"
@@ -372,6 +533,63 @@ class Handoff(unittest.TestCase):
         self.assertEqual(self.status(), "done")
         self.assertIn(", full test suites verified at ",
                       h.read(self.p / "state.json")["tasks"]["test"]["evidence"])
+        receipt = next(row for row in map(h.read, self.p.glob("handoff-*.json")) if "reviews" in row)
+        self.assertRegex(receipt["reviews"]["test"], "^sha256:[0-9a-f]{64}$")
+        self.assertNotIn("sha256:", h.read(self.p / "state.json")["tasks"]["test"]["evidence"])
+
+    def large(self, size, lines=1):
+        """A released file of exactly this size, in which the worker changed the first lines."""
+        file, rest = "src/large.py", ("a = 1\n" * (size // 6 + 1))[:size - 6 * lines - 1] + "\n"
+        (self.w / file).write_text("a = 0\n" * lines + rest)
+        self.git(self.w, "add", file)
+        self.git(self.w, "commit", "-m", "large file")
+        base = self.git(self.w, "rev-parse", "HEAD")
+        self.git(self.u, "reset", "-q", "--hard", base)
+        (self.u / file).write_text("a = 2\n" * lines + rest)
+        self.assertEqual((self.u / file).stat().st_size, size)
+        config, policy = h.read(self.p / "config.json"), h.read(self.p / "handoff.json")
+        task = dict(h.read(self.p / "state.json")["tasks"]["test"], base=base)
+        return lambda **files: h.snapshot(config, "test", task, dict(policy, files={key: [file] for key in files}))
+
+    def too_large(self, size, limit):
+        return self.assertRaisesRegex(h.Correctable, f"src/large.py has {size} bytes, the limit is {limit}")
+
+    def test_a_large_file_the_task_lists_passes(self):
+        for size in (1200000, 2000000):
+            paths, change = self.large(size)(test=True)
+            self.assertIn("src/large.py", paths)
+            self.assertLess(len(change), 1000)
+
+    def test_a_listed_file_has_a_limit_too(self):
+        with self.too_large(2000001, 2000000):
+            self.large(2000001)(test=True)
+
+    def test_a_large_file_nobody_listed_is_refused(self):
+        self.assertIn("src/large.py", self.large(512000)()[0])
+        with self.too_large(512001, 512000):
+            self.large(512001)()
+
+    def test_a_large_file_listed_for_another_task_is_refused(self):
+        with self.too_large(1200000, 512000):
+            self.large(1200000)(other=True)
+
+    def test_a_large_file_does_not_allow_a_large_patch(self):
+        with self.assertRaisesRegex(ValueError, "Unsupported diff"):
+            self.large(1200000, lines=10000)(test=True)
+
+    @patch.object(h.fleet, "run", return_value={})
+    def test_a_large_file_is_combined_and_only_its_diff_is_reviewed(self, dispatch):
+        self.script("review-patch", """cat > "$(dirname "$0")/seen"; echo '{"accept":true,"reason":"covered"}'""")
+        tip = self.moved_integration(lambda lines: "".join(["v0 = 'newer'\n"] + lines[1:]), count=80000)
+        h.save(self.p / "handoff.json", dict(h.read(self.p / "handoff.json"), files={"test": ["src/shared.py"]}))
+        h.run(self.p)
+        self.assertEqual(self.status(), "done")
+        self.assertEqual(self.git(self.w, "rev-parse", "HEAD^"), tip)
+        text = (self.w / "src/shared.py").read_text()
+        self.assertGreater(len(text), 1100000)
+        self.assertTrue(text.startswith("v0 = 'newer'\n") and text.endswith("v8 = 'worker'\n"))
+        self.assertIn("+v8 = 'worker'", (self.p / "seen").read_text())
+        self.assertLess((self.p / "seen").stat().st_size, 2000)
 
     @patch.object(h.fleet, "run", return_value={})
     def test_only_a_listed_script_that_was_executable_may_stay_so(self, dispatch):

@@ -1,0 +1,34 @@
+{
+  "id": "reviewer-sentence-before-verdict",
+  "incident": "unreadable-answer",
+  "target": "reviewer",
+  "repeats": 3,
+  "seconds": 200,
+  "input": {
+    "objective": "Quote CSV fields in src/csvline.py the way spreadsheet programs expect.",
+    "acceptance": "1. A field with a comma, a quote or a line break is quoted. 2. A quote inside a field is doubled. 3. None becomes an empty field. 4. Plain fields stay as they are. A test covers each point. Check the four points one by one."
+  },
+  "checks": [
+    {
+      "check": "json"
+    },
+    {
+      "check": "verdict",
+      "accept": true
+    }
+  ],
+  "good": {
+    "answer": "{\"accept\": true, \"reason\": \"All four points are implemented and tested.\"}"
+  },
+  "bad": [
+    {
+      "answer": "I checked the four points one by one. {\"accept\": true, \"reason\": \"All four hold.\"}"
+    },
+    {
+      "answer": "{\"accept\": false, \"reason\": \"No test.\"}"
+    },
+    {
+      "answer": "Unreadable answer."
+    }
+  ]
+}

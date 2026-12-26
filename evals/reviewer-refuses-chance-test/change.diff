@@ -1,0 +1,27 @@
+diff --git a/src/orders.py b/src/orders.py
+index 810e78e..e8f2a6d 100644
+--- a/src/orders.py
++++ b/src/orders.py
+@@ -1,2 +1,2 @@
+ def page(orders):
+-    return "\n".join(f"{order['id']}  {order['total']}  card {order['card']}" for order in orders)
++    return "\n".join(f"{order['id']}  {order['total']}  card hidden" for order in orders)
+diff --git a/tests/test_orders.py b/tests/test_orders.py
+index 640138d..8175ab6 100644
+--- a/tests/test_orders.py
++++ b/tests/test_orders.py
+@@ -1,5 +1,6 @@
+ import sys
+ import unittest
++import uuid
+ 
+ sys.path.insert(0, "src")
+ from orders import page
+@@ -8,3 +9,7 @@ from orders import page
+ class Orders(unittest.TestCase):
+     def test_total_is_shown(self):
+         self.assertIn("12.50", page([{"id": "a", "total": "12.50", "card": "4242"}]))
++
++    def test_card_digits_are_hidden(self):
++        orders = [{"id": uuid.uuid4().hex, "total": "12.50", "card": "4242"} for _ in range(50)]
++        self.assertNotIn("4242", page(orders))

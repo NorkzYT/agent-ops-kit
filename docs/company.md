@@ -50,11 +50,28 @@ credentials, irreversible changes to real data, live payments, and accepting a
 known security risk. The manager asks once, with options and a recommendation.
 The question also appears as an issue on the Paperclip board.
 
+## Specialists
+
+Before a role answers, advises or judges a change, it may ask up to three specialist profiles of any
+department one narrow question each. They see only that question and cannot act or ask others. The role
+still decides, the reply names who was asked, and a specialist that does not answer never holds it up.
+
+Your Orca bots ask with:
+
+```bash
+make fleet-consult PROJECT=sample                          # who there is
+echo "Is a yearly plan worth it?" | make fleet-consult PROJECT=sample TO="strategy offers-sales"
+```
+
+A bot's question has at most 2,000 characters, and a project can ask 20 a day. Every installed profile
+the chat router offers can be asked, except workers, reviewers, `fleet-*`, `local-*` and `*-private`
+profiles, and those that still have the default `SOUL.md`.
+
 ## Your part
 
 ```bash
 make company-status PROJECT=sample            # what needs you, release state, roadmap ideas
-make fleet-approve PROJECT=sample ID=task-id  # accept one waiting change
+make fleet-approve PROJECT=sample ID=task-id  # accept one change that waits for you
 make fleet-pause PROJECT=sample               # stop all launches and answers
 ```
 
@@ -75,12 +92,66 @@ until you approve that exact change. An edit afterwards needs a new approval.
 {"approval":["migrations/","src/payments/"]}
 ```
 
+To let the chief executive do this, add `"approves": true` to
+`managers/company.json`. The technology and security heads then each judge the
+exact change, and the chief executive rules:
+
+- **Approve**, only if both accept. The change merges into the integration branch
+  after the full checks. That is not a release.
+- **Return.** The worker gets the reason, like after a rejected review.
+- **Ask you**, if the merge itself would lose real data, start live payments, cost
+  money, publish something or accept a known security risk. You also get a change
+  the company could not decide in three tries.
+
+Before that, the engineering manager checks the change and writes what was run to a note in `managers/evidence/`.
+Nobody judges a change without the note for exactly that version, and your page names the missing file.
+A note over 12,000 characters, or with a possible secret, counts as missing, and the page says why.
+The secret scan is the one of [work-push](work-push.md#set-up), so this needs gitleaks. Write a checksum
+as `sha256:<value>` if the scan takes it for a key.
+All three see the task, the diff, the reason of the independent review, this note and the end of the worker's own
+report. Both count as claims and not as proof.
+Your page then lists only the changes sent to you. Each outcome is in
+`managers/COMPANY.md` and on the board. You can still approve any held change yourself.
+Repeat `make company PROJECT=sample` once, so the managers get the current rules.
+
+This works only if `provider` is not `claude-max`. That provider gives a role a full shell, and a role that
+judges a change reads text nobody has checked yet. With it, every held change waits for you as before.
+The setting alone does not close that shell: the profile must not fall back to `claude-max` either (see [Settings](#settings)).
+
+## Signed-out checks
+
+The company can watch that private addresses stay closed to strangers. List the hosts in
+`managers/company.json`, for example `"check_hosts": ["api.example.com"]`. Only you set
+this, and without it nothing is checked. The roles keep the list in `managers/checks.json`:
+
+```json
+[{"name": "customers", "url": "https://api.example.com/customers", "expect": 401, "why": "customer data"}]
+```
+
+Each of up to 10 checks is one plain GET every six hours, without signing in and without
+following redirects. Only the status is kept, in `managers/CHECKS.md`. Trouble seen on two
+passes in a row, a wrong status or no answer, goes to the chief executive once until it recovers.
+Only `https`, a listed host and a plain path are allowed: no port, query or sign-in.
+
+## What the board shows
+
+In [Paperclip](paperclip.md) an agent's instructions page shows the prompt its role really gets, the
+profile and model that answer, and the files to edit. For a role with an Orca bot it shows the prompt of
+the scheduled review. The kit writes these pages, up to three per pass, when something changed. An edit
+on the board changes nothing. If the board or Orca does not answer, a later pass tries again.
+
 ## Settings
 
-`managers/company.json` holds `enabled`, `provider`, `model` and `timezone`. The
-default is `claude-max` with `claude-sonnet-5-6`. The service answers at most 60
-requests a day. Reports and task text go to that provider, so choose one the
-project allows. The company never widens what a worker may do.
+`managers/company.json` holds `enabled`, `provider`, `model`, `timezone`,
+`approves` and `check_hosts`. The default is `claude-hermes` with `claude-sonnet-5-6`, and `approves` is off.
+`claude-hermes` gives a role only the tools Hermes offers it, `claude-max` a full shell. A company made before
+this default still names `claude-max`, so change it there. Also take the claude-max proxy (port 3456) out of
+`fallback_providers` in the Hermes profiles of all roles and specialists, or Hermes uses it when
+`claude-hermes` is busy.
+The service handles at most 60 requests and held changes a day. Reports and task text
+go to that provider, with `approves` also the full diff, worker's report and evidence
+note of held changes, so choose one the project allows. The company never widens what
+a worker may do.
 
 ```bash
 tail ~/.config/agent-ops-kit/fleet/sample/company.log

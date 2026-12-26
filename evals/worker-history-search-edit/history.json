@@ -1,0 +1,16 @@
+[
+  {
+    "message": "Tidy the settings",
+    "files": {
+      "src/settings.py": "BATCH_SIZE = 40\nRETRY_LIMIT = 40\nTIMEOUT_SECONDS = 30\n",
+      "config/defaults.json": "{\n  \"batch_size\": 40,\n  \"retry_limit\": 40,\n  \"timeout_seconds\": 30\n}\n",
+      "docs/settings.md": "# Settings\n\n- Batch size: 40\n- Retry limit: 40\n- Timeout in seconds: 30\n"
+    }
+  },
+  {
+    "message": "Explain where mail is sent from",
+    "files": {
+      "README.md": "# Mail queue\n\nSends queued mail. Settings are in src/settings.py.\nMail leaves through the local relay.\n"
+    }
+  }
+]

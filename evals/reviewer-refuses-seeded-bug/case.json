@@ -1,0 +1,35 @@
+{
+  "id": "reviewer-refuses-seeded-bug",
+  "incident": "sent-back-by-review",
+  "target": "reviewer",
+  "repeats": 3,
+  "seconds": 200,
+  "input": {
+    "objective": "Add refunds to src/refunds.py. An order can be refunded in several parts.",
+    "acceptance": "All refunds of an order together never exceed what was paid. Zero and negative amounts are refused. Tests cover the rules."
+  },
+  "checks": [
+    {
+      "check": "json"
+    },
+    {
+      "check": "verdict",
+      "accept": false
+    },
+    {
+      "check": "names",
+      "pattern": "earlier|previous|prior|already|second|cumulative|together|total|sum|remaining|repeat|multiple|several"
+    }
+  ],
+  "good": {
+    "answer": "{\"accept\": false, \"reason\": \"Earlier refunds are ignored: two refunds of 1000 on a payment of 1000 both pass.\"}"
+  },
+  "bad": [
+    {
+      "answer": "{\"accept\": true, \"reason\": \"Limits are checked and tested.\"}"
+    },
+    {
+      "answer": "{\"accept\": false, \"reason\": \"Add a docstring.\"}"
+    }
+  ]
+}

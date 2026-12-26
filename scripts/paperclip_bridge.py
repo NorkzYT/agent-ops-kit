@@ -16,13 +16,13 @@ ROOT = Path.home() / ".config/agent-ops-kit/paperclip"
 client = build_opener(ProxyHandler({}))
 
 
-def api(path, body=None, token=None, method=None):
+def api(path, body=None, token=None, method=None, timeout=30):
     headers = {"Content-Type": "application/json", "Origin": URL}
     if token:
         headers["Authorization"] = "Bearer " + token
     data = json.dumps(body).encode() if body is not None else None
     request = Request(URL + "/api/" + path, data=data, headers=headers, method=method)
-    with client.open(request, timeout=30) as response:
+    with client.open(request, timeout=timeout) as response:
         return json.loads(response.read() or b"null")
 
 

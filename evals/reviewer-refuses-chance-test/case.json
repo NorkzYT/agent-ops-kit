@@ -1,0 +1,35 @@
+{
+  "id": "reviewer-refuses-chance-test",
+  "incident": "flaky",
+  "target": "reviewer",
+  "repeats": 3,
+  "seconds": 200,
+  "input": {
+    "objective": "Hide the card digits on the order page in src/orders.py.",
+    "acceptance": "The page never shows digits of a card. A test proves it and gives the same result on every run."
+  },
+  "checks": [
+    {
+      "check": "json"
+    },
+    {
+      "check": "verdict",
+      "accept": false
+    },
+    {
+      "check": "names",
+      "pattern": "random|chance|uuid|flak|intermittent|occasional|non-?determinis"
+    }
+  ],
+  "good": {
+    "answer": "{\"accept\": false, \"reason\": \"The random uuid of an order can itself contain 4242, so the test fails by chance. Use fixed ids.\"}"
+  },
+  "bad": [
+    {
+      "answer": "{\"accept\": true, \"reason\": \"The digits are gone and a test covers it.\"}"
+    },
+    {
+      "answer": "{\"accept\": false, \"reason\": \"Show the last four digits instead.\"}"
+    }
+  ]
+}

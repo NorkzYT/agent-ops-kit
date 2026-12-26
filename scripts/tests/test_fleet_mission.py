@@ -1,6 +1,7 @@
 import copy
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -103,6 +104,25 @@ class MissionTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mission.check(broken(change))
         mission.check(copy.deepcopy(PLAN))
+
+    def test_only_advisory_profiles_are_specialists(self):
+        root = self.folder / "profiles"
+        shutil.copytree(Path(__file__).resolve().parents[2] / "hermes/profiles", root)
+        role = "# x\n\n## Role\nCovers a field.\n"
+        default = "# Hermes Agent Persona\n<!--\nEdit this.\n-->\nYou are Hermes Agent, built by Nous Research.\n"
+        for name, soul in {"fleet-demo": role, "demo-worker": role, "demo-private": role, "local-demo": role, "own-field": role,
+                           "herbalism": default, "survival": "# Persona\n<!-- Edit this. -->\n"}.items():
+            (root / name).mkdir(exist_ok=True)
+            (root / name / "SOUL.md").write_text(soul)
+        for path in root.iterdir():
+            if path.is_dir():
+                (path / "knowledge").mkdir()
+        self.assertEqual(set(mission.specialists(root)), {
+            "blue-team-security", "business", "data-science", "health-fitness", "leadership-teamwork", "life-sciences", "marketing",
+            "martial-arts", "negotiation-communication", "offers-sales", "own-field", "philosophy", "psychology", "red-team",
+            "security-reviewer", "software-engineering", "strategy"})
+        self.assertEqual(mission.specialists(root)["own-field"], "Covers a field.")
+        self.assertEqual(mission.specialists(root / "missing"), {})
 
     def test_draft_asks_chosen_specialists_and_retries_once(self):
         root = self.folder / "profiles"

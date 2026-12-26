@@ -1,0 +1,105 @@
+import contextlib
+import io
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import kit_protected as kit
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+class Protected(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        item = patch.object(kit, "ROOT", self.root)
+        item.start()
+        self.addCleanup(item.stop)
+        self.git("init", "-q", "-b", "main")
+        for name in ("evals/one/case.json", "scripts/fleet_review.py", "scripts/other.py", "docs/a.md"):
+            self.write(name, "".join(f"{name} line {n}\n" for n in range(30)))
+        self.commit("first")
+        self.git("switch", "-qc", "work")
+
+    def git(self, *args):
+        who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+        subprocess.run(["git", *who, *args], cwd=self.root, check=True, capture_output=True)
+
+    def write(self, name, body):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+
+    def commit(self, message="change"):
+        self.git("add", "-A")
+        self.git("commit", "-qm", message)
+
+    def check(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = kit.main(["main", *args])
+        return code, out.getvalue()
+
+    def test_ordinary_change(self):
+        self.write("docs/a.md", "new")
+        self.write("scripts/evals.py", "new")
+        self.commit()
+        self.assertEqual(self.check("--strict"), (0, "No protected file changes.\n"))
+
+    def test_a_protected_change_is_named_and_fails_only_when_strict(self):
+        self.write("evals/one/case.json", "easier")
+        self.write(".github/workflows/ci.yml", "new")
+        self.commit()
+        code, text = self.check()
+        self.assertEqual(code, 0)
+        self.assertEqual(text, "protected  .github/workflows/ci.yml\nprotected  evals/one/case.json\n"
+                               "owner must read: 2 protected files change\n")
+        self.assertEqual(self.check("--strict")[0], 1)
+
+    def test_a_deleted_file_counts(self):
+        (self.root / "scripts/fleet_review.py").unlink()
+        self.commit()
+        self.assertIn("protected  scripts/fleet_review.py", self.check("--strict")[1])
+
+    def test_a_file_renamed_away_or_into_place_counts(self):
+        self.git("mv", "scripts/fleet_review.py", "scripts/review_old.py")
+        self.commit()
+        code, text = self.check("--strict")
+        self.assertEqual((code, text.splitlines()[0]), (1, "protected  scripts/fleet_review.py"))
+        self.git("mv", "scripts/other.py", "scripts/fleet_guard.py")
+        self.commit()
+        self.assertIn("protected  scripts/fleet_guard.py", self.check("--strict")[1])
+
+    def test_changes_on_main_after_the_start_do_not_count(self):
+        self.write("docs/a.md", "new")
+        self.commit()
+        self.git("switch", "-q", "main")
+        self.write("scripts/fleet_review.py", "newer")
+        self.commit()
+        self.git("switch", "-q", "work")
+        self.assertEqual(self.check("--strict")[0], 0)
+
+    def test_an_unknown_base_is_an_error_and_not_a_pass(self):
+        with self.assertRaises(ValueError):
+            kit.main(["missing"])
+        result = subprocess.run([sys.executable, "-B", str(REPO / "scripts/kit_protected.py"), "no-such-ref"], capture_output=True)
+        self.assertEqual(result.returncode, 2)
+
+    def test_the_list_covers_what_the_loop_must_never_change(self):
+        for path in ("evals/x/case.json", "scripts/kit_eval.py", "scripts/kit_incidents.py", "scripts/kit_protected.py",
+                     "scripts/fleet_handoff.py", "scripts/fleet_company.py", "scripts/claude_guard.py", "scripts/fleet_guard.py",
+                     "scripts/git-hooks/commit-msg-no-coauthors.sh", "scripts/fleet_session.py", "scripts/fleet_coder.py",
+                     "scripts/fleet_opus.py", "scripts/fleet_review.py",
+                     "scripts/fleet_supervisor.py", "scripts/fleet_quota.py", "hermes/SOUL.md", "AGENTS.md",
+                     "examples/orca-fleet/company/DECIDE.md", ".github/workflows/ci.yml", "scripts/fleet.py"):
+            self.assertEqual(kit.protected([path]), [path])
+
+
+if __name__ == "__main__":
+    unittest.main()

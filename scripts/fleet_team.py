@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 import fleet
 import fleet_ci
+import fleet_handoff as handoff
 import fleet_supervisor as supervisor
 
 ROLES = ("engineering", "business", "marketing")
@@ -66,10 +67,11 @@ def check(folder, role, reserve=False):
             inbox[alert.name] = hashlib.sha256(alert.read_bytes()).hexdigest()
         waiting = folder / "approvals.json"
         if role == "engineering" and waiting.exists():
-            open_changes = {k: v["digest"] for k, v in json.loads(waiting.read_text()).items()
-                            if v.get("approved") != v["digest"]}
+            open_changes = {k: v["digest"] for k, v in handoff.waiting(folder, state["tasks"]).items()}
             if open_changes:
                 inbox[waiting.name] = hashlib.sha256(json.dumps(open_changes, sort_keys=True).encode()).hexdigest()
+            for note in filter(None, handoff.unsigned(folder, state["tasks"]).values()):
+                inbox[note] = hashlib.sha256(note.encode()).hexdigest()  # its name holds the digest, so it is news once
         broken = fleet_ci.alert(folder) if role == "engineering" else None
         if broken:
             inbox["ci-status.json"] = broken
@@ -77,7 +79,10 @@ def check(folder, role, reserve=False):
         if team.get("paperclip") is True and board.exists():
             group = json.loads(board.read_text())["managers"][role]
             inbox[board.name] = hashlib.sha256(json.dumps(group, sort_keys=True).encode()).hexdigest()
-        changed = [key for key in inbox if inbox[key] != history.get("inbox", {}).get(key)]
+        inbox = {key: fleet.CHECKSUM + digest for key, digest in inbox.items()}
+        # Records from before the mark hold the bare value, which is the same content.
+        seen = history.get("inbox", {})
+        changed = [key for key in inbox if seen.get(key) not in (inbox[key], inbox[key].removeprefix(fleet.CHECKSUM))]
         # Deliver completed staging receipts once, including recovery failures.
         receipt = folder / "candidate.json"
         candidate = None

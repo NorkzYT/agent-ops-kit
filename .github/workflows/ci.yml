@@ -33,6 +33,22 @@ jobs:
       - run: bash scripts/test_kit_update.sh
       - run: python3 -m unittest discover -s scripts/tests -p test_on_demand.py
 
+  kit-improvement:
+    name: Eval cases, incident collector and owner-only files (no model calls)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: python3 -m unittest discover -s scripts/tests -p 'test_kit_*.py' -v
+      - name: Name the files that only the owner may change
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          set -o pipefail
+          python3 scripts/kit_protected.py "$BASE" | tee -a "$GITHUB_STEP_SUMMARY"
+
   stack:
     name: Stack config (compose, Hermes templates, JSON)
     runs-on: ubuntu-latest
@@ -55,11 +71,13 @@ jobs:
       - name: stack-init renders config offline and generates the proxy key
         run: |
           rm -f .env; CLAUDE_MAX_PROXY_REPO=file:///nonexistent bash scripts/stack-init.sh || true
-          test -f data/cliproxyapi/config.yaml && ! grep -q __CLIPROXY_API_KEY__ data/cliproxyapi/config.yaml
+          test -f data/cliproxyapi/config.yaml
+          if grep -q __CLIPROXY_API_KEY__ data/cliproxyapi/config.yaml; then exit 1; fi
           grep -qE '^CLAUDE_MAX_PROXY_API_KEY=.+' .env
       - name: vendored proxy sync degrades to the vendored copy offline
         run: |
-          test -f vendor/claude-max-api-proxy/UPSTREAM && ! test -e vendor/claude-max-api-proxy/.git
+          test -f vendor/claude-max-api-proxy/UPSTREAM
+          if test -e vendor/claude-max-api-proxy/.git; then exit 1; fi
           out="$(CLAUDE_MAX_PROXY_REPO=https://127.0.0.1:9/gone.git bash scripts/claude-max-proxy/sync-upstream.sh --check)"
           echo "$out"; grep -q 'using the vendored copy' <<<"$out"
           out="$(CLAUDE_MAX_PROXY_REPO=https://127.0.0.1:9/gone.git bash scripts/claude-max-proxy/sync-upstream.sh)"
@@ -67,15 +85,19 @@ jobs:
           git diff --quiet -- vendor/
       - name: claude-max-proxy unit and proxy.env render offline
         run: |
-          export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME"
+          export HOME="$RUNNER_TEMP/home"; export XDG_CONFIG_HOME="$HOME/.config"; mkdir -p "$HOME"
           sed -i "s#^REPOS_DIR=.*#REPOS_DIR=$RUNNER_TEMP/repos#" .env
           bash scripts/claude-max-proxy/install.sh --render-only
           unit="$HOME/.config/systemd/user/claude-max-proxy.service"
-          test -f "$unit" && ! grep -q '__[A-Z_]*__' "$unit"
-          grep -q '^CPUQuota=400%$' "$unit" && grep -q '^MemoryMax=12G$' "$unit"
-          test -f data/claude-max-proxy/proxy.env && grep -q '^CLAUDE_PROXY_MAX_CONCURRENT_REQUESTS=3$' data/claude-max-proxy/proxy.env
+          # One check per line: bash -e does not stop at a failed "a && b" or "! a".
+          if grep '__[A-Z_]*__' "$unit"; then exit 1; fi
+          grep -q '^CPUQuota=400%$' "$unit"
+          grep -q '^MemoryMax=12G$' "$unit"
+          grep -q '^CLAUDE_PROXY_MAX_CONCURRENT_REQUESTS=3$' data/claude-max-proxy/proxy.env
           grep -q '^HOST=127.0.0.1$' data/claude-max-proxy/proxy.env
           grep -qE '^CLAUDE_MAX_PROXY_API_KEY=.+' data/claude-max-proxy/proxy.env
+          grep -q '^CLAUDE_HERMES_BRIDGE_PORT=3458$' data/claude-max-proxy/fleet.env
+          grep -q 'fleet.env$' "$HOME/.config/systemd/user/claude-hermes-bridge-fleet.service"
 
   claude-max-proxy:
     name: claude-max-proxy builds and tests from the vendored sources
@@ -172,7 +194,19 @@ jobs:
       - run: python3 -m unittest discover -s scripts/tests -p 'test_orca*.py' -v
       - run: python3 -m unittest discover -s scripts/tests -p 'test_notion_*.py' -v
       - run: python3 -m unittest discover -s scripts/tests -p 'test_fleet*.py' -v
+      - name: Fleet sandbox with the real bwrap
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap apparmor-profiles
+          # Ubuntu 24.04 ships the profile as an extra. Later versions may not, and the test below decides.
+          extra=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          if test -f "$extra"; then
+            sudo install -m 0644 "$extra" /etc/apparmor.d/
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          fi
+          REQUIRE_SANDBOX=1 python3 -m unittest discover -s scripts/tests -p 'test_fleet_session.py' -k Sandbox -v
+      - run: python3 -m unittest discover -s scripts/tests -p 'test_profile_fallbacks.py' -v
       - run: python3 -m unittest discover -s scripts/tests -p 'test_work_push.py' -v
+      - run: python3 -m unittest discover -s scripts/tests -p 'test_company_backup.py' -v
       - run: python3 -m unittest discover -s scripts/tests -p 'test_build_runners.py' -v
       - run: python3 -m unittest discover -s scripts/tests -p 'test_kanban_workflow.py' -k BuildQueue -v
       - run: python3 -m unittest discover -s scripts/tests -p 'test_model_catalog.py' -v

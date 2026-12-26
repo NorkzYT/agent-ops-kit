@@ -551,6 +551,10 @@ on a 503/timeout/connection failure (after its retries), and immediately on a
   (`qwen3.8:27b`) → Ollama fallback (`qwen3.6:27b`) (`fallback_providers`)
 - Delegation: claude-max-proxy → Ollama agent → Ollama fallback
   (`delegation.fallback_providers`)
+- Advisory profiles: CLIProxyAPI → Ollama agent → Ollama fallback. They leave
+  claude-max-proxy out, because it brings its own shell. `make hermes-profile`
+  does this for new profiles, and `make profile-fallbacks` (`APPLY=1` writes, with a
+  copy of each file) for existing ones. `coder` keeps the full chain.
 
 Hermes 0.21.2 keeps two entries on one `base_url` when their models differ.
 It drops only an exact (provider, model, base_url) duplicate, and skips an

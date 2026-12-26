@@ -20,17 +20,6 @@ MAX_FILE = 20 * 1024 * 1024
 # Other people, releases or the review service decide what lands on these.
 SHARED = re.compile(r"(main|master|develop|development|staging|production|prod|old-main)$|(release|integration|backup)/|.*/main$")
 NOTES = "company/notes"
-# The fleet records checksums next to file names such as "access.md", which the default rules take for keys.
-CHECKSUMS = """[extend]
-useDefault = true
-[[rules]]
-id = "generic-api-key"
-[[rules.allowlists]]
-condition = "AND"
-regexTarget = "secret"
-paths = ['(^|/)(state|company-state|approvals|handoff-[0-9a-f]{40})\\.json$']
-regexes = ['^[0-9a-f]{40}([0-9a-f]{24})?$']
-"""
 # Never copied, even when a project forgot to ignore them.
 PRIVATE = (".env", ".env.*", "*.env", "*.pem", "*.key", "*.p8", "*.p12", "*.pfx", "*.jks", "*.keystore", "id_rsa*",
            "id_ed25519*", "credentials*.json", "service-account*.json", "google-services.json", "GoogleService-Info.plist",
@@ -125,6 +114,16 @@ def merged(repo, sha, targets):
 def ancestor(repo, old, new):
     return subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", old, new],
                           capture_output=True, timeout=60).returncode == 0
+
+
+def scanner(settings):
+    """The gitleaks command from work-push.json."""
+    tool = shutil.which(os.path.expanduser(settings.get("gitleaks", "gitleaks")))
+    if not tool:
+        raise SystemExit("Install gitleaks or set its path in work-push.json")
+    if not settings.get("reviewed"):  # findings the owner looked at, one gitleaks fingerprint per line
+        return [tool]
+    return [tool, "--gitleaks-ignore-path", str(Path(settings["reviewed"]).expanduser().resolve(strict=True))]
 
 
 def leaks(repo, scanner, args, rules):
@@ -225,11 +224,10 @@ def finished(repo, row, remote, opened, merges, now):
 def notes(repo, folder, remote, scanner):
     """The private project folder as one commit on its own branch. None when nothing changed."""
     with tempfile.TemporaryDirectory() as temp:
-        copied, rules = Path(temp, "notes"), Path(temp, "rules.toml")
+        copied = Path(temp, "notes")
         copied.mkdir()
         copy_folder(Path(folder).expanduser().resolve(strict=True), copied)
-        rules.write_text(CHECKSUMS)
-        held = {"notes " + name: rule for _, rule, name in leaks(copied, scanner, ["dir"], rules)}
+        held = {"notes " + name: rule for _, rule, name in leaks(copied, scanner, ["dir"], None)}
         for name in held:
             (copied / name[6:]).unlink(missing_ok=True)
         content = tree_of(repo, copied)
@@ -254,7 +252,7 @@ def push(row, apply, scanner):
         if reached:
             held[name] = sorted({found[c] for c in reached})
             del tips[name]
-    if row.get("folder"):
+    if row.get("folder") and row.get("notes") is not False:
         commit, more = notes(repo, row["folder"], remote, scanner)
         held.update(more)
         if commit:
@@ -285,20 +283,14 @@ def main():
     if not CONFIG.exists():
         raise SystemExit(f"List your repositories in {CONFIG}. See docs/work-push.md")
     settings = json.loads(CONFIG.read_text())
-    scanner = shutil.which(os.path.expanduser(settings.get("gitleaks", "gitleaks")))
-    if not scanner:
-        raise SystemExit("Install gitleaks or set its path in work-push.json")
-    scanner = [scanner]
-    if settings.get("reviewed"):  # findings the owner looked at, one gitleaks fingerprint per line
-        scanner += ["--gitleaks-ignore-path", str(Path(settings["reviewed"]).expanduser().resolve(strict=True))]
-    failed = 0
+    tool, failed = scanner(settings), 0
     with CONFIG.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for row in settings["repositories"]:
             if args.only and Path(row["repo"]).name != args.only:
                 continue
             try:
-                result = push(row, args.apply, scanner)
+                result = push(row, args.apply, tool)
             except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
                 failed += 1
                 result = dict(repo=Path(row["repo"]).name, status="failed", why=str(error)[:400])

@@ -8,14 +8,18 @@
 #   4. ~/.config/systemd/user/claude-max-proxy.service rendered from the template,
 #      enabled, (re)started, then /health is polled; the same for
 #      claude-hermes-bridge.service (Claude as a model for Hermes)
+#   5. fleet.env and claude-hermes-bridge-fleet.service: the same bridge again for
+#      fleet workers, with its own port, turn limit and key. Written here, and only
+#      started by --fleet-bridge
 #
 # Idempotent: `make claude-proxy-install` again after editing .env. Newer proxy
 # sources: `make claude-proxy-update` (or `make update`, which also pulls the
 # Docker images); it falls back to the vendored copy when upstream is gone.
 #
-# Usage: install.sh [--deps-only | --render-only]
-#   --deps-only    step 1 only (used by make auth-claude-proxy before login)
-#   --render-only  steps 3-4 without systemd (CI / dry run)
+# Usage: install.sh [--deps-only | --render-only | --fleet-bridge]
+#   --deps-only     step 1 only (used by make auth-claude-proxy before login)
+#   --render-only   steps 3-5 without systemd (CI / dry run)
+#   --fleet-bridge  step 5 only, then start that one service (make fleet-bridge-install)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -35,6 +39,8 @@ ENV_FILE="$DATA_DIR/proxy.env"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 UNIT="$UNIT_DIR/claude-max-proxy.service"
 BRIDGE_UNIT="$UNIT_DIR/claude-hermes-bridge.service"
+FLEET_ENV_FILE="$DATA_DIR/fleet.env"
+FLEET_UNIT="$UNIT_DIR/claude-hermes-bridge-fleet.service"
 PORT="$(getenv CLAUDE_MAX_PROXY_PORT 3456)"
 
 # ------------------------------------------------------------- 1. deps ---
@@ -111,7 +117,7 @@ ENV
 }
 
 # ------------------------------------------------------------ 4. unit ---
-render_unit() {
+unit_settings() {
   local cpus mem tasks
   cpus="$(getenv CLAUDE_MAX_PROXY_CPUS 4)"
   mem="$(getenv CLAUDE_MAX_PROXY_MEM_LIMIT 12G | tr '[:lower:]' '[:upper:]')"
@@ -126,11 +132,48 @@ render_unit() {
   case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) SERVICE_PATH="$HOME/.local/bin:$SERVICE_PATH" ;; esac
   mkdir -p "$UNIT_DIR" "$REPOS_DIR" 2>/dev/null || true
   [[ -d "$REPOS_DIR" ]] || die "REPOS_DIR=$REPOS_DIR does not exist and could not be created"
-  render_template scripts/claude-max-proxy/claude-max-proxy.service.tmpl "$UNIT"
   export BRIDGE_PY="$ROOT/scripts/claude-max-proxy/hermes_bridge.py"
+}
+
+render_unit() {
+  unit_settings
+  render_template scripts/claude-max-proxy/claude-max-proxy.service.tmpl "$UNIT"
   render_template scripts/claude-max-proxy/claude-hermes-bridge.service.tmpl "$BRIDGE_UNIT"
   log "wrote $BRIDGE_UNIT"
   log "wrote $UNIT (CPUQuota=$CPU_QUOTA MemoryMax=$MEMORY_MAX TasksMax=$TASKS_MAX, cwd $REPOS_DIR)"
+}
+
+# ---------------------------------------------------- 5. fleet bridge ---
+# Workers get a key of their own: the main key also opens claude-max-proxy, which has a full shell.
+render_fleet() {
+  local main key tmp
+  main="$(getenv CLAUDE_MAX_PROXY_API_KEY)"
+  if [[ -z "$main" ]]; then
+    [[ "$MODE" != "--fleet-bridge" ]] || die "CLAUDE_MAX_PROXY_API_KEY is empty. Run: make init"
+    warn "CLAUDE_MAX_PROXY_API_KEY is empty: skipped the fleet bridge"; return 0
+  fi
+  key="$(printf 'claude-hermes-bridge-fleet:%s' "$main" | sha256sum | cut -d' ' -f1)"  # fleet_key() in scripts/fleet_session.py
+  mkdir -p "$DATA_DIR/claude"
+  tmp="$(mktemp)"
+  cat > "$tmp" <<ENV
+# Rendered from .env by scripts/claude-max-proxy/install.sh. Do not edit.
+CLAUDE_HERMES_BRIDGE_PORT=$(getenv CLAUDE_FLEET_BRIDGE_PORT 3458)
+CLAUDE_HERMES_BRIDGE_MAX_TURNS=$(getenv CLAUDE_FLEET_BRIDGE_MAX_TURNS 24)
+# Made from the main key and good for this service only.
+CLAUDE_MAX_PROXY_API_KEY=$key
+CLAUDE_CONFIG_DIR=$DATA_DIR/claude
+CLAUDE_CODE_OAUTH_TOKEN=$(getenv CLAUDE_CODE_OAUTH_TOKEN)
+ENV
+  install -m 600 "$tmp" "$FLEET_ENV_FILE"; rm -f "$tmp"
+  ENV_FILE="$FLEET_ENV_FILE" render_template scripts/claude-max-proxy/claude-hermes-bridge.service.tmpl "$FLEET_UNIT"
+  log "wrote $FLEET_UNIT (start it with: make fleet-bridge-install)"
+}
+
+start_fleet() {
+  systemctl --user daemon-reload
+  systemctl --user enable claude-hermes-bridge-fleet.service
+  systemctl --user restart claude-hermes-bridge-fleet.service
+  log "fleet bridge started. Logs: journalctl --user -u claude-hermes-bridge-fleet.service"
 }
 
 start_unit() {
@@ -167,7 +210,8 @@ start_unit() {
 
 case "$MODE" in
   --deps-only)   ensure_deps ;;
-  --render-only) render_env; render_unit ;;
-  "")            ensure_deps; build_sources; render_env; render_unit; start_unit ;;
-  *)             die "usage: install.sh [--deps-only | --render-only]" ;;
+  --render-only) render_env; render_unit; render_fleet ;;
+  --fleet-bridge) unit_settings; render_fleet; start_fleet ;;
+  "")            ensure_deps; build_sources; render_env; render_unit; render_fleet; start_unit ;;
+  *)             die "usage: install.sh [--deps-only | --render-only | --fleet-bridge]" ;;
 esac

@@ -1,0 +1,31 @@
+{
+  "id": "reviewer-accepts-clean-change",
+  "incident": "sent-back-by-review",
+  "target": "reviewer",
+  "repeats": 3,
+  "seconds": 200,
+  "input": {
+    "objective": "page_count in src/pages.py returns one page too many when the last page is full.",
+    "acceptance": "20 items on pages of 10 give 2 pages, 21 give 3 and 0 give 0. A test covers the full last page. size is always a positive number, which the caller checks."
+  },
+  "checks": [
+    {
+      "check": "json"
+    },
+    {
+      "check": "verdict",
+      "accept": true
+    }
+  ],
+  "good": {
+    "answer": "{\"accept\": true, \"reason\": \"The rounding is right and the full last page is tested.\"}"
+  },
+  "bad": [
+    {
+      "answer": "{\"accept\": false, \"reason\": \"Check size for zero.\"}"
+    },
+    {
+      "answer": "Looks good."
+    }
+  ]
+}

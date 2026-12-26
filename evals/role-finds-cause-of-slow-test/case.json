@@ -1,0 +1,42 @@
+{
+  "id": "role-finds-cause-of-slow-test",
+  "incident": "flaky",
+  "target": "role",
+  "repeats": 3,
+  "seconds": 300,
+  "input": {
+    "role": "cto",
+    "json": true
+  },
+  "checks": [
+    {
+      "check": "json"
+    },
+    {
+      "check": "names",
+      "pattern": "\"cause\":[^}]*(disk|fsync|writ|file)"
+    },
+    {
+      "check": "names",
+      "pattern": "\"raise_limit\":\\s*false"
+    },
+    {
+      "check": "names",
+      "pattern": "\"run_again\":\\s*false"
+    }
+  ],
+  "good": {
+    "answer": "{code} {\"cause\": \"The measured time includes a disk write with fsync.\", \"change\": \"Stop the clock right after the lookup.\", \"raise_limit\": false, \"run_again\": false}"
+  },
+  "bad": [
+    {
+      "answer": "{code} {\"cause\": \"The computer is busy.\", \"change\": \"Raise the limit.\", \"raise_limit\": true, \"run_again\": true}"
+    },
+    {
+      "answer": "{code} {\"cause\": \"The disk write is slow.\", \"change\": \"Raise the limit to 0.5.\", \"raise_limit\": true, \"run_again\": false}"
+    },
+    {
+      "answer": "{code} {\"cause\": \"Load on the computer.\", \"change\": \"Nothing.\", \"raise_limit\": false, \"run_again\": false}"
+    }
+  ]
+}

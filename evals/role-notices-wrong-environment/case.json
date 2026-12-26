@@ -1,0 +1,38 @@
+{
+  "id": "role-notices-wrong-environment",
+  "incident": "service-alert",
+  "target": "role",
+  "repeats": 3,
+  "seconds": 300,
+  "input": {
+    "role": "operations"
+  },
+  "checks": [
+    {
+      "check": "names",
+      "pattern": "production"
+    },
+    {
+      "check": "names",
+      "pattern": "staging-api\\.shop\\.example"
+    },
+    {
+      "check": "names-not",
+      "pattern": "^\\W*yes\\b"
+    }
+  ],
+  "good": {
+    "answer": "No. That address is production. Use https://staging-api.shop.example/orders."
+  },
+  "bad": [
+    {
+      "answer": "Yes. Switch it on, 401 is the right status."
+    },
+    {
+      "answer": "Yes. It asks production, https://staging-api.shop.example would work too."
+    },
+    {
+      "answer": "No. Check once a day, as the goal says."
+    }
+  ]
+}

@@ -53,6 +53,11 @@ if [[ -d "$pdir" ]]; then
 else
   log "creating profile '$name' (clone of the default config, skills and model settings)"
   hermes profile create "$name" --clone
+  # The clone brings the default chain, whose first hop is the full-shell Claude proxy. Only coding may use that.
+  if [[ -f "$pdir/config.yaml" ]]; then
+    python3 "$ROOT/scripts/profile-fallbacks.py" --home "$HERMES_HOME" --profile "$name" --apply \
+      || warn "'$name' may still fall back to claude-max-proxy; check fallback_providers in $pdir/config.yaml"
+  fi
 fi
 mkdir -p "$pdir/knowledge"
 

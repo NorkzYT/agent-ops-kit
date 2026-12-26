@@ -232,6 +232,28 @@ blocked with the reason and then ready to retry. Never discard a worktree
 just to release its slot. Keep one release owner. Verify the exact revision
 on staging before closing any task whose criteria require deployment.
 
+Take a queued task back with a reason. It becomes blocked and nothing restarts it.
+Return it to ready with fleet-update. Withdraw the tasks that depend on it first.
+When another finished task did the work of a blocked one, supersede it. It is then
+done with the evidence of its replacement, and its dependents can start.
+`revision` is optional.
+
+```bash
+printf '%s\n' '{"id":"ui-2","reason":"The new list replaces it"}' | make fleet-withdraw
+printf '%s\n' '{"id":"ui-3","by":"ui-1","revision":"<full commit ID>"}' | make fleet-supersede
+```
+
+When you find a fault in a task in review, or a blocked task has used its automatic repair,
+send it back. It becomes ready, and its next worker gets your reason and can read the previous
+checkout. An approval ends with this, even if the worker hands in the same change again.
+
+```bash
+echo "The empty list still fails on a phone" | make fleet-send-back ID=ui-4
+```
+
+It refuses during a pass of the handoff service, which can take as long as your checks, and
+while the task is in `handoff-pending.json`. Try again after the pass.
+
 ## 4. Connect alerts through n8n
 
 Start with a test workflow per source and project. Authenticate incoming
@@ -398,13 +420,22 @@ daily allowance stops the sequence. Review the task's logs and actual diff
 before retrying. The manager should diagnose remaining blockers and separate
 independent fixes into smaller tasks. No prior blocked tasks are reopened.
 
-For an explicitly authorized Opus subscription, the optional
-`scripts/fleet_opus.py` adapter runs Claude Code directly. Install a private
-copy as `opus-worker` beside the trusted project config only after approval.
-Set the absolute `hermes` path to that copy, model to `opus`, effort to
-`medium` and both numeric budgets explicitly. The launcher checks the
+A number `"compute_dollars"` in `config.json` tells the worker how much compute
+the task is worth. It is a sentence in the prompt and not a limit.
+
+For an explicitly authorized Opus subscription, install a private copy of
+`scripts/fleet_opus.py` as `opus-worker` beside the trusted project config, only
+after approval. Set the absolute `hermes` path to that copy, model to `opus`,
+effort to `medium` and both numeric budgets explicitly. The launcher checks the
 repository, isolated fleet branch and arguments. The provider receives source
 and tool context. Exclude secrets, customer information and private sessions.
+
+`"runner"` in the project's `config.json` picks what the launcher starts:
+
+| Value | What runs |
+|---|---|
+| `"claude"`, or no key | Claude Code directly, with its own tools and the allow list below |
+| `"hermes"` | Hermes as the software-engineering profile on Claude Opus, in a sandbox and behind a command guard ([setup](#run-coding-workers-as-hermes-sessions)) |
 
 To let workers run JavaScript tests, add `worker-tests.json` beside the copy. The
 launcher then links the main checkout's `node_modules` into each worktree and
@@ -416,6 +447,78 @@ allows only the listed commands. Workspace packages resolve to the worktree.
 
 Put no space before `:*`, or the command is refused. Queue one small task first
 and read its log: a refused command is listed there.
+
+### Run coding workers as Hermes sessions
+
+A worker gets a fresh session in the locked home `~/.local/share/agent-ops-kit/fleet-coder`:
+the software-engineering rules and books, Claude Opus through a bridge of its
+own, no fallback, memory, MCP servers, plugins or helpers. `bwrap` shows it a
+read-only computer without your home folder and mounted drives. A hook asks
+`scripts/fleet_guard.py` before every tool call. Without the sandbox, the hook or
+an unchanged guard, no worker starts.
+
+**Allow the sandbox.** Ubuntu 24.04 blocks `bwrap` for normal users. Test it:
+
+```bash
+bwrap --ro-bind / / --unshare-pid --proc /proc true && echo works
+```
+
+On `setting up uid map: Permission denied`, load the profile Ubuntu ships for it:
+
+```bash
+cd "$(mktemp -d)" && apt-get download apparmor-profiles && dpkg-deb -x ./*.deb .
+sudo install -m 0644 usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
+Do not install the whole package: it also switches on profiles for unrelated
+services. To undo it, run `sudo apparmor_parser -R` on the same file and delete it.
+
+It applies to every program that uses `bwrap`, so try your Flatpak apps once after it.
+
+**Prepare the computer once.** Repeat `fleet-coder` after each kit or Hermes update.
+
+```bash
+make fleet-bridge-install       # port 3458, 24 turns; your own chats keep port 3457
+make fleet-coder                # preview
+make fleet-coder APPLY=1
+```
+
+**Switch one project.** Replace the launcher copy, then add two keys to `config.json`:
+
+```bash
+folder="$HOME/.config/agent-ops-kit/fleet/sample"
+install -m 700 scripts/fleet_opus.py "$folder/opus-worker"
+```
+
+```json
+{"runner": "hermes", "cache_folders": ["/home/me/.cache/go-build"]}
+```
+
+`cache_folders` are existing folders below `~/.cache` that tests may write. The
+workers get a cache of their own in that place, kept in `fleet-coder/caches/`, so
+the first run builds everything once. Your home folder and the folder around the repository are hidden. The
+sandbox shows the repository, `~/go`, `~/.local/bin`, `~/.local/share/fnm`, and
+what `worker-tests.json` names: folders as `Read(//path/**)` and programs as
+`Bash(/path/program:*)`. Add a `Read` entry for any other tool folder. Queue one
+small task and read its log before you leave it alone.
+
+**Go back.** Set `"runner": "claude"`. The next worker runs as before.
+
+Every session stays in `fleet-coder/runs/<time>-<task>-<process>/` for 30 days.
+`fleet-coder/refusals.jsonl` has one line per refused call.
+
+Limits to know:
+
+- The network and the Docker socket stay open, because test suites start throwaway
+  databases. Whoever can use Docker can become root. The sandbox stops mistakes and
+  simple theft, not a determined attacker who gets code into a test.
+- Test code can read the worker's bridge key. That key opens only port 3458.
+- Workers share their cache, so one worker can spoil the tests of the next. The
+  tests before a merge do not read it.
+- Workers cannot commit. The handoff service collects their files.
+- Hermes only asks the model to finish when 80% of the time is used. The hard stop
+  is the launcher's own time limit.
 
 ### Optional manager handoffs
 
@@ -604,9 +707,14 @@ Provide three reviewed operator adapters in the same folder. Give them mode 0700
 
 - `review-patch` reads a JSON assignment and diff on stdin and emits JSON with
   boolean `accept` and a nonempty `reason`. Optional `context` in the policy maps
-  task IDs to approved base file paths. The example below sends that content
-  through the local subscription proxies to Opus and on quota HTTP 402 or
-  429 to Sol. Only install it where both cloud providers are authorized.
+  task IDs to approved base file paths. The example below asks the
+  software-engineering profile on Opus in a fresh locked session that can read its
+  books and nothing else. It needs the sandbox, bridge and home from
+  [this setup](#run-coding-workers-as-hermes-sessions). A busy bridge or an
+  unclear answer is an error, and the change is not accepted. To ask GPT when the
+  Claude limit is reached, add `review.json` with `{"after_quota": "gpt-6.2-sol"}`,
+  only where both cloud providers are authorized. Keep the previous
+  `review-patch` under another name to go back.
 - `check-patch` reads a JSON list of task IDs and runs focused tests against
   the staged integration tree. Require a nonzero exit on failure.
 - `publish.py` must check the verified candidate, repository and permitted draft
@@ -623,7 +731,7 @@ tail "$folder/handoff.log"
 
 The timer checks three minutes after each run. It preserves worker checkouts,
 blocks unsupported patches, holds the lower priority one of two that share a file, keeps the files of a
-change that waits for the owner reserved until it merges, caches review decisions and can
+held change reserved until it merges, caches review decisions and can
 queue one repair for a rejection. It invokes the existing staging adapter,
 retries failed preparation once and closes tasks only after verified publication.
 The service then dispatches eligible tasks under the existing limits.
@@ -641,9 +749,11 @@ Edits that collide, and changes outside the allowed files, are never integrated
 and get the same single correction. To allow exact extra
 files for one task, list them in handoff.json as `"files": {"task-id": ["path"]}`.
 A listed file may sit in a hidden folder, or stay executable if it already was.
+It may also have up to 2,000,000 bytes instead of 512,000, but the patch limit stays at 120,000 bytes.
 To hold sensitive changes for yourself, add `"approval": ["migrations/"]`. A
 reviewed change under such a path waits until you run
-`make fleet-approve PROJECT=sample ID=task-id`. See [the company page](company.md#changes-that-wait-for-you).
+`make fleet-approve PROJECT=sample ID=task-id`. A company can let its chief executive
+sign these off. See [the company page](company.md#changes-that-wait-for-you).
 If your adapters prove something other than staging and publication, name it in
 `"verified": "the complete local test suites"`. The evidence then says so.
 A failing batch is searched for the change that breaks it. That change returns

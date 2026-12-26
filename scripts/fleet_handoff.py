@@ -2,6 +2,7 @@
 import argparse
 from contextlib import contextmanager
 import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -18,12 +19,14 @@ import fleet_candidate
 import fleet_ci
 from fleet import require, save, slug
 from fleet_supervisor import git, locked, verify
+import work_push as work
 
 
 class Correctable(ValueError):
     """A patch the worker can fix itself. It is still never integrated as submitted."""
 
 CHECKS = 3600  # seconds for the operator's checks, including the wait for another project's tests
+NOTE = 12000  # characters of an evidence note
 
 
 def read(path):
@@ -61,11 +64,14 @@ def snapshot(config, key, task, policy):
                 any(path.startswith(prefix) for prefix in policy["prefixes"]) and p.suffix in policy["extensions"]
                 and not any(part.startswith(".") for part in p.relative_to(tree).parts))
             if not (allowed and p.is_file()
-                    and p.resolve() == p and p.stat().st_size <= 512000
+                    and p.resolve() == p
                     and (not p.stat().st_mode & 0o111
                          or listed and run("ls-tree", base, "--", path).startswith(b"100755"))):
                 raise Correctable(f"Unsupported change: {path[:200]}. Leave it unchanged and edit only "
                                   f"{' '.join(policy['extensions'])} files under {' '.join(policy['prefixes'])}.")
+            size, limit = p.stat().st_size, 2000000 if listed else 512000
+            if size > limit:
+                raise Correctable(f"File too large: {path[:200]} has {size} bytes, the limit is {limit}.")
         run("--literal-pathspecs", "add", "--", *paths)
         start, tip, result = base, git(tree, "rev-parse", config["base"]), run("write-tree").decode().strip()
         if run("--literal-pathspecs", "diff", "--name-only", base, tip, "--", *paths):
@@ -91,7 +97,8 @@ def combine(run, base, tip, result, paths):
     return merged
 
 
-def review(folder, key, task, patch):
+def assignment(folder, key, task, patch):
+    """What a reviewer reads about one change, and the digest that names exactly that change."""
     # Context is selected by the operator, never by the worker.
     request = dict(id=key, objective=task["objective"], acceptance=task["acceptance"], diff=patch.decode())
     policy = read(folder / "handoff.json")
@@ -100,14 +107,19 @@ def review(folder, key, task, patch):
                 and Path(path).suffix in policy["extensions"], "Invalid review context")
         request.setdefault("base_files", {})[path] = git(task["worktree"], "show", task["base"] + ":" + path)
     payload = json.dumps(request, sort_keys=True).encode()
-    digest = hashlib.sha256(payload).hexdigest()
+    return payload, hashlib.sha256(payload).hexdigest()
+
+
+def review(folder, key, task, patch):
+    payload, digest = assignment(folder, key, task, patch)
     receipt = folder / "reviews" / (digest + ".json")
     receipt.parent.mkdir(mode=0o700, exist_ok=True)
     if not receipt.exists():
         reviewer = folder / "review-patch"
         require(reviewer.is_file() and not reviewer.is_symlink() and reviewer.stat().st_uid == os.getuid()
                 and reviewer.stat().st_mode & 0o777 == 0o700, "Check review adapter")
-        answer = json.loads(subprocess.check_output([reviewer], input=payload, timeout=360, cwd=folder))
+        # 600 seconds for the review itself, and the rest for its optional second route.
+        answer = json.loads(subprocess.check_output([reviewer], input=payload, timeout=780, cwd=folder))
         require(type(answer.get("accept")) is bool and isinstance(answer.get("reason"), str)
                 and answer["reason"].strip(), "Invalid review")
         save(receipt, dict(answer, digest=digest, at=int(time.time())))
@@ -118,7 +130,7 @@ def review(folder, key, task, patch):
 
 @contextmanager
 def approvals(folder):
-    """Owner approvals. They have their own short lock, so approving never waits for a running handoff."""
+    """Held changes. They have their own short lock, so approving never waits for a running handoff."""
     file = folder / "approvals.json"
     with (folder / ".approvals.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -129,22 +141,99 @@ def approvals(folder):
             save(file, rows)
 
 
+def signs(folder):
+    """Whether the chief executive signs held changes off. Only the owner switches this on."""
+    path = folder / "managers/company.json"
+    settings = read(path) if path.exists() else {}
+    # claude-max gives every role a shell of its own, and a judge reads a diff nobody trusts yet.
+    return (settings.get("enabled") is True and settings.get("approves") is True
+            and "claude-max" not in str(settings.get("provider")))
+
+
+def undecided(row, digest):
+    """Whether this exact change is held and nobody approved it, sent it back or sent it to the owner."""
+    return row["digest"] == digest and digest not in (row.get("approved"), row.get("refused"), row.get("owner"))
+
+
+def waiting(folder, tasks):
+    """Held changes that need the owner. When the chief executive signs off, only those it sent on."""
+    file = folder / "approvals.json"
+    rows = {key: row for key, row in (read(file) if file.exists() else {}).items()
+            if row["digest"] not in (row.get("approved"), row.get("refused"))}
+    if not signs(folder):
+        return rows
+    return {key: row for key, row in rows.items()
+            if row.get("owner") == row["digest"] and tasks.get(key, {}).get("state") == "review"}
+
+
+@functools.lru_cache
+def flaw(name, text):
+    """Why a note must not reach a model, else None. It gets the scan of the company notes. Without one it is refused."""
+    if len(text) > NOTE:
+        return f"longer than {NOTE:,} characters"
+    try:
+        with tempfile.TemporaryDirectory() as temp:
+            copy = Path(temp, name)
+            copy.parent.mkdir(parents=True)
+            copy.write_text(text)
+            tool = work.scanner(read(work.CONFIG) if work.CONFIG.exists() else {})
+            rules = {rule for _, rule, _ in work.leaks(temp, tool, ["dir"], None)}
+    except (SystemExit, RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return "not scanned for secrets, check gitleaks in work-push.json"
+    return f"possible secret ({', '.join(sorted(rules))})" if rules else None
+
+
+def evidence(folder, key, digest):
+    """The name of Engineering's note on one exact held change, and its text. A note that does not count has no text,
+    and one with a flaw has it after its name."""
+    name = f"managers/evidence/{key}-{digest[:12]}.md"
+    path = folder / name
+    real = path.is_file() and not path.is_symlink() and not path.parent.is_symlink()
+    text = path.read_text(errors="replace").strip() if real else ""
+    if digest[:12] not in text:
+        return name, ""
+    why = flaw(name, text)
+    return (f"{name}: {why}", "") if why else (name, text)
+
+
+def unsigned(folder, tasks):
+    """Held changes the chief executive still has to settle -> the evidence note each still needs first, if any."""
+    file, result = folder / "approvals.json", {}
+    for key, row in (read(file) if signs(folder) and file.exists() else {}).items():
+        if undecided(row, row["digest"]) and tasks.get(key, {}).get("state") == "review":
+            name, text = evidence(folder, key, row["digest"])
+            result[key] = None if text else name
+    return result
+
+
 def held(folder, key, task, paths, digest, policy):
-    """Whether an accepted change waits for the owner. An approval covers that exact change only."""
+    """The row of an accepted change that waits for a decision, else False. A decision covers that exact change only."""
     if not any(path.startswith(prefix) for path in paths for prefix in policy.get("approval", [])):
         return False
     with approvals(folder) as rows:
         if rows.get(key, {}).get("digest") != digest:
             rows[key] = dict(digest=digest, objective=task["objective"], paths=paths, worktree=task["worktree"],
                              at=int(time.time()))
-        return rows[key].get("approved") != digest
+        return rows[key].get("approved") != digest and dict(rows[key])
 
 
-def approve(folder, key):
+def approve(folder, key, digest=None, by="owner"):
+    """The owner approves the change that is held now. Anybody else only the exact change they judged."""
     with approvals(folder) as rows:
         require(key in rows, "No change with this ID waits for approval")
-        rows[key]["approved"] = rows[key]["digest"]
-        return dict(approved=key, files=rows[key]["paths"])
+        row = rows[key]
+        require(by == "owner" or undecided(row, digest), "The change moved on while it was judged")
+        for mark in ("refused", "owner"):
+            row.pop(mark, None)
+        row.update(approved=row["digest"], by=by)
+        return dict(approved=key, files=row["paths"])
+
+
+def pass_on(folder, key, digest, to, **details):
+    """Mark one exact change as "refused", so its worker gets the reason, or as a question for the "owner"."""
+    with approvals(folder) as rows:
+        require(key in rows and undecided(rows[key], digest), "The change moved on while it was judged")
+        rows[key].update(details, **{to: digest})
 
 
 def reservations(folder, tasks):
@@ -177,7 +266,9 @@ def collect(folder, config, policy, tasks):
                 rejected[key] = (True, str(verdict["reason"])[:1400])
                 continue
             seen.update(paths)
-            if held(folder, key, task, paths, digest, policy):
+            if row := held(folder, key, task, paths, digest, policy):
+                if row.get("refused") == digest:
+                    rejected[key] = (True, row["reason"][:1400])
                 continue
             accepted[key] = digest
             patches.append(patch)
@@ -205,7 +296,7 @@ def finish(folder, config, batch):
         require(fleet.roadmap.baseline(folder, config) == sha, "Integration advanced")
         for key, digest in batch["reviews"].items():
             state["tasks"][key].update(state="done", updated=int(time.time()),
-                evidence=f"Independent review {digest}, {proof} verified at {sha}.")
+                evidence=f"Independent review {digest.removeprefix(fleet.CHECKSUM)}, {proof} verified at {sha}.")
         save(folder / "state.json", state)
     with approvals(folder) as rows:
         for key in batch["reviews"]:
@@ -219,6 +310,36 @@ def reject(state, key, policy, repairable, reason):
                 evidence="Independent review requires follow-up: " + reason)
     if repairable and policy.get("repair_once") is True and "review_feedback" not in task:
         task.update(state="ready", review_feedback=dict(previous=task["worktree"], reason=reason))
+
+
+def send_back(folder, key, reason):
+    """Give a finished task back to its worker, as if its review had been refused. The handoff service holds
+    .handoff.lock for its whole pass, so while this holds it no batch is in work and none can start."""
+    folder, reason = folder.resolve(strict=True), fleet.words(reason.strip())
+    with locked(folder) as state, (folder / ".handoff.lock").open("a") as service:
+        try:
+            fcntl.flock(service, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("The handoff service is working and may hold this change. Try again after its pass") from None
+        pending, task = folder / "handoff-pending.json", state["tasks"].get(key)
+        require(task, "Unknown task ID")
+        require(task["state"] in ("review", "blocked"), "Only a task in review or blocked can be sent back")
+        require(not pending.exists() or key not in read(pending)["tasks"],
+                "The task is part of a merge that is not finished. See handoff-pending.json")
+        pid, tree = task.get("pid"), task.get("worktree")
+        require(task.get("attempt") and pid and tree and Path(tree).is_dir(),
+                "The task has no finished attempt with an existing worktree folder")
+        require(not Path(f"/proc/{int(pid)}").exists(), "Its worker may still be alive")
+        # The same change can come back with the same digest, so its approval has to end here. It is written first:
+        # if this stops halfway, the next pass refuses the change.
+        with approvals(folder) as rows:
+            if key in rows:
+                rows[key].pop("approved", None)
+                rows[key].update(refused=rows[key]["digest"], reason=reason)
+        task.update(state="ready", updated=int(time.time()), evidence="Sent back: " + reason,
+                    review_feedback=dict(previous=tree, reason=reason))
+        save(folder / "state.json", state)
+    return dict(sent_back=key, previous=tree)
 
 
 def resume(folder, policy):
@@ -338,7 +459,7 @@ def integrate(folder, config, policy, tasks, base):
     sha = git(tree, "rev-parse", "HEAD")
     require(git(tree, "rev-parse", "HEAD^{tree}") == expected and git(tree, "rev-parse", "HEAD^") == base,
             "Unexpected commit")
-    batch = dict(revision=sha, tasks=rows, reviews=accepted)
+    batch = dict(revision=sha, tasks=rows, reviews={key: fleet.CHECKSUM + digest for key, digest in accepted.items()})
     save(folder / "handoff-pending.json", batch)
     active(folder, config, rows)
     fleet_candidate.run(folder, sha)
@@ -443,9 +564,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("project", type=slug)
     parser.add_argument("--approve", type=slug, metavar="ID")
+    parser.add_argument("--send-back", type=slug, metavar="ID", help="return a finished task with the reason on stdin")
     args = parser.parse_args()
     root = Path.home() / ".config/agent-ops-kit/fleet" / args.project
     if args.approve:
         print(json.dumps(approve(root, args.approve)))
+    elif args.send_back:
+        try:
+            print(json.dumps(send_back(root, args.send_back, sys.stdin.read())))
+        except (OSError, KeyError, ValueError, TypeError) as exc:
+            sys.exit("fleet-send-back: " + (str(exc) if type(exc) is ValueError else "Check the project and its ledger"))
     else:
         run(root)

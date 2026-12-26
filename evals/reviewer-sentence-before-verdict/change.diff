@@ -1,0 +1,35 @@
+diff --git a/src/csvline.py b/src/csvline.py
+index 542371e..57a38b9 100644
+--- a/src/csvline.py
++++ b/src/csvline.py
+@@ -1,2 +1,12 @@
++SPECIAL = set(',"\r\n')
++
++
++def field(value):
++    text = "" if value is None else str(value)
++    if SPECIAL & set(text):
++        return '"' + text.replace('"', '""') + '"'
++    return text
++
++
+ def line(values):
+-    return ",".join(str(value) for value in values)
++    return ",".join(field(value) for value in values)
+diff --git a/tests/test_csvline.py b/tests/test_csvline.py
+index 9b9c47d..942742b 100644
+--- a/tests/test_csvline.py
++++ b/tests/test_csvline.py
+@@ -8,3 +8,12 @@ from csvline import line
+ class Line(unittest.TestCase):
+     def test_plain_values(self):
+         self.assertEqual(line(["a", 1]), "a,1")
++
++    def test_commas_and_line_breaks_are_quoted(self):
++        self.assertEqual(line(["a,b", "c\nd", "e\rf"]), '"a,b","c\nd","e\rf"')
++
++    def test_quotes_are_doubled(self):
++        self.assertEqual(line(['say "hi"']), '"say ""hi"""')
++
++    def test_missing_value_is_an_empty_field(self):
++        self.assertEqual(line([None, 0, ""]), ",0,")

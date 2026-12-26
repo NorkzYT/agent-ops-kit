@@ -22,7 +22,11 @@ class TeamFixture(unittest.TestCase):
         (self.folder.parent / "team.json").write_text(json.dumps(dict(
             business="Business", marketing="Marketing", timezone="UTC", enabled=True)))
         self.listing = {"agents": []}
+        team.handoff.flaw.cache_clear()
         for obj in [patch.object(team.supervisor, "orca", return_value=self.listing),
+                    patch.object(team.handoff.work, "CONFIG", self.root / "work-push.json"),
+                    patch.object(team.handoff.work, "scanner", return_value=["gitleaks"]),
+                    patch.object(team.handoff.work, "leaks", return_value=[]),
                     patch.object(team.time, "time", return_value=1704103200)]:  # Monday 10 UTC
             obj.start()
             self.addCleanup(obj.stop)
@@ -38,6 +42,54 @@ class Team(TeamFixture):
             for status, wake in (("passed", False), ("failed", True), ("failed", False), ("stalled", True)):
                 report.write_text(json.dumps(dict(revision="a", status=status, failures=[], misses=0)))
                 self.assertIs(self.run_check("engineering")["wake"], wake, status)
+
+    def test_a_change_with_the_chief_executive_does_not_wake_engineering(self):
+        task = dict(state="review", created=1, lane="x", priority="P1")
+        (self.root / "state.json").write_text(json.dumps(dict(paused=False, tasks=dict(change=task))))
+        held = dict(digest="d", objective="x")
+        (self.root / "managers/evidence").mkdir()
+        (self.root / "managers/evidence/change-d.md").write_text("Digest d")
+        with patch.object(team.time, "time", side_effect=range(1704067200, 1704090000, 400)):  # before 09:00
+            self.assertTrue(self.run_check("engineering")["wake"])  # the finished task itself
+            for approves, row, wake in ((True, held, False), (True, dict(held, refused="d"), False),
+                                        (True, dict(held, owner="old"), False), (True, dict(held, owner="d"), True),
+                                        (True, dict(held, owner="d"), False), (True, dict(held, approved="d"), False),
+                                        (False, dict(held, digest="e"), True), (False, dict(held, digest="e"), False)):
+                (self.root / "managers/company.json").write_text(json.dumps(dict(enabled=True, approves=approves)))
+                (self.root / "approvals.json").write_text(json.dumps(dict(change=row)))
+                self.assertIs(self.run_check("engineering")["wake"], wake, (approves, row))
+
+    def test_a_missing_evidence_note_wakes_engineering_once(self):
+        task = dict(state="review", created=1, lane="x", priority="P1")
+        (self.root / "state.json").write_text(json.dumps(dict(paused=False, tasks=dict(change=task))))
+        first, second = "d" * 64, "e" * 64
+        notes = self.root / "managers/evidence"
+        notes.mkdir()
+
+        def news(digest, approves=True, **marks):
+            (self.root / "managers/company.json").write_text(json.dumps(dict(enabled=True, approves=approves)))
+            (self.root / "approvals.json").write_text(json.dumps(dict(change=dict(digest=digest, objective="x", **marks))))
+            result = self.run_check("engineering")
+            return result["wake"] and result["files"]
+
+        with patch.object(team.time, "time", side_effect=range(1704067200, 1704090000, 400)):  # before 09:00
+            self.assertTrue(self.run_check("engineering")["wake"])  # the finished task itself
+            self.assertEqual(news(first), ["managers/evidence/change-dddddddddddd.md"])
+            self.assertFalse(news(first))
+            request = self.folder / "cto-to-engineering-plan.md"
+            request.write_text("Which tool?")
+            self.assertEqual(news(first), [request.name])  # other news does not repeat it
+            self.assertFalse(news(first))
+            (notes / "change-dddddddddddd.md").write_text("Digest " + first + "x" * 12000)
+            self.assertEqual(news(first), ["managers/evidence/change-dddddddddddd.md: longer than 12,000 characters"])
+            self.assertFalse(news(first))
+            (notes / "change-dddddddddddd.md").write_text("Digest " + first)
+            self.assertFalse(news(first))
+            self.assertEqual(news(second), ["managers/evidence/change-eeeeeeeeeeee.md"])
+            self.assertFalse(news(second))
+            self.assertFalse(news(second, refused=second))
+            self.assertEqual(news(second, owner=second), ["approvals.json"])
+            self.assertEqual(news("f" * 64, approves=False), ["approvals.json"])
 
     def test_verified_dispatch_opt_in(self):
         report = dict(revision="abc", eligible=["first"])
@@ -99,6 +151,18 @@ class Team(TeamFixture):
         self.assertFalse(team.incoming(self.folder, "engineering"))
         (self.folder / "marketing-to-engineering-other.md").symlink_to(request)
         self.assertFalse(team.incoming(self.folder, "engineering"))
+
+    def test_an_unmarked_checksum_is_the_same_content(self):
+        self.run_check()
+        (self.folder / "marketing-to-business-access.md").write_text("request")
+        self.assertTrue(self.run_check()["wake"])
+        path = self.root / "state.json"
+        state = json.loads(path.read_text())
+        inbox = state["team"]["business"]["inbox"]
+        self.assertTrue(inbox and all(value.startswith("sha256:") for value in inbox.values()))
+        state["team"]["business"]["inbox"] = {key: value[7:] for key, value in inbox.items()}
+        path.write_text(json.dumps(state))
+        self.assertFalse(self.run_check()["wake"])
 
     def test_operator_notes_reach_the_role(self):
         note = self.folder / "operator-to-engineering-fault.md"
@@ -176,6 +240,14 @@ class Roadmap(TeamFixture):
         self.assertEqual(self.check(16000)["roadmap"]["queued"], ["second"])
         self.assertEqual(json.loads(self.path.read_text())["tasks"]["second"]["state"], "ready")
         self.assertFalse(self.check(17000)["wake"])
+
+    def test_a_superseded_task_starts_its_successor(self):
+        done = dict(self.first, state="done", evidence="reviewed")
+        self.first.update(state="blocked", evidence="stopped")
+        self.path.write_text(json.dumps(dict(paused=False, tasks=dict(first=self.first, replacement=done))))
+        self.assertEqual(team.fleet.run(self.root, "roadmap")["queued"], [])
+        team.fleet.run(self.root, "supersede", dict(id="first", by="replacement"))
+        self.assertEqual(team.fleet.run(self.root, "roadmap")["queued"], ["second"])
 
     def test_no_enqueue_on_busy_paused_cap_or_mismatch(self):
         self.first.update(state="done", evidence="reviewed")
