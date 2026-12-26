@@ -220,6 +220,8 @@ def start(turns, seconds, toolsets, effort="medium", tree=None, repo=None, allow
     env.update({"HOME": str(HOME), "HERMES_HOME": str(HERMES), "PYTHONPATH": str(root), KEY_NAME: key,
                 "HERMES_INSTALL_STATE_DIR": str(HERMES / "install-state"), "HERMES_DISABLE_LAZY_INSTALLS": "1",
                 "GIT_OPTIONAL_LOCKS": "0", "GIT_PAGER": "cat", "PAGER": "cat", "NO_COLOR": "1"})
+    # Hermes moves a longer command to the background, where a worker cannot read its result. Its own limit is 600.
+    env["TERMINAL_MAX_FOREGROUND_TIMEOUT"] = "1800"
     if temp:
         env["FLEET_TMP"] = temp
     return command, env

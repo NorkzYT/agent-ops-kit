@@ -99,6 +99,19 @@ class Company(unittest.TestCase):
         path.write_text(body)
         return path, path.with_suffix(".reply.md")
 
+    def test_every_role_sees_the_newest_owner_answers(self):
+        path = self.folder / "managers/DECISIONS.md"
+        rows = [f"| 2030-01-01 | Answer {n} | {'word ' * 30}|\n" for n in range(400)]
+        path.write_text("".join(rows[:60]))
+        self.assertEqual(company.facts(self.folder)["decisions"], path.read_text())
+        path.write_text("".join(rows))
+        shown = company.facts(self.folder)["decisions"].splitlines(keepends=True)
+        self.assertEqual((shown[0], shown[-1]), ("(older answers left out)\n", rows[-1]))
+        self.assertEqual(shown[1:], rows[1 - len(shown):])
+        self.assertLess(sum(map(len, shown)), 20100)
+        path.unlink()
+        self.assertEqual(company.facts(self.folder)["decisions"], "")
+
     def test_company_decides_and_the_reply_wakes_the_sender(self):
         path, reply = self.request()
         (self.folder / "managers/BACKGROUND.md").write_text("Sells to small shops")

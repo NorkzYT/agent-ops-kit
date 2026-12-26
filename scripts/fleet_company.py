@@ -81,6 +81,12 @@ def excerpt(path, size):
     return path.read_text(errors="replace")[:size] if path.is_file() and not path.is_symlink() else ""
 
 
+def newest(path, size):
+    """The end of a file whose new lines are added last, in whole lines."""
+    text = path.read_text(errors="replace") if path.is_file() and not path.is_symlink() else ""
+    return text if len(text) <= size else "(older answers left out)\n" + text[-size:].partition("\n")[2]
+
+
 def bots(folder):
     """Roles that have their own Orca bot."""
     settings = read(folder / "managers/team.json", {})
@@ -134,7 +140,7 @@ def facts(folder):
         checks=read(folder / "ci-status.json"), waiting_for_approval=approvals(folder),
         signed_out_checks={name: [row["url"], row["expect"], row["seen"], row["when"]]
                            for name, row in read(folder / "company-state.json", {}).get("checks", {}).items()},
-        decisions=excerpt(folder / "managers/DECISIONS.md", 6000),
+        decisions=newest(folder / "managers/DECISIONS.md", 20000),
         company_decisions=excerpt(folder / "managers/COMPANY.md", 6000),
         business_report=excerpt(folder / "managers/BUSINESS.md", 3000),
         marketing_report=excerpt(folder / "managers/MARKETING.md", 2000),

@@ -232,6 +232,7 @@ class Runner(Home):
         self.assertEqual(env["PATH"].split(":")[0], str(node), "the link itself is hidden in the sandbox")
         self.assertTrue(all(p.startswith("/") and p != str(self.tree) for p in env["PATH"].split(":")))
         self.assertNotIn("HERMES_SAFE_MODE", env)
+        self.assertEqual(env["TERMINAL_MAX_FOREGROUND_TIMEOUT"], "1800", "a longer command would leave the worker's view")
         self.assertFalse([v for v in env.values() if "main-secret" in v or "other-secret" in v])
         run, = (self.coder / "runs").iterdir()
         self.assertTrue(run.name.split("-", 2)[2].startswith("tree-"))

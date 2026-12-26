@@ -523,6 +523,8 @@ Limits to know:
 - Workers share their cache, so one worker can spoil the tests of the next. The
   tests before a merge do not read it.
 - Workers cannot commit. The handoff service collects their files.
+- One command may take 30 minutes. Name the usual times in `worker-tests.json`, so
+  the worker asks for enough: without a `timeout` a command ends after 10 minutes.
 - Hermes only asks the model to finish when 80% of the time is used. The hard stop
   is the launcher's own time limit.
 
