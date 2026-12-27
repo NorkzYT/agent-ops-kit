@@ -417,6 +417,25 @@ class Check(Base):
         self.mounts[f"{tree}/share"] = "cifs"
         self.assertRegex(self.check(9, 87), r"/work`.*Careful: changed files not checked, a network folder is inside, 1")
 
+    def test_no_program_named_in_a_submodule_is_started(self):
+        """A worker can write the settings of a repository inside its checkout. The message says what was left out."""
+        tree, started = self.folder("work", 5), self.root / "started"
+        started.touch()
+        self.git(tree, "init", "-q", "-b", "main")
+        (tree / "file").write_text("a\n")
+        self.git(tree, "add", "-A")
+        self.git(tree, "commit", "-qm", "first")
+        self.git(tree, "clone", "-q", ".", "lib")
+        (tree / ".gitmodules").write_text('[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n\tignore = none\n')
+        self.git(tree, "add", "-A")
+        self.git(tree, "commit", "-qm", "a submodule")
+        (tree / "lib/.git/info/attributes").write_text("* filter=own\n")
+        self.git(tree / "lib", "config", "filter.own.clean", f"echo filter >> '{started}'; cat")
+        os.utime(tree / "lib/file", (0, 0))  # so Git reads the file again
+        out = self.check(0, 87)
+        self.assertEqual(started.read_text(), "")
+        self.assertRegex(out, r"/work`.*Careful: submodules not checked, 2 commits on no remote\n")
+
     def test_a_failed_or_missing_cleanup_is_told(self):
         self.assertEqual(self.check(0), "")
         self.now += 3600

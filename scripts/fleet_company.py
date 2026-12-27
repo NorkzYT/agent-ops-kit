@@ -519,24 +519,6 @@ def signature(row):
     return ruling(row)
 
 
-def report(folder, key, task):
-    """The worker's final report of exactly this attempt. The ledger names its file, never the evidence text."""
-    phase = task.get("phase")  # a worker that used up its budget goes on in a log of its own
-    name = f"{key}-{task['attempt']}" + (f"-{phase}" if phase in ("implementation", "verification") else "")
-    path = folder / (name + ".log")
-    require(not path.is_symlink(), "Unexpected link")
-    said = path.read_text(errors="replace") if path.is_file() else ""
-    for line in reversed(said.split("\n")):
-        try:
-            row = json.loads(line)
-        except (ValueError, RecursionError):
-            continue
-        if isinstance(row, dict) and row.get("type") == "result":
-            said = str(row.get("result") or "")
-            break
-    return said.strip()[-8000:] or "No report found"
-
-
 def material(folder, key, digest):
     """The exact held change as its reviewer saw it. Any other version is left to the handoff service."""
     task = ledger(folder)["tasks"][key]
@@ -545,7 +527,7 @@ def material(folder, key, digest):
     review = read(folder / "reviews" / (digest + ".json"))
     require(current == digest == review["digest"] and review["accept"] is True, "This is not the held change")
     return dict(json.loads(payload), digest=digest, paths=paths, independent_review=review["reason"],
-                worker_report=report(folder, key, task),
+                worker_report=handoff.report(folder, key, task),
                 engineering_evidence=handoff.evidence(folder, key, digest)[1])
 
 

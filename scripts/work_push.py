@@ -30,7 +30,8 @@ FOLDER_FILES = (".md", ".json", ".py", ".sh", ".txt", ".csv", ".xlsx", ".toml", 
 
 def git(root, *args, env=None, text=None, check=True, seconds=120):
     clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    result = subprocess.run(["git", "-C", str(root), "-c", "gc.auto=0", "-c", "core.hooksPath=/dev/null", *args],
+    result = subprocess.run(["git", "-C", str(root), "-c", "gc.auto=0", "-c", "core.hooksPath=/dev/null",
+                             "-c", "core.fsmonitor=false", *args],
                             input=text, capture_output=True, text=True, errors="surrogateescape", timeout=seconds,
                             env=dict(clean, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", **(env or {})))
     if check and result.returncode:
@@ -51,8 +52,10 @@ def worktrees(repo):
 
 def unfinished(tree):
     """Files of a checkout that are not in a commit, without links to installed packages."""
-    names = {n for args in (("ls-files", "-z", "--others", "--exclude-standard"), ("diff", "--name-only", "-z", "HEAD"))
-             for n in git(tree, *args).split("\0") if n and Path(n).name != "node_modules"}
+    looks = (("ls-files", "-z", "--others", "--exclude-standard"),
+             # Not into submodules: their settings can name a program, and Git would start it.
+             ("diff", "--name-only", "--ignore-submodules=dirty", "-z", "HEAD"))
+    names = {n for args in looks for n in git(tree, *args).split("\0") if n and Path(n).name != "node_modules"}
     keep = [n for n in names if not (private(n) or (tree / n).is_dir() and not (tree / n).is_symlink()
                                      or (tree / n).is_file() and (tree / n).stat().st_size > MAX_FILE)]
     return sorted(keep), sorted(names - set(keep))

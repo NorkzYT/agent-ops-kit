@@ -284,8 +284,8 @@ fleet-withdraw: ## Take a queued task back with a reason from JSON on stdin (PRO
 fleet-supersede: ## Close a blocked task that another finished task replaced, from JSON on stdin (PROJECT=<slug>)
 	@python3 scripts/fleet.py supersede
 
-fleet-send-back: ## Return a finished task to its worker with the reason on stdin (PROJECT=<slug> ID=<task>)
-	@python3 -B scripts/fleet_handoff.py "$(PROJECT)" --send-back "$(ID)"
+fleet-send-back: ## Return a finished task to its worker with the reason on stdin (PROJECT=<slug> ID=<task>, FRESH=1 starts from nothing)
+	@python3 -B scripts/fleet_handoff.py "$(PROJECT)" --send-back "$(ID)" --fresh "$(FRESH)"
 
 fleet-pause: ## Pause new dispatch without interrupting workers (PROJECT=<slug>)
 	@python3 scripts/fleet.py pause

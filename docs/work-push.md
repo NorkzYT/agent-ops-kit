@@ -41,6 +41,7 @@ make work-push-install    # push every hour
 - Branches where GitHub has other commits. The output names them.
 - Anything in a public repository.
 - `.env` files, keys, files over 20 MB and everything Git ignores.
+- Uncommitted work inside a submodule. The output does not name it.
 - A branch or file with a possible secret. After checking it, add the gitleaks fingerprint to
   a file and set `"reviewed": "/path/to/that/file"`.
 

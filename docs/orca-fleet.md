@@ -254,6 +254,9 @@ echo "The empty list still fails on a phone" | make fleet-send-back ID=ui-4
 It refuses during a pass of the handoff service, which can take as long as your checks, and
 while the task is in `handoff-pending.json`. Try again after the pass.
 
+Add `FRESH=1` when you reject the whole approach. The next worker then starts from nothing, also in a
+project where repairs [start with the earlier change](#automate-review-and-integration).
+
 ## 4. Connect alerts through n8n
 
 Start with a test workflow per source and project. Authenticate incoming
@@ -723,7 +726,8 @@ Provide three reviewed operator adapters in the same folder. Give them mode 0700
   only where both cloud providers are authorized. Keep the previous
   `review-patch` under another name to go back.
 - `check-patch` reads a JSON list of task IDs and runs focused tests against
-  the staged integration tree. Require a nonzero exit on failure.
+  the staged integration tree. Require a nonzero exit on failure. The service's
+  own commit skips the project's Git hooks, so run their checks here too.
 - `publish.py` must check the verified candidate, repository and permitted draft
   branch, push only fast-forwards and verify the remote SHA before writing
   `published.json` with its `revision`. Make repeat calls idempotent.
@@ -752,11 +756,15 @@ once with the last lines of `handoff-check.log`. A second failure blocks the tas
 check stays in `handoff-check.failed.log`.
 When another release has since changed the same files, Git combines edits in
 different places, and the review and all checks run on the combined change.
+Only the files on disk in the worker's checkout count, not what its commits hold.
 Edits that collide, and changes outside the allowed files, are never integrated
 and get the same single correction. To allow exact extra
 files for one task, list them in handoff.json as `"files": {"task-id": ["path"]}`.
 A listed file may sit in a hidden folder, or stay executable if it already was.
 It may also have up to 2,000,000 bytes instead of 512,000, but the patch limit stays at 120,000 bytes.
+Every worker's prompt names the allowed file types, folders and extra files, read from the same settings, and
+the limits of one change.
+A worker that changes no file is blocked. The evidence then ends with its own report, which nobody checked.
 To hold sensitive changes for yourself, add `"approval": ["migrations/"]`. A
 reviewed change under such a path waits until you run
 `make fleet-approve PROJECT=sample ID=task-id`. A company can let its chief executive
@@ -767,6 +775,15 @@ A failing batch is searched for the change that breaks it. That change returns
 to its worker if it also fails alone, and the rest of the batch continues.
 A worker that runs out of its turn or time budget is also continued once in a new
 checkout that can read the previous one. After that it stays blocked for review.
+
+A repair starts from the current files, and its worker makes the earlier change again. With `"carry": 0.5`
+in handoff.json, half of the tasks start their repairs with that change already in the new checkout. The task
+ID decides which half, so you can compare both. Use 1 for all tasks. Files the task may not change and agent
+instructions such as `AGENTS.md` are left out, and a change that collides with a newer release is not placed.
+`carried` in the ledger says what was placed, or why nothing was. A repair that hands in exactly what was
+placed is blocked with its worker's report instead of being reviewed again, unless files were left out, the
+earlier worker had not finished or your checks had refused the change. Checks can fail by chance, so they then
+run a second time.
 
 ### Repair failed CI
 

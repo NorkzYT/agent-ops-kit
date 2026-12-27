@@ -220,6 +220,17 @@ class SignOff(unittest.TestCase):
         self.log(result("y" * 9000 + "12 tests ran"))
         self.assertEqual((len(self.report()), self.report()[-13:]), (8000, "y12 tests ran"))
 
+    def test_the_footer_of_a_hermes_log_is_not_part_of_the_report(self):
+        rule = "\u2500" * 40 + "\n"
+        for end in (rule + fixture.FOOTER, "\n" + fixture.FOOTER, fixture.FOOTER.replace("Duration", "Title:  A b\nDuration")):
+            self.log("12 tests ran\n" + end)
+            self.assertEqual(self.report(), "12 tests ran")
+        quoted = "It prints" + fixture.FOOTER + "as before"  # a footer inside the report stays
+        self.log(quoted + "\n" + rule + fixture.FOOTER)
+        self.assertEqual(self.report(), quoted)
+        self.log(rule + fixture.FOOTER)
+        self.assertEqual(self.report(), "No report found")
+
     def test_a_missing_or_empty_report_is_named_as_such(self):
         self.assertEqual(self.report(), "No report found")
         for empty in ("", " \n", result(""), result(None)):

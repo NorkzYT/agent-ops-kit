@@ -311,8 +311,11 @@ def unsaved(path, table):
     try:
         if any(point.startswith(path + "/") and kind not in LOCAL for point, kind in table.items()):
             found.append("changed files not checked, a network folder is inside")
-        elif files := work.git(path, "-c", "core.fsmonitor=false", "status", "--porcelain", seconds=60).splitlines():
+        elif files := work.git(path, "-c", "core.fsmonitor=false", "status", "--porcelain", "--ignore-submodules=dirty",
+                               seconds=60).splitlines():
             found.append(f"{len(files)} changed files")
+        if os.path.lexists(path + "/.gitmodules"):  # Their settings can name a program, and Git would start it.
+            found.append("submodules not checked")
         # A linked worktree holds only its own commit, the main checkout every branch and stash.
         refs = ["HEAD"] if os.path.isfile(path + "/.git") else ["HEAD", "--all"]
         if commits := int(work.git(path, "rev-list", "--count", *refs, "--not", "--remotes", seconds=60)):

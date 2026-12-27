@@ -125,6 +125,34 @@ class Push(unittest.TestCase):
         self.assertEqual(self.run_push()["branches"], ["fix/quiet"])
         self.assertEqual(self.git("show", "fix/quiet:done.txt", cwd=self.remote), "more")
 
+    def test_a_checkout_is_saved_without_starting_its_programs(self):
+        """Git looks for a relative hook folder or file watcher in the checkout it works in."""
+        done, started = self.checkout("fix/quiet", 30, {"done.txt": "done\n"}), self.root / "started"
+        started.touch()
+        for name in ("post-index-change", "watcher"):
+            self.write("ignored/" + name, f"#!/bin/sh\necho {name} >> '{started}'\n", done)
+            (done / "ignored" / name).chmod(0o700)
+        self.git("config", "core.hooksPath", "ignored")
+        self.git("config", "core.fsmonitor", "ignored/watcher")
+        self.assertEqual(self.run_push()["branches"], ["fix/quiet"])
+        self.assertEqual(started.read_text(), "")
+
+    def test_a_checkout_is_saved_without_starting_a_program_named_in_a_submodule(self):
+        started, commit = self.root / "started", self.git("rev-parse", "HEAD")
+        started.touch()
+        self.write(".gitmodules", '[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n\tignore = none\n')
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{commit},lib")
+        self.git("add", ".gitmodules")
+        self.git("commit", "-qm", "a submodule")
+        lib = self.checkout("fix/quiet", 30, {"done.txt": "done\n"}) / "lib"
+        self.git("clone", "-q", str(self.repo), str(lib))
+        self.git("reset", "-q", "--hard", commit, cwd=lib)
+        self.write(".git/info/attributes", "* filter=own\n", lib)
+        self.git("config", "filter.own.clean", f"echo filter >> '{started}'; cat", cwd=lib)
+        os.utime(lib / "app.txt", (0, 0))  # so Git reads the file again
+        self.assertEqual(self.run_push()["branches"], ["fix/quiet"])
+        self.assertEqual(started.read_text(), "")
+
     def test_a_worker_is_finished_when_its_change_waits_for_review(self):
         folder, hour = self.root / "fleet", int(time.time()) - 4000
         tasks = {}

@@ -23,6 +23,7 @@ The kit writes this file for every company. It replaces older text that says to 
      already said about this digest, quoted. Do not ask the owner about it. If you found a fault, do not write the
      note. Give the change back with the fault and the exact fix, also when it is already approved:
      `echo "reason" | make -C __KIT__ fleet-send-back PROJECT=__PROJECT__ ID=<task-id>`
+     Add `FRESH=1` at the end if the whole approach was wrong, so that the next worker starts from nothing.
    - anything else: ask about each one without an `approved` value.
 5. When the owner answers, copy the answer word for word into `DECISIONS.md` with the date, then add it to your
    request file, if there is one. The chief executive closes the item. Run `make fleet-approve` only after the

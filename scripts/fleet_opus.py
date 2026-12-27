@@ -8,6 +8,10 @@ from pathlib import Path
 import subprocess
 import sys
 
+# No hooks and no file watcher, because a worker can write both into its checkout. This is SAFE of
+# fleet_supervisor.py, written out because this file is copied without the kit.
+GIT = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+
 
 def prepare_guard(repo, path, digest):
     """Only replicate the operator-pinned guard, never settings or credentials."""
@@ -21,7 +25,7 @@ def prepare_guard(repo, path, digest):
     target = path / relative
     if target.resolve() != target or target.is_symlink():
         raise ValueError("Unexpected hook destination")
-    subprocess.run(["git", "-C", str(path), "check-ignore", "-q", "--", str(relative)], check=True)
+    subprocess.run([*GIT, "-C", str(path), "check-ignore", "-q", "--", str(relative)], check=True)
     target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if target.exists():
         if not target.is_file() or target.read_bytes() != data:
@@ -36,7 +40,7 @@ def link_dependencies(repo, path):
     source, target = repo / "node_modules", path / "node_modules"
     if target.exists() or target.is_symlink():
         return
-    subprocess.run(["git", "-C", str(path), "check-ignore", "-q", "--", "node_modules/x"], check=True)
+    subprocess.run([*GIT, "-C", str(path), "check-ignore", "-q", "--", "node_modules/x"], check=True)
     target.mkdir(mode=0o700)
     for entry in sorted(source.iterdir()):
         if entry.name.startswith(".") and entry.name != ".bin":
@@ -86,7 +90,7 @@ def command(args, path, config, tests=None, own=None):
         raise ValueError("Unexpected coding worker arguments")
 
     def git(root, *flags):
-        return subprocess.check_output(["git", "-C", str(root), *flags], text=True).strip()
+        return subprocess.check_output([*GIT, "-C", str(root), *flags], text=True).strip()
 
     def common(root):
         return git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")

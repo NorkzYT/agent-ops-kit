@@ -28,7 +28,7 @@ LOG = re.compile(r"(.+)-([0-9a-f]{24})(?:-[a-z]+)?\.log")
 ERROR = re.compile(r"([A-Za-z_][\w.]*)(?:: (.*))?$")
 CHAINED = ("During handling of the above", "The above exception was")
 REVIEW = "Independent review requires follow-up: "
-SUITE = "Operator checks failed: "
+SUITE = handoff.CHECKS_FAILED
 BUDGET = "The previous worker ran out of budget"
 NO_JSON = re.compile(r"Expecting |Extra data|Unterminated string|Invalid (?:control|\\|review)|Expected (?:a|one) JSON|"
                      r"Write the code")

@@ -203,6 +203,23 @@ class Runner(Home):
         with self.assertRaises(ValueError):
             fleet_opus.command(ARGS, self.tree, dict(self.config, runner="other"))
 
+    def test_a_second_pass_starts_no_program_from_its_checkout(self):
+        """Git looks for a relative file watcher in the checkout, where the first pass could write it."""
+        started, guard = self.root / "started", ".claude/hooks/guard_bash.py"
+        run = lambda *args: subprocess.run(["git", "-C", str(self.tree), *args], check=True, capture_output=True)
+        (self.repo / ".git/info/exclude").write_text(".claude/\n.tools/\n")
+        script(self.repo / guard, "guard\n")
+        script(self.tree / ".tools/watcher", f"#!/bin/sh\ntr '\\0' ' ' < /proc/$PPID/cmdline >> '{started}'\n")
+        run("config", "core.fsmonitor", ".tools/watcher")
+        run("add", ".gitignore")  # the first pass: from now on Git asks the watcher here
+        run("check-ignore", "-q", "node_modules/x")
+        self.assertIn("check-ignore", started.read_text())
+        started.write_text("")
+        digest = self.session.hashlib.sha256(b"guard\n").hexdigest()
+        fleet_opus.command(ARGS, self.tree, dict(self.config, guard_sha256=digest), dict(allow=[], note=""))
+        self.assertTrue((self.tree / guard).is_file() and (self.tree / "node_modules").is_dir())
+        self.assertEqual(started.read_text(), "")
+
     def test_hermes_runner(self):
         docs, cache = self.root / "docs", self.home / ".cache/go-build"
         docs.mkdir()
