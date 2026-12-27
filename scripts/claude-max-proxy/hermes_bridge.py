@@ -16,6 +16,7 @@ import json
 import os
 import queue
 import re
+import runpy
 import secrets
 import shutil
 import subprocess
@@ -37,6 +38,7 @@ PREFIX = "mcp__hermes__"
 EFFORTS = {"none": "low", "minimal": "low", **{e: e for e in ("low", "medium", "high", "xhigh", "max")}}
 DESCRIPTION = 2000  # the CLI cuts longer MCP tool descriptions
 MAX_BODY = 64 * 1024 * 1024
+without_sign_in = runpy.run_path(str(Path(__file__).resolve().parents[1] / "git_sign_in.py"))["without_sign_in"]
 
 lock = threading.Lock()
 turns = {}  # MCP path token -> Turn
@@ -140,7 +142,7 @@ class Turn:
                 "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
         if effort in EFFORTS:
             args += ["--effort", EFFORTS[effort]]
-        env = {k: v for k, v in os.environ.items()
+        env = {k: v for k, v in without_sign_in().items()
                if not k.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_")) and k not in ("CLAUDECODE", "CLAUDE_MAX_PROXY_API_KEY")}
         env.update(MCP_TOOL_TIMEOUT=str(IDLE * 1000), MAX_MCP_OUTPUT_TOKENS="250000", ENABLE_TOOL_SEARCH="false",
                    CLAUDE_CODE_DISABLE_ATTACHMENTS="1")  # or it sends any file that a prompt names with @

@@ -66,7 +66,8 @@ def files(hermes, port):
     return {"config.yaml": settings, "fleet_guard.py": guard, "kit.json": (json.dumps(kit, indent=2) + "\n").encode(),
             "SOUL.md": (ROOT / "hermes/profiles/software-engineering/SOUL.md").read_bytes()
             + (ROOT / "hermes/fleet-coder.md").read_bytes(),
-            "fleet_session.py": (ROOT / "scripts/fleet_session.py").read_bytes(), ".no-bundled-skills": b""}
+            "fleet_session.py": (ROOT / "scripts/fleet_session.py").read_bytes(),
+            "git_sign_in.py": (ROOT / "scripts/git_sign_in.py").read_bytes(), ".no-bundled-skills": b""}
 
 
 def build(hermes, port, apply):

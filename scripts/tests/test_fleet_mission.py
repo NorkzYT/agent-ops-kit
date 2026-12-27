@@ -1,6 +1,5 @@
 import copy
 import json
-import os
 from pathlib import Path
 import shutil
 import sys
@@ -11,6 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import fleet
 import fleet_mission as mission
+from git_sign_in import without_sign_in
 
 
 def task(key, **extra):
@@ -47,7 +47,7 @@ class AskTest(unittest.TestCase):
             self.assertEqual(mission.ask("alpha", "Question"), "Answer")
         env = run.call_args.kwargs.get("env") or {}
         self.assertIn('"is_bot":true', env.get("HERMES_TURN_AUTHOR", ""))
-        self.assertTrue(os.environ.items() <= env.items(), "The rest of the environment stays")
+        self.assertLessEqual(without_sign_in().items(), env.items(), "The rest of the environment stays")
 
 
 class MissionTest(unittest.TestCase):

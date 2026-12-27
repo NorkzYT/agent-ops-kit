@@ -382,6 +382,7 @@ class Fleet(Base):
                      patch.object(tempfile, "tempdir", str(self.temp))):
             item.start()
             self.addCleanup(item.stop)
+        ev.without_sign_in()  # makes its empty folder, which stays in a home after the first run
 
     def edit(self, name, old, new):
         text = (self.repo / name).read_text()

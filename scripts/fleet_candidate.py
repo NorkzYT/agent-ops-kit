@@ -11,6 +11,7 @@ import time
 
 from fleet import require, save, slug
 from fleet_supervisor import git, locked
+from git_sign_in import without_sign_in
 
 
 def check(folder, revision):
@@ -54,7 +55,7 @@ def run(folder, revision, apply=False):
             return row
 
         def step(name):
-            subprocess.run([runner, name, revision], cwd=tree, stdin=subprocess.DEVNULL, check=True)
+            subprocess.run([runner, name, revision], cwd=tree, stdin=subprocess.DEVNULL, check=True, env=without_sign_in())
 
         record("preparing")
         try:

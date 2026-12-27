@@ -548,6 +548,33 @@ Limits to know:
 - Hermes only asks the model to finish when 80% of the time is used. The hard stop
   is the launcher's own time limit.
 
+### Runs without your GitHub sign-in
+
+Agents and test commands that the kit starts get no GitHub sign-in through `git` or
+`gh`. `scripts/git_sign_in.py` sets this for the one run and leaves your own settings alone:
+
+- Git's list of sign-in helpers is emptied, for all addresses and for github.com. Your
+  own `GIT_CONFIG_COUNT` entries stay, and these come after them.
+- Git asks nobody: `GIT_TERMINAL_PROMPT=0`, an empty `GIT_ASKPASS`, no `SSH_ASKPASS`.
+- `gh` gets an empty, read-only folder for its settings, no `GH_TOKEN`, `GITHUB_TOKEN`,
+  `GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN`, and no way to the desktop's
+  keyring. So these runs cannot use the desktop session bus at all.
+
+It covers coding workers, reviewers, specialists, company roles, `check-patch`, all steps
+of `staging-runner`, `make knowledge-learn`, `make understand-update`, `make kit-eval` and
+the model behind both Claude bridges.
+
+**This stops mistakes, not a program that wants the sign-in.** Outside the worker sandbox, a program
+can remove these settings or read the files of your sign-in. It also does not cover:
+
+- SSH keys, `~/.netrc`, and a token in a remote's address or in a repository's own settings
+- agents that Orca starts: your chats, automations, manager visits and `make fleet-dispatch`
+- Claude Code sessions of the service from `make claude-proxy-install`
+- jobs that may push: `publish.py`, `work_push.py` and the company backup keep their sign-in
+
+If a start ends with `This folder must be empty`, look at what is in
+`~/.local/share/agent-ops-kit/no-github-sign-in` and remove it.
+
 ### Optional manager handoffs
 
 Use one Orca Home Chat per role. In the project's private fleet directory

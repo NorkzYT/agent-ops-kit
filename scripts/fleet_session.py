@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import secrets
 import shutil
 import socket
@@ -35,6 +36,7 @@ TEMP = HOME / ".cache/fleet-tmp"  # short, because the path of a socket may have
 BRIDGE = HOME / ".local/share/agent-ops-kit/fleet-bridge"
 BOX = HOME / ".local/share/agent-ops-kit/box"  # runs tests in a small virtual machine, if it is installed
 INSIDE = Path("/run/agent-ops-kit")  # what the sandbox gets from this file
+NO_SIGN_IN = INSIDE / "no-github-sign-in"  # empty, and nobody inside can write to it
 PYTHON = "/usr/bin/python3"
 BWRAP = "/usr/bin/bwrap"
 KEY_NAME = "CLAUDE_FLEET_BRIDGE_KEY"
@@ -221,7 +223,7 @@ def mounts(run, venv, tree=None, repo=None, allow=(), read=(), caches=(), temp=N
         show(path)
     show(BRIDGE, INSIDE / "bridge")
     show(Path(__file__).resolve(), INSIDE / "fleet_session.py")
-    return args + ["--remount-ro", "/", "--chdir", str(tree or "/tmp")]
+    return args + ["--dir", str(NO_SIGN_IN), "--remount-ro", "/", "--chdir", str(tree or "/tmp")]
 
 
 def start(turns, seconds, toolsets, effort="medium", tree=None, repo=None, allow=(), note="", read=(), caches=(),
@@ -268,6 +270,7 @@ def start(turns, seconds, toolsets, effort="medium", tree=None, repo=None, allow
     env["TERMINAL_MAX_FOREGROUND_TIMEOUT"] = "1800"
     if temp:
         env["FLEET_TMP"] = temp
+    env = runpy.run_path(str(Path(__file__).resolve().with_name("git_sign_in.py")))["without_sign_in"](env, NO_SIGN_IN)
     # `env -i`, because the sandbox can read the variables that bwrap itself was started with. Every user of this computer
     # can read a command line, so the key is not in it: `attend` hands it over.
     sandbox = ["/usr/bin/env", "-i", *(f"{name}={value}" for name, value in env.items()), BWRAP,

@@ -10,7 +10,7 @@ PROTECTED = (
     "evals/", "scripts/kit_eval.py", "scripts/kit_incidents.py", "scripts/kit_protected.py",  # the judge
     "scripts/tests/test_kit_", "scripts/fleet.py",  # its tests, and the checks and safe writes it is built on
     "scripts/fleet_handoff.py", "scripts/fleet_company.py",  # approval and sign-off
-    "scripts/claude_guard.py", "scripts/fleet_guard.py", "scripts/git-hooks/",  # guards
+    "scripts/claude_guard.py", "scripts/fleet_guard.py", "scripts/git_sign_in.py", "scripts/git-hooks/",  # guards
     "scripts/fleet_session.py", "scripts/fleet_coder.py",  # the sandbox and the locked worker home
     "scripts/fleet_opus.py", "scripts/fleet_review.py",  # adapters
     "scripts/fleet_supervisor.py", "scripts/fleet_quota.py",  # limits

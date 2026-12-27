@@ -17,6 +17,7 @@ import time
 import fleet
 import fleet_company
 from fleet import require
+from git_sign_in import without_sign_in
 import kit_incidents
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,8 +63,8 @@ def within(path, allowed):
 def exits_zero(seen, spec):
     env = {"PATH": "/usr/bin:/bin", "HOME": str(seen["root"]), "PYTHONDONTWRITEBYTECODE": "1"}
     try:
-        return subprocess.run(spec["run"], cwd=seen["root"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=60).returncode == 0
+        return subprocess.run(spec["run"], cwd=seen["root"], env=without_sign_in(env), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
@@ -314,7 +315,8 @@ def attempt(case, kit, target):
         before = beside(work)
         # The runner's own stderr stays with the raw answers. It can hold text of a hold-out case.
         process = subprocess.Popen(target["command"], cwd=tree, text=True, start_new_session=True, stdin=subprocess.PIPE,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(os.environ, TMPDIR=str(work / "tmp")))
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   env=dict(without_sign_in(), TMPDIR=str(work / "tmp")))
         try:
             out, err = process.communicate(json.dumps(job), timeout=case["seconds"] + target.get("grace", GRACE))
         except subprocess.TimeoutExpired:

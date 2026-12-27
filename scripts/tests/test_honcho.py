@@ -22,7 +22,7 @@ class AutomatedRuns(unittest.TestCase):
     def test_the_author_is_a_program_without_an_id(self):
         env = automated_env({"HERMES_HOME": "/home"})
         self.assertEqual(json.loads(env.pop("HERMES_TURN_AUTHOR")), {"name": "automated run", "is_bot": True})
-        self.assertEqual(env, {"HERMES_HOME": "/home"})
+        self.assertEqual(env["HERMES_HOME"], "/home")
 
 
 if __name__ == "__main__":

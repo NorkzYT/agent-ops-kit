@@ -48,6 +48,14 @@ os.execv(rest[0], rest)
 """
 
 
+# What a session gets in place of a GitHub sign-in. Its folder for gh is empty, and nobody inside can write to it.
+NO_SIGN_IN = dict(GIT_CONFIG_COUNT="3", GIT_CONFIG_KEY_0="credential.helper", GIT_CONFIG_VALUE_0="",
+                  GIT_CONFIG_KEY_1="credential.https://github.com.helper", GIT_CONFIG_VALUE_1="",
+                  GIT_CONFIG_KEY_2="credential.https://gist.github.com.helper", GIT_CONFIG_VALUE_2="",
+                  GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="", GH_CONFIG_DIR="/run/agent-ops-kit/no-github-sign-in",
+                  DBUS_SESSION_BUS_ADDRESS="unix:path=/dev/null")
+
+
 def script(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
@@ -341,6 +349,7 @@ class Runner(Home):
         env = seen["env"]
         self.assertEqual(env["CLAUDE_FLEET_BRIDGE_KEY"], self.session.fleet_key("main-secret"))
         self.assertNotIn("leak", env.values())
+        self.assertLessEqual(NO_SIGN_IN.items(), env.items())
         self.assertEqual(env["PATH"].split(":")[0], str(node), "the link itself is hidden in the sandbox")
         self.assertTrue(all(p.startswith("/") and p != str(self.tree) for p in env["PATH"].split(":")))
         self.assertNotIn("HERMES_SAFE_MODE", env)
@@ -671,7 +680,7 @@ git status --short
                                                   "stdin", "stdout", "tty", "urandom", "zero"})
         self.assertEqual(shown["/tmp"], [top[1]] if top[0] == "tmp" else [])
         self.assertEqual([shown["/run"], shown[inside], shown[inside + "/bridge"]],
-                         [["agent-ops-kit"], ["bridge", "fleet_session.py"], ["bridge.sock"]])
+                         [["agent-ops-kit"], ["bridge", "fleet_session.py", "no-github-sign-in"], ["bridge.sock"]])
 
     def test_the_model_is_all_a_session_reaches(self):
         """A port, a socket without a file and one with a file. The same questions are answered outside."""
@@ -786,11 +795,27 @@ print(libc.unshare(0x10000000), errno.errorcode[ctypes.get_errno()])
         self.assertLessEqual(set(seen["env"]), {
             "LANG", "LC_ALL", "TZ", "USER", "LOGNAME", "PATH", "HOME", "HERMES_HOME", "PYTHONPATH", "CLAUDE_FLEET_BRIDGE_KEY", "PWD",
             "HERMES_INSTALL_STATE_DIR", "HERMES_DISABLE_LAZY_INSTALLS", "GIT_OPTIONAL_LOCKS", "GIT_PAGER", "PAGER", "NO_COLOR",
-            "TERMINAL_MAX_FOREGROUND_TIMEOUT", "FLEET_TMP"})
+            "TERMINAL_MAX_FOREGROUND_TIMEOUT", "FLEET_TMP", *NO_SIGN_IN})
         self.assertEqual(seen["env"]["CLAUDE_FLEET_BRIDGE_KEY"], self.session.fleet_key("main-secret"))
         first, relay, own = seen["handles"]
         self.assertEqual((relay, own), (["pipe"] * 3 + ["socket"], ["pipe"] * 3))
         self.assertLessEqual(set(first), {"pipe", "anon_inode"})
+
+    def test_git_finds_no_sign_in(self):
+        """Plain Git with a made-up helper, for every address and for github.com. The second question is the control."""
+        result = self.inside(r"""
+export GIT_CONFIG_GLOBAL="$FLEET_TMP/settings" GIT_CONFIG_NOSYSTEM=1
+printf '#!/bin/sh\necho called >> "$FLEET_TMP/called"\necho username=made-up\necho password=made-up\n' > "$FLEET_TMP/helper"
+chmod +x "$FLEET_TMP/helper"
+git config --file "$GIT_CONFIG_GLOBAL" credential.helper "$FLEET_TMP/helper"
+git config --file "$GIT_CONFIG_GLOBAL" credential.https://github.com.helper "$FLEET_TMP/helper"
+ask() { printf 'protocol=https\nhost=github.com\n\n' | "$@" git credential fill 2>/dev/null | grep -c made-up; }
+ask env; test -e "$FLEET_TMP/called"; echo "called $?"
+ask env -u GIT_CONFIG_COUNT; test -e "$FLEET_TMP/called"; echo "called $?"
+ls -A "$GH_CONFIG_DIR"; touch "$GH_CONFIG_DIR/hosts.yml" 2>/dev/null; chmod 700 "$GH_CONFIG_DIR" 2>/dev/null; echo "folder $?"
+""")
+        self.assertEqual((result.returncode, result.stdout.split("\n")),
+                         (0, ["0", "called 1", "2", "called 0", "folder 1", ""]), result.stderr)
 
     def test_a_session_cannot_read_or_cut_the_log_of_its_caller(self):
         log = self.root / "log"
@@ -867,7 +892,9 @@ for n in range(1000):
         self.assertEqual(result.returncode, 0, result.stderr)
         seen = json.loads(json.loads(result.stdout)["reason"])
         self.assertEqual((seen["there"], seen["planted"], seen["networks"], seen["reach"]), ([], [], ["lo"], ["reached"]))
-        self.assertEqual(seen["folders"], {str(self.home): [".hermes"], "/run": ["agent-ops-kit"], inside: ["bridge", "fleet_session.py"]})
+        self.assertEqual(seen["folders"], {str(self.home): [".hermes"], "/run": ["agent-ops-kit"],
+                                           inside: ["bridge", "fleet_session.py", "no-github-sign-in"]})
+        self.assertLessEqual(NO_SIGN_IN.items(), seen["env"].items())
         self.assertEqual((seen["rights"], seen["host"], "FLEET_TMP" in seen["env"]), (["1", 0], "localhost", False))
 
     def test_a_worker_gets_the_box_when_it_is_installed(self):
