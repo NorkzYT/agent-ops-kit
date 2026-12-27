@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -234,11 +235,22 @@ class Starts(Fixture):
             fleet_candidate.run(self.root, "0" * 40, apply=True)
         self.blocked(4)
 
-    def test_book_learning(self):
-        learn = load("knowledge_learn", SCRIPTS / "knowledge-learn.py")
-        with (self.root / "log").open("w") as log:
-            self.assertEqual(learn.run_bounded([str(self.dump("hermes"))], log, 60), (0, False))
-        self.blocked()
+    def test_book_learning_as_make_starts_it(self):
+        """With the options that the Makefile gives Python, and with -I, which hides the folder of the script."""
+        options = re.search(r'python3 (.*)scripts/knowledge-learn\.py "\$\$\{args\[@\]\}"', (SCRIPTS.parent / "Makefile").read_text())
+        agent, book = self.root / "agent", self.root / "hermes/profiles/alpha/knowledge/book.md"
+        for path, text in ((agent / "agent/__init__.py", ""), (book, "# One\n"),
+                           (agent / "agent/learn_prompt.py", "def build_learn_prompt(request):\n    return '[/learn] ' + request\n")):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        self.dump("hermes")
+        env = dict(os.environ, HERMES_HOME=str(self.root / "hermes"), HERMES_AGENT_DIR=str(agent), HERMES_PYTHON=sys.executable)
+        for count, flags in enumerate((options[1].split(), ["-I"]), 1):
+            with self.subTest(flags=flags):
+                result = subprocess.run([sys.executable, *flags, "scripts/knowledge-learn.py", "alpha"], cwd=SCRIPTS.parent, env=env,
+                                        capture_output=True, text=True, timeout=60)
+                self.assertTrue(self.seen.exists(), result.stdout + result.stderr)
+                self.blocked(count)
 
     def test_code_map(self):
         """With the options that the Makefile gives Python, which hide the folder of the script."""
