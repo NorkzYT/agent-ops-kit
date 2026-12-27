@@ -24,6 +24,7 @@ import fleet_supervisor
 import git_sign_in
 import kit_eval
 
+GH = shutil.which("gh")  # the search and the run use this one, wherever it is
 NO_BUS = "unix:path=/dev/null"
 TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
 # Stands in for an agent or a test command: keeps the environment that it really received.
@@ -143,18 +144,23 @@ class Block(Fixture):
                 git_sign_in.without_sign_in(dict(GIT_CONFIG_COUNT=count))
         self.assertEqual(git_sign_in.without_sign_in(dict(GIT_CONFIG_COUNT=""))["GIT_CONFIG_COUNT"], "3")
 
-    @unittest.skipUnless(shutil.which("gh") or os.getenv("CI"), "gh is not installed")  # in CI it fails without gh
+    @unittest.skipUnless(GH or os.getenv("CI"), "gh is not installed")  # in CI it fails without gh
     def test_gh_finds_no_sign_in(self):
         def token(env):
-            result = subprocess.run(["gh", "auth", "token"], env=env, cwd=self.root, capture_output=True, text=True, timeout=30)
-            return result.stdout or result.stderr
-        nothing = "no oauth token found for github.com\n"  # and not an error about its folder, which would prove nothing
+            result = subprocess.run([GH or "gh", "auth", "token"], env=env, cwd=self.root, capture_output=True, text=True, timeout=30)
+            return result.stdout + result.stderr
+
+        def nothing(env):
+            said = token(env)
+            self.assertIn("no oauth token", said)  # and not an error about its folder, which would prove nothing
+            for made_up in ("made-up-token", "from-variable"):
+                self.assertNotIn(made_up, said)
         self.assertEqual(token(self.plain), "made-up-token\n", "without the block gh has one")
         for name in ("GH_TOKEN", "GITHUB_TOKEN"):
             other = {**self.plain, "GH_CONFIG_DIR": str(self.root / "none"), name: "from-variable"}
             self.assertEqual(token(other), "from-variable\n")
-            self.assertEqual(token(git_sign_in.without_sign_in(other)), nothing)
-        self.assertEqual(token(git_sign_in.without_sign_in(self.plain)), nothing)
+            nothing(git_sign_in.without_sign_in(other))
+        nothing(git_sign_in.without_sign_in(self.plain))
 
     def test_gh_does_not_reach_the_keyring(self):
         """With an empty folder gh still asks the keyring of the desktop, over this address."""
