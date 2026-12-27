@@ -162,16 +162,16 @@ check "ui-audit-project needs PROJECT (exit 2, nothing run)" '[[ $rc == 2 && ! -
 check "ui-audit-project without deps points at the opt-in install" '[[ $rc == 1 && ! -s "$tmp/log" ]] && grep -q "TOOL_PILOTS_ALLOW_DOWNLOADS=1" "$tmp/out"'
 
 : >"$tmp/log"; (cd "$tmp" && prun env PROJECT=/srv/my\ site PAGES="index.html,docs/a b.html" OUT=rel/out bash "$tmp/kit/scripts/ui-audit-project.sh") >/dev/null 2>&1 && rc=0 || rc=$?
-check "ui-audit-project passes guarded args to all three runners" '[[ $rc == 0 && $(grep -c "^node" "$tmp/log") == 3 ]] \
+check "ui-audit-project passes guarded args to all four runners" '[[ $rc == 0 && $(grep -c "^node" "$tmp/log") == 4 ]] \
   && grep -Eqx "node scripts/run-axe.mjs --project /srv/my site --page-path index.html --page-path docs/a b.html --out $tmp/rel/out --run-id [0-9]{8}T[0-9]{6}Z-[0-9]+ @ $tmp/kit/tools/ui-audit-pilot" "$tmp/log" \
-  && grep -q "^node scripts/run-impeccable.mjs --project" "$tmp/log"'
-check "ui-audit-project shares one run id across the three runners" '[[ $(grep -o -- "--run-id [^ ]*" "$tmp/log" | sort -u | wc -l) == 1 ]]'
+  && grep -q "^node scripts/run-layout.mjs --project" "$tmp/log" && grep -q "^node scripts/run-impeccable.mjs --project" "$tmp/log"'
+check "ui-audit-project shares one run id across the four runners" '[[ $(grep -o -- "--run-id [^ ]*" "$tmp/log" | sort -u | wc -l) == 1 ]]'
 
 # make passes variables through the environment: quotes and spaces survive.
 if [[ -d "$root/tools/ui-audit-pilot/node_modules" ]] && have_make=$(command -v make); then
   q="'"
   : >"$tmp/log"; prun make -s -C "$root" ui-audit-project "PROJECT=/srv/it${q}s a site" "PAGES=a b.html" "OUT=/srv/o${q}ut" >"$tmp/out" 2>&1 && rc=0 || rc=$?
-  check "make ui-audit-project keeps quotes/spaces in PROJECT/PAGES/OUT" '[[ $rc == 0 && $(grep -c "^node" "$tmp/log") == 3 ]] \
+  check "make ui-audit-project keeps quotes/spaces in PROJECT/PAGES/OUT" '[[ $rc == 0 && $(grep -c "^node" "$tmp/log") == 4 ]] \
     && grep -q -- "--project /srv/it${q}s a site --page-path a b.html --out /srv/o${q}ut --run-id" "$tmp/log"'
   : >"$tmp/log"; prun make -s -C "$root" tool-pilots-check "TOOLS=bad${q}tool" >"$tmp/out" 2>&1 && rc=0 || rc=$?
   check "make tool-pilots-check passes TOOLS with a quote to the script (refused as unknown)" 'grep -q "unknown tool" "$tmp/out" && ! grep -q "unexpected EOF" "$tmp/out"'
@@ -180,7 +180,7 @@ else
 fi
 
 : >"$tmp/log"; prun env PROJECT=/srv/site STUB_EXIT_axe=2 bash "$tmp/kit/scripts/ui-audit-project.sh" >/dev/null 2>&1 && rc=0 || rc=$?
-check "findings only -> exit 2, all runners still run" '[[ $rc == 2 && $(grep -c "^node" "$tmp/log") == 3 ]]'
+check "findings only -> exit 2, all runners still run" '[[ $rc == 2 && $(grep -c "^node" "$tmp/log") == 4 ]]'
 
 : >"$tmp/log"; prun env PROJECT=/srv/site STUB_EXIT_axe=2 STUB_EXIT_impeccable=1 bash "$tmp/kit/scripts/ui-audit-project.sh" >/dev/null 2>&1 && rc=0 || rc=$?
 check "a tool error wins over findings -> exit 1" '[[ $rc == 1 ]]'

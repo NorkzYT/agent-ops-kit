@@ -59,6 +59,8 @@ make ui-audit-project PROJECT=/abs/path/to/dist PAGES=index.html,pricing/index.h
   `..`, query strings or symlinks that leave the directory.
 - The server returns 404 for hidden files (`.env`, `.git/...`) and for any
   type other than HTML/CSS/JS/images/fonts (no JSON, databases or keys).
+- The layout check opens each page 320 and 390 pixels wide, names the element that is too wide and finds dead
+  links inside the site. It does not follow links to other sites.
 - Each run writes into a new directory `OUT/<run-id>/` (default `OUT` is
   `tools/ui-audit-pilot/reports/project-<name>-<hash>`, so two projects with
   the same basename never share it). Nothing already in `OUT` is deleted or
@@ -68,7 +70,7 @@ make ui-audit-project PROJECT=/abs/path/to/dist PAGES=index.html,pricing/index.h
   `PROJECT`, or `PROJECT` itself / a parent of it. LHCI uploads to the
   filesystem only.
 - Exit (`bash scripts/ui-audit-project.sh`, same variables): 1 if a tool
-  errored or a guard refused, else 2 if axe or Lighthouse found failures,
+  errored or a guard refused, else 2 if the layout check, axe or Lighthouse found failures,
   else 0. Through `make` any failure exits 2; the script's code shows as
   `Error 1` / `Error 2`. Impeccable findings are advisory.
 - Requests the page makes to non-loopback hosts go to a dead proxy (in the

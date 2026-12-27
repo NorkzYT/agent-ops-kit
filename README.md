@@ -28,7 +28,7 @@ watch it open the page in Orca Browser, then review the patch and test results
 in the same workspace. Claude Code handles implementation. When a decision
 needs a second opinion, Hermes can ask specialist profiles.
 
-![One task: Orca Chat sends it to Hermes, which can open a visible browser, delegate coding or consult specialists, then return evidence to Orca. A company for each project: you set the mission and approve releases, the chief executive decides with the departments, managers plan, Claude workers build, and reviewed and tested changes come back to you on a draft pull request. CLIProxyAPI, Claude Max proxy, Honcho, Ollama and Paperclip provide the underlying services.](docs/assets/flow.drawio.svg)
+![One task: Orca Chat sends it to Hermes, which can open a visible browser, delegate coding or consult specialists, then return evidence to Orca. A company for each project: you set the mission and approve releases, the chief executive decides with the departments, managers plan and Claude workers build one task each. Automatic checks look for files that are not allowed, weaker tests, hidden characters and a missing test run. A separate reviewer then reads your project rules and accepts the change or sends it back once. After the complete tests and staging the proven change comes back to you on a draft pull request. CLIProxyAPI, Claude Max proxy, Honcho, Ollama and Paperclip provide the underlying services.](docs/assets/flow.drawio.svg)
 
 **You’ll need a Linux host and your own ChatGPT and Claude Max accounts.** The kit sets
 up the services and agent instructions. You supply the credentials and any
@@ -100,8 +100,10 @@ answer automatically. See [Run a project as a company](docs/company.md).
 2. A Claude worker builds it in its own checkout. In the
    [sandbox](docs/orca-fleet.md#run-coding-workers-as-hermes-sessions) it sees none
    of your credentials, your home folder or your other repositories.
-3. A separate reviewer accepts or refuses exactly that change. A refusal goes back
-   to a worker once. With `carry` that repair starts with the earlier change in place.
+3. Checks without a model refuse files that are not allowed and list what deserves a
+   look: tests that were removed or skipped, hidden characters, no test run after the
+   last edit. A separate reviewer gets that list and the project's own `AGENTS.md`, and
+   accepts or refuses exactly that change. A refusal goes back to a worker once. With `carry` that repair starts with the earlier change in place.
 4. A change under a path you listed, such as payments, also needs a signature: yours,
    or the chief executive's after technology and security agreed.
 5. Accepted changes are combined and go through the complete tests and a local
@@ -150,6 +152,31 @@ make kit-protected BASE=origin/main         # changed files only you may merge
 Workers and reviewers are measured in their real sandbox, each version with its own
 rules. The loop cannot change its own judge, limits or gates, and it never merges. See
 [Improve the kit from its own failures](docs/self-improvement.md).
+
+### Ideas from other projects
+
+Outside projects inspired single parts of the kit. Only the part named here was taken, as an idea and in our own
+code. The rest was not. Files, reasons and sources: [Agent tools we reviewed](docs/agent-tools-review.md).
+
+| Project | The one part we took | Status |
+|---------|----------------------|--------|
+| [paperclip](https://github.com/paperclipai/paperclip) | The task board itself, without its usage data | in the kit |
+| [ArtJack/verdict](https://github.com/topics/ai-agents) | Repeat a failed CI run once | in the kit, off by default |
+| [humanlayer](https://github.com/humanlayer/humanlayer) | Tell workers their files and limits | in the kit |
+| [superpowers](https://github.com/obra/superpowers) | Test a new rule against the old one | in the kit |
+| [oh-my-claudecode](https://github.com/Yeachan-Heo/oh-my-claudecode) | Name the failing test in a CI repair | in the kit |
+| [mattpocock/skills](https://github.com/mattpocock/skills) | Give the reviewer the project's rules | in the kit |
+| [agent-skills](https://github.com/addyosmani/agent-skills) | Point to deleted, skipped and weaker tests | in the kit |
+| [claude-code-best-practice](https://github.com/shanraisshan/claude-code-best-practice) | See whether a test ran after the last edit | in the kit, sandboxed workers only |
+| [BMAD-METHOD](https://github.com/bmad-code-org/BMAD-METHOD) | Stop and ask instead of guessing | in the kit, not yet measured |
+| [compound-engineering](https://github.com/EveryInc/compound-engineering-plugin) | First a check, then a written rule | in the kit |
+| [taste-skill](https://github.com/Leonxlnx/taste-skill) | Name what is too wide on a phone | in the kit, you start it |
+| [Front-End-Checklist](https://github.com/thedaviddias/Front-End-Checklist) | Fail on faults such as dead links | in the kit, you start it |
+| [OpenSpec](https://github.com/Fission-AI/OpenSpec) | Check the form of a task text | in the kit |
+| [ECC](https://github.com/affaan-m/ECC) | Point to invisible characters | in the kit |
+| [graphify](https://github.com/Graphify-Labs/graphify) | Check code that depends on a change | an example in the docs |
+| [ponytail](https://github.com/DietrichGebert/ponytail), [gsd-core](https://github.com/open-gsd/gsd-core), [spec-kit](https://github.com/github/spec-kit) | One sentence each for workers | waits for a test |
+| [archify](https://github.com/tt-a1i/archify), [OmniRoute](https://github.com/cheaper-inference/OmniRoute) | Nothing | not taken |
 
 ## Update and configure
 
@@ -312,7 +339,7 @@ TOOL_PILOTS_ALLOW_DOWNLOADS=1 make tool-pilots-install   # TOOLS=ui-audit or TOO
 |-------|--------------|--------|------|
 | Marketing video | Renders with pinned HyperFrames after claims, asset-rights and project gates, then ffprobe QA. `ENGINE=remotion` is the legacy lane; no fallback between engines. | Gates check the recorded facts and provenance, not the rights themselves. Not network-isolated. Publishing waits for approval. | [docs/marketing-video.md](docs/marketing-video.md) |
 | Visual explainers | The `anatomy` skill builds an interactive isometric SVG/HTML figure when you ask to see how something works; plain questions still get text. | Headless Chrome flags are not a sandbox; never point it at untrusted pages. Keep only one of this and Hermes' optional `creative/anatomy`. | `hermes/skills/anatomy/references/upstream-notice.md` |
-| UI audits | axe-core, Lighthouse CI and Impeccable (advisory) on your own built static pages, served on `127.0.0.1`. | Not accessibility sign-off; no performance assertions; no dev servers or client-routed SPAs. | [docs/tool-pilots.md](docs/tool-pilots.md), [tools/ui-audit-pilot/README.md](tools/ui-audit-pilot/README.md) |
+| UI audits | A phone-width and dead-link check, axe-core, Lighthouse CI and Impeccable (advisory) on your own built static pages, served on `127.0.0.1`. | Not accessibility sign-off; no performance assertions; no dev servers or client-routed SPAs. | [docs/tool-pilots.md](docs/tool-pilots.md), [tools/ui-audit-pilot/README.md](tools/ui-audit-pilot/README.md) |
 | BrowserOS neo | Browser in Docker with a noVNC viewer and Hermes MCP after a separate `hermes-enable`. | Loopback ports, but not isolated from host processes. Real-account login is NO-GO. | [docs/browseros-neo.md](docs/browseros-neo.md) |
 
 ```bash

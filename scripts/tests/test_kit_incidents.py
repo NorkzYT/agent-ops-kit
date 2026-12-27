@@ -238,6 +238,13 @@ class Incidents(unittest.TestCase):
         self.assertEqual(json.dumps(self.rows()), json.dumps(self.rows()))
         self.assertEqual(kit.table(self.rows()), kit.table(self.rows()))
 
+    def test_a_repeated_mistake_asks_for_a_check_before_a_rule(self):
+        book = kit.Book()
+        book.add("suite-failed", "test a", "sample", "handoff.log:1")
+        self.assertNotIn("first add a check", kit.table(book.result()))
+        book.add("suite-failed", "test a", "sample", "handoff.log:9")
+        self.assertIn("first add a check that needs no model", kit.table(book.result()))
+
     def test_order_is_how_often_times_how_much(self):
         def refused(count, word):
             return [dict(tool_name="Bash", tool_input=dict(command=word))] * count

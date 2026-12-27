@@ -82,7 +82,7 @@ test('a child started with the tool env really sees none of the hostile values',
 });
 
 test('no tool runner spreads process.env into a child', () => {
-  for (const f of ['run-impeccable.mjs', 'run-lhci.mjs', 'run-axe.mjs', 'lib/chrome.mjs']) {
+  for (const f of ['run-impeccable.mjs', 'run-lhci.mjs', 'run-axe.mjs', 'run-layout.mjs', 'lib/chrome.mjs']) {
     assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'scripts', f), 'utf8'), /\.\.\.process\.env|env:\s*process\.env/, f);
   }
 });

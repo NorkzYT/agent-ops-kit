@@ -73,6 +73,7 @@ class Reviewer(Home):
         self.assertEqual(seen["args"][3:], ["chat", "-Q", "--query-file", "-", "--reasoning", "medium", "--max-turns", "20",
                                             "--run-budget", "600", "--toolsets", "skills"])
         self.assertIn(data, seen["prompt"])
+        self.assertIn("project_rules, if given, are the project's own written rules", seen["prompt"])
         self.assertEqual(seen["env"]["CLAUDE_FLEET_BRIDGE_KEY"], self.session.fleet_key("main-secret"))
         args = json.loads((self.root / "bin/bwrap.json").read_text())
         self.assertNotIn(str(self.repo), args)

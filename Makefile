@@ -846,7 +846,7 @@ ui-audit: ## Run axe, Lighthouse CI and Impeccable on the owned fixtures; report
 	 if (( rc )); then $(UI_ABS) warn "ui-audit finished with exit $$rc (2 = seeded findings)"; else $(UI_ABS) ok "ui-audit finished"; fi; exit $$rc
 
 ##| PROJECT is an absolute directory of built static pages (not your home, /, a hidden or system dir); the pilot serves only that directory on 127.0.0.1 and only navigates to the listed pages (other localhost URLs are refused as targets; pages can still load subresources from other 127.0.0.1 ports; no network isolation). Each run writes a new OUT/<run-id>/ (default OUT tools/ui-audit-pilot/reports/project-<name>-<hash>), never into PROJECT, and never deletes or overwrites existing reports. make exits 2 on any failure; the script's own code (shown as Error 1 = tool error/refused, Error 2 = findings) is in docs/tool-pilots.md.
-ui-audit-project: ## Run axe, Lighthouse CI and Impeccable on your own static pages [PROJECT=/abs/dir PAGES=index.html,docs/a.html OUT=]
+ui-audit-project: ## Run the phone-width and link check, axe, Lighthouse CI and Impeccable on your own static pages [PROJECT=/abs/dir PAGES=index.html,docs/a.html OUT=]
 	@bash scripts/ui-audit-project.sh
 
 ##@ Tests (offline)

@@ -260,12 +260,12 @@ class PilotColour(unittest.TestCase):
 
     def test_ui_audit_project_run_id_and_exit_codes(self):
         native = b"runner scripts/run-%s.mjs \x1b[32mnative\x1b[0m\n"
-        for extra, rc in (({}, 0), ({"STUB_EXIT_axe": "2"}, 2), ({"STUB_EXIT_lhci": "1", "STUB_EXIT_impeccable": "2"}, 1)):
+        for extra, rc in (({}, 0), ({"STUB_EXIT_axe": "2"}, 2), ({"STUB_EXIT_layout": "2"}, 2), ({"STUB_EXIT_lhci": "1", "STUB_EXIT_impeccable": "2"}, 1)):
             with self.subTest(rc=rc):
                 out, err, f_out, _, tty = self.matrix("ui-audit-project.sh", [], dict(extra, PROJECT="/srv/site"), rc)
                 self.assertEqual(err, b"")
                 # runner output is passed through byte for byte, colour off included
-                self.assertEqual(out.count(b"\x1b[32mnative\x1b[0m"), 3)
+                self.assertEqual(out.count(b"\x1b[32mnative\x1b[0m"), 4)
                 self.assertIn(native % b"axe", out)
                 last = out.splitlines(keepends=True)[-1]
                 self.assertRegex(last, rb"^\[agent-ops-kit\] run id (\d{8}T\d{6}Z-\d+) \(reports in <OUT>/\1/\)\n$")

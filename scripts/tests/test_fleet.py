@@ -5,8 +5,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 import fleet
+import test_fleet_hints
 
 
 class Fleet(unittest.TestCase):
@@ -50,6 +51,13 @@ class Fleet(unittest.TestCase):
         self.assertEqual(self.call("backlog")["next"], ["second"])
         self.call("update", dict(id="other", state="blocked", evidence="stopped"))
         self.assertEqual(self.call("status")["next"], ["second", "third"])
+
+    def test_a_new_task_is_added_and_its_unclear_text_is_named(self):
+        self.assertEqual(self.call("add", dict(self.task, objective="Fix the empty list", acceptance="Run the web tests")),
+                         dict(ok=True, paused=False))
+        result = self.call("add", dict(self.task, id="vague", objective="Fix the empty list", acceptance="Fix the empty list"))
+        self.assertEqual(result["check"], ["acceptance repeats the objective. Say how a reviewer can tell that it is done"])
+        self.assertIn("vague", self.call("status")["tasks"])
 
     def test_finished_change_keeps_its_lane_but_frees_its_place(self):
         row = dict(priority="P1", depends=[], created=1)
@@ -291,8 +299,11 @@ test "$(cat partial)" = preserved
             return {"terminal": {"handle": "term"}}
         with patch.object(fleet.supervisor, "orca", side_effect=cli):
             self.run_action("dispatch", apply=True)
+        test_fleet_hints.session(self.root / ".local/share/agent-ops-kit/fleet-coder", "20260101-000000-work-1",
+                                 [test_fleet_hints.TEST, test_fleet_hints.EDIT])
         self.assertEqual(subprocess.run(commands[0], cwd=work, capture_output=True,
-                                        env=dict(fleet.os.environ, HERMES_HOME="/other")).returncode, exit_code)
+                                        env=dict(fleet.os.environ, HERMES_HOME="/other", HOME=str(self.root))).returncode, exit_code)
+        self.assertIs(json.loads((self.root / "state.json").read_text())["tasks"]["first"]["tested"], False)
         self.assertNotEqual(subprocess.run(commands[0], cwd=work, capture_output=True).returncode, 0)
         self.assertEqual(self.run_action("status")["tasks"]["first"], expected)
         if recovery:
@@ -309,6 +320,7 @@ test "$(cat partial)" = preserved
         self.assertIn('/.hermes {"name":"automated run","is_bot":true}\n', output.read_text())
         self.assertIn("Acceptance: Test", output.read_text())
         self.assertIn("Make the smallest change that a person can still read.", output.read_text())
+        self.assertIn("If something you need is missing or contradictory, stop and say what. Do not guess.", output.read_text())
         self.assertEqual("Do the best job you can with $25 of compute." in output.read_text(), bool(exit_code))
         self.assertEqual(output.stat().st_mode & 0o077, 0)
 

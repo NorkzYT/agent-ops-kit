@@ -20,6 +20,7 @@ The root `README.md` is the fast path. These pages hold the detail.
 | [../tools/ui-audit-pilot/README.md](../tools/ui-audit-pilot/README.md) | Pilot: axe-core, Lighthouse CI (filesystem upload only) and the Impeccable detector (advisory) on owned 127.0.0.1 fixtures or your own static pages; `make ui-audit`, `make ui-audit-project` |
 | [company.md](company.md) | Run a project as a company: one mission, roles that decide between themselves, what still comes to you, `make company`, `make company-status`, `make fleet-approve` |
 | [self-improvement.md](self-improvement.md) | Improve the kit from its own failures: count them, make a case, compare two revisions, files only the owner may change; `make kit-incidents`, `make kit-eval`, `make kit-protected` |
+| [agent-tools-review.md](agent-tools-review.md) | Outside agent tools we reviewed: the one part each inspired, where it lives, what we left out and why |
 | [work-push.md](work-push.md) | Push finished local work to GitHub every hour, each branch under its own name |
 | [company-backup.md](company-backup.md) | Back up company notes and the Paperclip board to one private repository every day |
 | [disk-care.md](disk-care.md) | Trim Docker's build cache and leftover volumes every night, and get a message only when the disk needs a decision |

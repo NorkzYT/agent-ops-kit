@@ -21,6 +21,7 @@ What follows from it:
 
 - One change at a time, small enough that a person still reads it.
 - Every new bug becomes an eval before the prompt is touched.
+- A mistake that repeats first gets a check that needs no model. A written rule comes second, for what no check can catch.
 - Give each round a budget in the task: "Do the best job you can with $N of compute".
 - Stop after two rounds in a row without a measured gain.
 - The loop can never change its own judge, gates or budget.

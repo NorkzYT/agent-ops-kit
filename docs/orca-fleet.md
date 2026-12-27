@@ -195,6 +195,10 @@ make fleet-backlog
 make fleet-dispatch WORKERS=1
 ```
 
+`fleet-add` also checks the form of the two texts, without a model. The task is added in any case. `check` in the
+answer names what is unclear: a placeholder, an acceptance that repeats the objective or names no test or visible
+result, a text under three words, or invisible characters. Tasks from a roadmap or from CI are not checked.
+
 Preview starts nothing. To select models manually, leave the model setting blank.
 Open one Orca worker per eligible ID in a separate worktree. Have each worker
 claim its ID before editing, using its actual worktree handle and branch.
@@ -719,7 +723,12 @@ Provide three reviewed operator adapters in the same folder. Give them mode 0700
 
 - `review-patch` reads a JSON assignment and diff on stdin and emits JSON with
   boolean `accept` and a nonempty `reason`. Optional `context` in the policy maps
-  task IDs to approved base file paths. The example below asks the
+  task IDs to approved base file paths. `project_rules` holds the first 20,000 characters of the
+  project's `AGENTS.md`, or else `CLAUDE.md`, as it was before the change. `hints` is a list
+  that `scripts/fleet_hints.py` writes without a model: tests the change deletes, skips or takes an assertion
+  from, invisible or direction-changing characters it adds, and a
+  worker that ran no test after its last edit. The last one needs `"runner": "hermes"`, because the other
+  runner keeps no session. It blocks nothing and can miss things. The example below asks the
   software-engineering profile on Opus in a fresh locked session that can read its
   books and nothing else. It needs the sandbox, bridge and home from
   [this setup](#run-coding-workers-as-hermes-sessions). A busy bridge or an
@@ -741,6 +750,10 @@ make fleet-handoff-install PROJECT=sample
 systemctl --user status agent-ops-handoff-sample.timer
 tail "$folder/handoff.log"
 ```
+
+Install `review-patch` again after a kit update. An older copy does not tell the reviewer what `project_rules` and
+`hints` are. What a reviewer reads belongs to the approval, so a waiting change is reviewed again, and an approval
+you gave before the update has to be given again.
 
 The timer checks three minutes after each run. It preserves worker checkouts,
 blocks unsupported patches, holds the lower priority one of two that share a file, keeps the files of a
@@ -766,6 +779,8 @@ A listed file may sit in a hidden folder, or stay executable if it already was.
 It may also have up to 2,000,000 bytes instead of 512,000, but the patch limit stays at 120,000 bytes.
 Every worker's prompt names the allowed file types, folders and extra files, read from the same settings, and
 the limits of one change.
+The prompt also says to stop and name what is missing or contradictory instead of guessing. Whether that sentence
+helps is not yet measured.
 A worker that changes no file is blocked. The evidence then ends with its own report, which nobody checked.
 To hold sensitive changes for yourself, add `"approval": ["migrations/"]`. A
 reviewed change under such a path waits until you run
@@ -787,6 +802,18 @@ placed is blocked with its worker's report instead of being reviewed again, unle
 earlier worker had not finished or your checks had refused the change. Checks can fail by chance, so they then
 run a second time.
 
+### Check what depends on a change
+
+A change can break code in files it does not touch. Only the project knows its packages, so this belongs in its own
+`check-patch`. A pnpm workspace, for example, can type-check each changed package and all packages that use it.
+`...[HEAD]` selects them, because the reviewed change is staged on top of `HEAD` while the check runs:
+
+```bash
+pnpm --filter "...[HEAD]" --if-present run typecheck
+```
+
+Without such a tool, run the type check of the whole repository. The kit does not do this for you.
+
 ### Repair failed CI
 
 The handoff service can watch CI for the commit it published. It needs an
@@ -800,8 +827,8 @@ add `ci` to `handoff.json`.
 
 Each failing step queues one P0 repair in the `ci` lane. The worker reproduces
 the step locally. The normal review, staging and publication steps still apply.
-Prompts contain the job and step names and never the CI logs. A step gets two
-repairs until CI passes again. An unfinished or blocked repair prevents another.
+The prompt has the job and step names and up to five failing tests that the log of the job names, as data.
+Nothing else of the log reaches it. A step gets two repairs until CI passes again. An unfinished or blocked repair prevents another.
 
 CI also fails when only the machine is broken, for example because a port is
 taken. Add `"rerun":true` inside `ci` to have GitHub repeat the failed jobs of a

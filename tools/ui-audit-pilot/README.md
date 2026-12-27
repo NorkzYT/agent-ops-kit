@@ -74,6 +74,7 @@ Exit codes:
 
 | Script | 0 | 2 | 1 |
 |---|---|---|---|
+| `run-layout` | no fault | a fault found | scan error |
 | `run-axe` | no violations | violations found | scan error |
 | `run-lhci` | all error-level assertions pass | an assertion failed | tool error |
 | `run-impeccable` | scans completed (findings are advisory) | not used | scan error, reported as `SCAN ERROR` |
@@ -86,10 +87,16 @@ exit 2 by design.
 Fresh machine setup and the Make entry point: `docs/tool-pilots.md`.
 
 ```bash
+node scripts/run-layout.mjs --project /abs/dist --page-path index.html --out /abs/reports
 node scripts/run-axe.mjs --project /abs/dist --page-path index.html --page-path docs/a.html --out /abs/reports
 node scripts/run-lhci.mjs --project /abs/dist --page-path index.html --out /abs/reports
 node scripts/run-impeccable.mjs --project /abs/dist --page-path index.html --out /abs/reports
 ```
+
+`run-layout` opens each page 320 and 390 pixels wide. It names the outermost element that is wider than the screen,
+a missing viewport setting and dead links inside the site. It needs Node and Chrome, no installed package. A link
+counts as alive if the file, `<name>.html` or `<name>/index.html` exists in the directory. A site that is served
+below a path such as `/app/` needs that folder in the directory. Links to other sites are not opened.
 
 The script serves only that directory itself; guards (`scripts/lib/project.mjs`,
 checked before a browser starts) refuse `/`, `$HOME` and its parents, hidden

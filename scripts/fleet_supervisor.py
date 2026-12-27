@@ -256,6 +256,8 @@ def worker(folder, key, attempt):
               "No additional agents, live services, spending, secrets, deployment, merges, "
               "messages or ledger changes. Exclude credentials, secrets, customer and production data. "
               "Report revision, files, tests and blockers. "
+              # Not yet measured against real workers with make kit-eval.
+              "If something you need is missing or contradictory, stop and say what. Do not guess. "
               "Make the smallest change that a person can still read. "
               "The runner records your report for independent review.\n"
               f"Objective: {task['objective']}\nAcceptance: {task['acceptance']}")
@@ -319,13 +321,15 @@ def worker(folder, key, attempt):
                 if code:
                     break
     finally:
+        from fleet_hints import tested
+        ran = tested(Path(task["worktree"]))
         with locked(folder) as state:
             current = state["tasks"][key]
             if current.get("attempt") == attempt and current["state"] == "running":
                 note = ""
                 if stop:
                     note = f" Budget stop ({stop}). Review prior logs and diff, diagnose and split remaining work before retry."
-                current.update(state="review" if code == 0 else "blocked", updated=int(time.time()),
+                current.update(state="review" if code == 0 else "blocked", updated=int(time.time()), tested=ran,
                                evidence=f"Exit {code}. Inspect {output.name} and {task['worktree']}.{note}")
                 save(path, state)
     print(f"Worker exited {code}. Review {output}")

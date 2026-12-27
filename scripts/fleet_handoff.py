@@ -17,6 +17,7 @@ import time
 import fleet
 import fleet_candidate
 import fleet_ci
+import fleet_hints
 from fleet import require, save, slug
 from fleet_supervisor import SAFE, git, locked, verify
 import work_push as work
@@ -211,6 +212,10 @@ def assignment(folder, key, task, patch):
         require(any(path.startswith(prefix) for prefix in policy["prefixes"])
                 and Path(path).suffix in policy["extensions"], "Invalid review context")
         request.setdefault("base_files", {})[path] = git(task["worktree"], "show", task["base"] + ":" + path)
+    if rules := fleet_hints.rules(task["worktree"], task["base"]):
+        request["project_rules"] = rules
+    if hints := fleet_hints.hints(request["diff"], task.get("tested")):
+        request["hints"] = hints
     payload = json.dumps(request, sort_keys=True).encode()
     return payload, hashlib.sha256(payload).hexdigest()
 

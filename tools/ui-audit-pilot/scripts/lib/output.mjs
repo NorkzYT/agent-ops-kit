@@ -87,7 +87,7 @@ export function newRunId(now = new Date()) {
 
 /**
  * Create base/<run-id>/ and return it. A generated id must be new. An explicit
- * id (shared by the three runners of one ui-audit-project run) may already
+ * id (shared by the four runners of one ui-audit-project run) may already
  * exist as a real directory; files inside are still created exclusively.
  */
 export function createRunDir(base, runId) {

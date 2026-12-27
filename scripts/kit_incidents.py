@@ -424,6 +424,8 @@ def table(result):
         for row in group[:SHOWN]:
             lines += [line("  " + row["detail"], [row]), "    " + "  ".join(row["evidence"])]
         lines += [f"  and {len(group) - SHOWN} more"] if len(group) > SHOWN else []
+    if any(row["count"] > 1 for row in rows):
+        lines.append("For a mistake that repeats, first add a check that needs no model. Write a rule only for what no check can catch.")
     return "\n".join(lines + [f"{result['runs']} worker runs read, {result['skipped']} broken files or lines skipped. "
                               "Price is the list price, '-' is unknown."])
 

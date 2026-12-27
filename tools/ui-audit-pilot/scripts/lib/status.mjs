@@ -33,6 +33,16 @@ export function axeRequestWarnings(s, name, report) {
 
 export const axeNote = (s) => `${s.hint('Note:')} a clean axe scan is not accessibility sign-off; check keyboard use and accessible names manually.`;
 
+// layout ---------------------------------------------------------------------
+
+/** One line per page and one per fault. A page can choose its names, so control characters are dropped. */
+export function layoutLines(s, report, file) {
+  const n = report.faults.length;
+  const text = `${n} fault(s)`;
+  return [`${s.head(`layout ${report.page}`)}: ${n ? s.warn(text) : s.ok(text)} at ${report.widths.join(' and ')} px -> ${rel(file)}`,
+    ...report.faults.map((f) => `  ${f.width ? `${f.width} px: ` : ''}${f.text.replace(/\p{C}/gu, '?').slice(0, 300)}`)];
+}
+
 // lhci -----------------------------------------------------------------------
 
 const LHCI_STATUS = { pass: 'ok', 'assertion-failed': 'warn', error: 'fail' };

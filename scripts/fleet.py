@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 
+import fleet_hints
 import fleet_supervisor as supervisor
 import fleet_roadmap as roadmap
 
@@ -255,7 +256,8 @@ def run(folder, action, item=None, apply=False, workers=None):
         else:
             raise ValueError("Unknown action")
         save(path, state)
-        return {"ok": True, "paused": state["paused"]}
+        check = list(fleet_hints.unclear(item)) if action == "add" else []
+        return {"ok": True, "paused": state["paused"], **({"check": check} if check else {})}
 
 
 if __name__ == "__main__":
