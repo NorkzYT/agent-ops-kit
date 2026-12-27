@@ -1316,6 +1316,10 @@ def git_config_refusal(key: str, value: Optional[str]) -> Optional[str]:
         return None
     if re.fullmatch(r"filter\..+\.(?:clean|smudge|process)", k) and value == "":
         return None
+    # Exactly empty, git runs nothing and forgets the helpers it has read. Any other value is a program, before or
+    # after an empty one, and every entry comes through here.
+    if re.fullmatch(r"credential\.(?:.+\.)?helper", k, re.S) and value == "":
+        return None
     return f"git command-line configuration {key[:60]} can run a program or change what git writes"
 
 
@@ -2005,7 +2009,8 @@ def git_environ_refusal(pid: int) -> Optional[str]:
     raw = _proc_read(pid, "environ")
     if raw is None:
         return None
-    env = dict(e.split("=", 1) for e in raw.decode("utf-8", "surrogateescape").split("\0") if "=" in e)
+    # Of two variables with one name git reads the first, so the first has to win here too.
+    env = dict(e.split("=", 1) for e in reversed(raw.decode("utf-8", "surrogateescape").split("\0")) if "=" in e)
     for var in GIT_PROGRAM_ENV:
         if env.get(var):
             return f"{var} in its environment runs a program or reads configuration the invoker chose"
@@ -2020,8 +2025,10 @@ def git_environ_refusal(pid: int) -> Optional[str]:
             pairs = shlex.split(params)
         except ValueError:
             return "unparseable GIT_CONFIG_PARAMETERS"
+        bare = re.search(r"'=(?:\s|$)", params)  # 'key'= has no value, which looks empty without its quotes
         for pair in pairs:
             key, eq, value = pair.partition("=")
+            eq = eq and (value or not bare)
             why = git_config_refusal(key, value if eq else None)
             if why:
                 return f"{why} (GIT_CONFIG_PARAMETERS)"

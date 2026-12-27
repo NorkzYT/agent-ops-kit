@@ -17,6 +17,7 @@ import importlib.util
 import json
 import os
 import pwd
+import runpy
 import shutil
 import subprocess
 import sys
@@ -3023,6 +3024,60 @@ class UngrantedEnvironmentAndScriptTest(TempRepo):
             self.assertEqual(rl.proc_exe(p.pid), os.path.realpath(shutil.which("git")), label)
             row = self.blocks(p, label)
             self.assertIn("treated as a possible writer", row["detail"], label)
+
+    # An empty credential helper runs nothing and only clears the list. Any other value is a program.
+    EMPTY = [("credential.helper", ""), ("credential.https://github.com.helper", ""),
+             ("credential.https://gist.github.com.helper", "")]
+    HELPERS = {"a helper": [("credential.helper", "x")], "empty, then a helper": [*EMPTY, ("credential.helper", "!x")],
+               "a helper, then empty": [("credential.helper", "store"), *EMPTY],
+               "a helper for one address": [("credential.https://github.com.helper", "x"), *EMPTY],
+               "no value": [*EMPTY, ("credential.helper", None)], "a space": [("credential.helper", " ")],
+               "a line end": [("credential.helper", "\n")], "another key": [("credential.username", "")],
+               "a longer key": [("credential.helperx", "")], "another section": [("xcredential.helper", "")]}
+
+    @staticmethod
+    def counted(entries):
+        env = {"GIT_CONFIG_COUNT": str(len(entries))}
+        for n, (key, value) in enumerate(entries):
+            env.update({f"GIT_CONFIG_KEY_{n}": key}, **({} if value is None else {f"GIT_CONFIG_VALUE_{n}": value}))
+        return env
+
+    def environ_refusal(self, rows):
+        raw = "\0".join(f"{name}={value}" for name, value in rows).encode()
+        with mock.patch.object(rl, "_proc_read", return_value=raw):
+            return rl.git_environ_refusal(1)
+
+    def test_only_an_empty_credential_helper_passes(self):
+        words = lambda entries: [w for key, value in entries for w in ("-c", key if value is None else f"{key}={value}")]  # noqa: E731
+        # Git hands `-c` on in these two forms. In the first, a key without a value ends with a bare `=`.
+        new = lambda entries: " ".join(f"'{k}'=" + ("" if v is None else f"'{v}'") for k, v in entries)  # noqa: E731
+        old = lambda entries: " ".join(f"'{k}'" if v is None else f"'{k}={v}'" for k, v in entries)  # noqa: E731
+        forms = {"variables": lambda e: self.environ_refusal(self.counted(e).items()),
+                 "handed on": lambda e: self.environ_refusal([("GIT_CONFIG_PARAMETERS", new(e))]),
+                 "handed on by an old git": lambda e: self.environ_refusal([("GIT_CONFIG_PARAMETERS", old(e))]),
+                 "command line": lambda e: rl._ungranted_git_refusal(["git", *words(e), "status"])}
+        for form, refusal in forms.items():
+            with self.subTest(form):
+                self.assertIsNone(refusal(self.EMPTY))
+            for label, entries in self.HELPERS.items():
+                with self.subTest(form, label=label):
+                    self.assertIsNotNone(refusal(entries))
+
+    def test_git_reads_the_first_of_two_variables_with_one_name(self):
+        rows = list(self.counted([("credential.helper", "x")]).items())
+        self.assertIsNotNone(self.environ_refusal([*rows, ("GIT_CONFIG_VALUE_0", "")]))
+
+    def test_a_read_without_a_github_sign_in_stays_passive(self):
+        """What scripts/git_sign_in.py gives to the runs of the kit, in the environment of a real git."""
+        block = runpy.run_path(str(REPO / "scripts/git_sign_in.py"))["without_sign_in"](self.clean_env(), "/nowhere")
+        for extra, blocking in (({}, False), (dict(GIT_CONFIG_VALUE_1="x"), True)):
+            with self.subTest(extra=extra):
+                cat = subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, cwd=self.co, env={**block, **extra})
+                self.procs.append(cat)
+                self.wait_alive(cat, 0.5)
+                row = self.classify(cat.pid)
+                self.assertEqual((row["kind"], row["blocking"]), ("unknown", True) if blocking else ("git-readonly", False), row)
 
     @unittest.skipUnless(shutil.which("less"), "less not installed")
     def test_git_with_ordinary_pager_environment_stays_passive(self):
