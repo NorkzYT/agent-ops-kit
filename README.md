@@ -13,10 +13,11 @@
   <a href="#quick-start">Quick start</a> ·
   <a href="#work-from-orca">Orca</a> ·
   <a href="#run-a-project-as-a-company">Company</a> ·
+  <a href="#what-runs-by-itself">Runs by itself</a> ·
+  <a href="#how-the-kit-improves-itself">Improves itself</a> ·
   <a href="#what-it-can-do">What it can do</a> ·
-  <a href="#capability-skills-gstack-and-pm-methods">gstack + PM skills</a> ·
   <a href="#engineering-workflow">Engineering workflow</a> ·
-  <a href="#media-and-pilots">Media + pilots</a> ·
+  <a href="#safety-model">Safety</a> ·
   <a href="docs/README.md">Docs</a>
 </p>
 
@@ -27,7 +28,7 @@ watch it open the page in Orca Browser, then review the patch and test results
 in the same workspace. Claude Code handles implementation. When a decision
 needs a second opinion, Hermes can ask specialist profiles.
 
-![One task: Orca Chat sends it to Hermes, which can open a visible browser, delegate coding or consult specialists, then return evidence to Orca. A company for each project: you set the mission and approve releases, the chief executive decides with the departments, managers plan, Claude Code workers build, and reviewed and tested changes come back to you on a draft pull request. CLIProxyAPI, Claude Max proxy, Honcho, Ollama and Paperclip provide the underlying services.](docs/assets/flow.drawio.svg)
+![One task: Orca Chat sends it to Hermes, which can open a visible browser, delegate coding or consult specialists, then return evidence to Orca. A company for each project: you set the mission and approve releases, the chief executive decides with the departments, managers plan, Claude workers build, and reviewed and tested changes come back to you on a draft pull request. CLIProxyAPI, Claude Max proxy, Honcho, Ollama and Paperclip provide the underlying services.](docs/assets/flow.drawio.svg)
 
 **You’ll need a Linux host and your own ChatGPT and Claude Max accounts.** The kit sets
 up the services and agent instructions. You supply the credentials and any
@@ -78,8 +79,8 @@ and workers. It can edit the shared checkout by default.
 ## Run a project as a company
 
 Give a project one sentence. A chief executive, finance, product, security and
-the other departments then decide between themselves, while managers plan and
-Claude Code workers build. You decide direction, releases, spending and anything
+the other departments then decide between themselves. Managers plan the work and
+Claude workers build it. You decide direction, releases, spending and anything
 public.
 
 ```bash
@@ -92,6 +93,63 @@ make company-status PROJECT=sample   # what needs you, release state, roadmap id
 
 The first command lists the few steps only you can do. Roles without an Orca bot
 answer automatically. See [Run a project as a company](docs/company.md).
+
+### How a change gets to you
+
+1. A manager queues one task with acceptance checks and the files it may change.
+2. A Claude worker builds it in its own checkout. In the
+   [sandbox](docs/orca-fleet.md#run-coding-workers-as-hermes-sessions) it sees none
+   of your credentials, your home folder or your other repositories.
+3. A separate reviewer accepts or refuses exactly that change. A refusal goes back
+   to a worker once. With `carry` that repair starts with the earlier change in place.
+4. A change under a path you listed, such as payments, also needs a signature: yours,
+   or the chief executive's after technology and security agreed.
+5. Accepted changes are combined and go through the complete tests and a local
+   staging run. If the batch fails, the change that breaks it is searched for.
+6. The result lands on a draft pull request and GitHub's checks are watched. With
+   `rerun` a failed check is repeated once, because a broken machine fails it too.
+   After that it becomes the next repair.
+
+Merging to main and releasing stay with you. Steps 3 to 6 start once the
+[operator files](docs/orca-fleet.md#automate-review-and-integration) of the project
+exist. `carry` and `rerun` are settings there, and both are off until you add them.
+
+## What runs by itself
+
+Nothing here is on until you switch it on. Most of it calls no model, or only when
+there is something to do.
+
+| When | What happens | Model | Switch it on |
+|------|--------------|-------|--------------|
+| Every 3 minutes | The roles of a company answer each other's open questions, at most 150 a day per project | when a question is open | `make company` |
+| Every 3 minutes | Finished changes are reviewed, tested, combined and pushed to the draft pull request, GitHub's checks are read, waiting tasks start | for reviews and workers | `make fleet-handoff-install` |
+| Every 5 minutes | A plain check looks at Docker, your sites, timers and projects. One of your Orca bots tells you when something needs you | only to pass on a message | [`make kit-watch-install`](docs/owner-messages.md) |
+| Every 15 minutes | A plain check looks for work and only then wakes the manager's bot in Orca | when there is work | `make company` |
+| Every day after 08:00 | The chief executive reviews the project and rewrites your page `OWNER.md` | yes | part of the company |
+| Every week | Roadmap ideas, each with its evidence | yes | part of the company |
+| Every hour | Finished work that exists only on this computer goes to GitHub, after a scan for secrets | no | [`make work-push-install`](docs/work-push.md) |
+| 03:30 | Docker's build cache is trimmed and leftover test volumes are deleted | no | [`make disk-care-install`](docs/disk-care.md) |
+| 04:30 | Company notes and the board go to your private backup repository | no | [`make company-backup-install`](docs/company-backup.md) |
+| 08:30 | The disk is measured. The same bot tells you only when it needs a decision | no | [`make disk-care-install`](docs/disk-care.md) |
+
+`make fleet-pause PROJECT=sample` stops new launches and answers of one project.
+Workers that are already running keep going.
+
+## How the kit improves itself
+
+The kit counts its own failures, keeps the ones that come back as small test cases
+and measures whether a new rule, prompt or script really helps. You merge.
+
+```bash
+make kit-incidents                          # count real failures by class, no model
+make kit-eval HEAD=feat/my-change           # check the cases, show what would run
+make kit-eval HEAD=feat/my-change APPLY=1   # old against new, this calls models
+make kit-protected BASE=origin/main         # changed files only you may merge
+```
+
+Workers and reviewers are measured in their real sandbox, each version with its own
+rules. The loop cannot change its own judge, limits or gates, and it never merges. See
+[Improve the kit from its own failures](docs/self-improvement.md).
 
 ## Update and configure
 
@@ -111,12 +169,15 @@ For settings, [edit the checkout's .env and preview the render](docs/install.md#
 | **IDE control** | Orca Chat connects to `hermes acp` on the host and lists the configured Ollama chat models. |
 | **Model routing** | Per-task model tiers, `#sol` / `#max` / `#opus` / `#fable` overrides. The kit never routes on message content. |
 | **Companies** | One mission per project. Roles decide between themselves and bring you releases, spending and direction. |
-| **Coding** | Claude Code (Opus, Fable) writes on a feature branch, tests and reports the commit. |
+| **Coding** | In a chat, Claude Code (Opus, Fable) writes on a feature branch, tests and reports the commit. In a company, each worker gets one task and one checkout. |
+| **Learning** | Counts its own failures and compares old and new rules on test cases before you merge. |
+| **Upkeep** | Pushes finished work, backs up company notes and cleans the disk on a schedule. |
+| **Messages** | One of your Orca bots tells you when Docker, a site, a timer or a project needs you. Quiet otherwise. |
 | **Engineering workflow** | Kanban → one writer → Mac/Windows/BrowserStack evidence on an exact SHA → independent review → report. |
 | **Product + design methods** | Twelve capability skills adapted from [gstack](https://github.com/garrytan/gstack) and [PM Skills](https://github.com/phuryn/pm-skills). |
 | **Specialists** | Optional profiles that can learn from your own sources and cite them. |
 | **Knowledge pipeline** | EPUB/PDF → Markdown, AI-proposed profile placement, reviewed apply, `/learn`. |
-| **Memory** | Self-hosted Honcho keeps what it learns about you across sessions. |
+| **Memory** | Self-hosted Honcho keeps what it learns about you across sessions. The kit's questions to roles and prompts to workers are left out. |
 | **Devices** | A Mac worker for Xcode and simulators, a Windows worker for builds and tests. |
 | **Media + audits** | Gated marketing videos, interactive visual explainers, opt-in UI audits, a BrowserOS pilot. |
 
@@ -279,7 +340,8 @@ Everything here is source in this repo. What is live depends on what you ran:
 | Gated | the twelve capability skills | [docs/capability-activation.md](docs/capability-activation.md) |
 | Opt-in pilots | HyperFrames, UI audits, Remotion, BrowserOS neo | [Media and pilots](#media-and-pilots) |
 | Per project | a company, its schedules and its answering service | `make company`, [docs/company.md](docs/company.md) |
-| Every hour | finished local work to GitHub, each branch under its own name | `make work-push-install`, [docs/work-push.md](docs/work-push.md) |
+| Per computer, then per project | the sandbox for workers and reviewers | `make fleet-coder APPLY=1`, then `"runner": "hermes"`: [setup](docs/orca-fleet.md#run-coding-workers-as-hermes-sessions) |
+| On a schedule | message check, hourly push, daily backup, nightly disk cleanup | [What runs by itself](#what-runs-by-itself) |
 | Your machines | Mac and Windows workers | [docs/discord-kanban-workflow.md](docs/discord-kanban-workflow.md), [docs/mobile-validation.md](docs/mobile-validation.md) |
 
 `make doctor`, `make specialist-status`, `make capability-compat` and
@@ -296,6 +358,7 @@ repo is not proof that it is live.
 | Ollama | Docker | embeddings for Honcho and the local models you can pick in Orca |
 | CLIProxyAPI | Docker `:8317` | ChatGPT subscription as an OpenAI-compatible API |
 | claude-max-proxy | host, systemd user service `:3456` | Claude Max subscription as an OpenAI-compatible API; subagents get your repos, toolchains, docker and gh |
+| claude-hermes bridge | host, systemd user services `:3457` and `:3458` | Claude as a plain model: chats, company roles, sandboxed workers and reviews keep Hermes' own tools, rules and approvals |
 | Paperclip | host, systemd user service `:3141` | optional board: goals, issues and org chart per project |
 | Browser Use | host (or Cloud) | native Hermes browser tools outside Orca |
 | Mac / Windows workers | your machines | their own Hermes; build and test |
@@ -332,6 +395,14 @@ repo is not proof that it is live.
   work instead of guessing.
 - **Evidence over claims.** Tests run, pages open, files read back, and the
   workflow gate checks the exact SHA.
+- **Workers are boxed in.** A sandboxed worker or reviewer sees none of your
+  credentials, other repositories or network drives, and a guard checks every
+  command. It cannot push, merge or widen its own list of files. Before the review,
+  Git starts no hook or program from its checkout. The network and Docker stay open
+  because tests need them, so the sandbox stops mistakes, not a determined attacker.
+  Read [its limits](docs/orca-fleet.md#run-coding-workers-as-hermes-sessions).
+- **The judge stays yours.** Evals, guards, limits and CI are files only you change.
+  `make kit-protected` names them in every pull request.
 
 ## Repository layout
 
@@ -346,6 +417,7 @@ hermes/capabilities/      capability registry, upstream lock, schemas, activatio
 hermes/companies, projects  company/project manifest contracts with synthetic examples
 docker/                   CLIProxyAPI config, Honcho init, Ollama entrypoint, BrowserOS neo pilot
 tools/                    opt-in pilots: hyperframes-marketing, remotion-marketing, ui-audit-pilot
+evals/                    small test cases that compare two versions of the kit
 docs/                     guides for every part of the stack
 ```
 
@@ -358,13 +430,15 @@ docs/                     guides for every part of the stack
 - Engineering: [Gateway workflow](docs/discord-kanban-workflow.md), [docs/mobile-validation.md](docs/mobile-validation.md), [docs/hermes-autonomous-development.md](docs/hermes-autonomous-development.md)
 - [On-demand skills](docs/optional-tools.md#on-demand-skills) for contribution research, performance traces, GitHub cards and software analysis. Run `make tools-list` or see the [REA example](docs/optional-tools.md#rea-for-one-off-inspection).
 - Media and pilots: [docs/marketing-video.md](docs/marketing-video.md), [docs/tool-pilots.md](docs/tool-pilots.md), [tools/ui-audit-pilot/README.md](tools/ui-audit-pilot/README.md), [docs/browseros-neo.md](docs/browseros-neo.md)
-- Agents: [docs/company.md](docs/company.md), [docs/orca-fleet.md](docs/orca-fleet.md), [docs/paperclip.md](docs/paperclip.md), [docs/profiles-and-teams.md](docs/profiles-and-teams.md)
+- Agents: [docs/company.md](docs/company.md), [docs/orca-fleet.md](docs/orca-fleet.md), [docs/self-improvement.md](docs/self-improvement.md), [docs/paperclip.md](docs/paperclip.md), [docs/profiles-and-teams.md](docs/profiles-and-teams.md)
+- Upkeep: [docs/owner-messages.md](docs/owner-messages.md), [docs/work-push.md](docs/work-push.md), [docs/company-backup.md](docs/company-backup.md), [docs/disk-care.md](docs/disk-care.md)
 - Make output: [docs/make-output-coverage.md](docs/make-output-coverage.md)
 - Upstream: [Hermes](https://hermes-agent.nousresearch.com/docs), [Orca](https://github.com/stablyai/orca), [Honcho](https://honcho.dev/docs), [Browser Use](https://docs.browser-use.com), [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI), [claude-max-api-proxy](https://github.com/mattschwen/claude-max-api-proxy), [gstack](https://github.com/garrytan/gstack), [PM Skills](https://github.com/phuryn/pm-skills), [HyperFrames](https://github.com/heygen-com/hyperframes), [axe-core](https://github.com/dequelabs/axe-core), [Lighthouse CI](https://github.com/GoogleChrome/lighthouse-ci), [Impeccable](https://github.com/pbakaus/impeccable), [Anatomy](https://github.com/wheresryan22/anatomy)
 
 ## Principles
 
-1. One controller. Hermes decides; everything else is a tool or a worker.
+1. One controller. In a chat Hermes decides, in a company the roles decide within
+   your mission. Everything else is a tool or a worker.
 2. Subscriptions, not API keys. The proxies are adapters and can be swapped.
 3. You own logins, MFA, purchases and anything public. The agents act on them
    only at your explicit request, and you enter credentials and MFA yourself.
