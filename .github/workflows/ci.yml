@@ -209,6 +209,7 @@ jobs:
       - run: python3 -m unittest discover -s scripts/tests -p 'test_work_push.py' -v
       - run: python3 -m unittest discover -s scripts/tests -p 'test_company_backup.py' -v
       - run: python3 -m unittest discover -s scripts/tests -p 'test_disk_care.py' -v
+      - run: python3 -m unittest discover -s scripts/tests -p 'test_resource_limits.py' -v
       - run: python3 -m unittest discover -s scripts/tests -p 'test_honcho.py' -v
       - run: python3 -m unittest discover -s scripts/tests -p 'test_build_runners.py' -v
       - run: python3 -m unittest discover -s scripts/tests -p 'test_kanban_workflow.py' -k BuildQueue -v

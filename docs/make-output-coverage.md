@@ -6,7 +6,7 @@ coloured today, and which route still owns the rest. Rows are what is on this
 branch; colour work that lives on other, unmerged branches is not counted here
 and stays listed as a gap until it lands.
 
-Basis: the Makefile (202 targets) plus a static read of each producer script
+Basis: the Makefile (204 targets) plus a static read of each producer script
 (stream, use of `scripts/lib.sh` / `scripts/make-ui.py` /
 `scripts/router-log-colour.py`, `scripts/term_style.py`,
 `scripts/lifecycle_term_style.py`, the rule copy embedded in
@@ -501,9 +501,9 @@ that runs.
 | notion-setup | human | plain | plain | no colour |
 | fleet-add, fleet-alert, fleet-update, fleet-withdraw, fleet-supersede, fleet-send-back, fleet-pause, fleet-resume, fleet-dispatch, fleet-backlog, fleet-review, fleet-status, fleet-limits, fleet-supervise, fleet-report, fleet-roadmap, fleet-team-status, fleet-candidate, fleet-approve | JSON | plain | machine | no colour |
 | work-push, company-backup, paperclip-status | JSON | plain | machine | no colour |
-| mission, company, company-status, fleet-consult, disk-clean, disk-check, kit-watch, kit-watch-install, kit-incidents, kit-eval, kit-protected | human | plain | plain | no colour |
+| mission, company, company-status, fleet-consult, disk-clean, disk-check, resource-watch, kit-watch, kit-watch-install, kit-incidents, kit-eval, kit-protected | human | plain | plain | no colour |
 | fleet-coder, profile-fallbacks | human | plain | plain | no colour |
-| paperclip-install, fleet-paperclip-install, fleet-handoff-install, fleet-bridge-install, work-push-install, company-backup-install, disk-care-install | human | plain | plain + native tools (systemctl, Docker, npm) | no colour |
+| paperclip-install, fleet-paperclip-install, fleet-handoff-install, fleet-bridge-install, work-push-install, company-backup-install, disk-care-install, resource-limits-install | human | plain | plain + native tools (systemctl, Docker, npm) | no colour |
 | workflow-status | human (`--json` not exposed) | usage `fail` ✔ | status/state fields ✔ on a terminal only, `COLOR=1` does not force pipes (workflow.py; verified) | none known |
 | workflow-gate | hybrid: human `OK`/`FAIL` lines + `review gate: PASS/FAIL` on stdout, captured by the report card; exit 0/1, 2 on error | usage `fail` ✔ | none: plain even on a terminal with `COLOR=1`, `FORCE_COLOR` or `CLICOLOR_FORCE` (workflow.py; verified) | stdout and exit protected (no colour by design); stderr `kanban-workflow:` error plain → R-py |
 | hermes-ui, hermes-ui-status, hermes-ui-stop | human | none | prefix (hermes-ui.sh) | R-shell |

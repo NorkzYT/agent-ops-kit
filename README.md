@@ -125,6 +125,7 @@ there is something to do.
 |------|--------------|-------|--------------|
 | Every 3 minutes | The roles of a company answer each other's open questions, at most 150 a day per project | when a question is open | `make company` |
 | Every 3 minutes | Finished changes are reviewed, tested, combined and pushed to the draft pull request, GitHub's checks are read, waiting tasks start | for reviews and workers | `make fleet-handoff-install` |
+| Every minute | The load is noted, and test machines get fewer CPUs while the computer is overloaded | no | [`make resource-limits-install`](docs/resource-limits.md) |
 | Every 5 minutes | A plain check looks at Docker, your sites, timers and projects. One of your Orca bots tells you when something needs you | only to pass on a message | [`make kit-watch-install`](docs/owner-messages.md) |
 | Every 15 minutes | A plain check looks for work and only then wakes the manager's bot in Orca | when there is work | `make company` |
 | Every day after 08:00 | The chief executive reviews the project and rewrites your page `OWNER.md` | yes | part of the company |

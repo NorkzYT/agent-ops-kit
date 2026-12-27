@@ -1022,6 +1022,13 @@ disk-check: ## Show how full the disk is and what takes the most space
 disk-care-install: ## Clean up Docker every night and check the disk every morning
 	@bash scripts/disk-care-install.sh
 
+.PHONY: resource-watch resource-limits-install
+resource-watch: ## Show how long programs wait for CPU, disk and memory now
+	@python3 -B scripts/resource_watch.py --show
+
+resource-limits-install: ## Let the desktop go before agent commands, and watch the load (REMOVE=1 undoes it)
+	@bash scripts/resource-limits-install.sh $(if $(filter 1,$(REMOVE)),--remove,)
+
 .PHONY: kit-watch kit-watch-install
 kit-watch: ## Show what is wrong now and what the watch told you last
 	@python3 -B scripts/kit_watch.py status

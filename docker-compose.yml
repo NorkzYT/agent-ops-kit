@@ -180,6 +180,8 @@ services:
       - ./docker/ollama/entrypoint.sh:/entrypoint.sh:ro
       - ollama-data:/root/.ollama
     cpus: ${OLLAMA_CPUS:-2.0}
+    # Docker's default is 1024. Counts only when CPUs are short.
+    cpu_shares: ${OLLAMA_CPU_SHARES:-256}
     mem_limit: ${OLLAMA_MEM_LIMIT:-3g}
     healthcheck:
       # Healthy only once the embedding model is pulled (see entrypoint.sh).
