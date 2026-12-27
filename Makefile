@@ -1012,6 +1012,16 @@ company-backup: ## Show what the private backup of company notes and the board w
 company-backup-install: ## Back up company notes and the board every day
 	@bash scripts/company-backup-install.sh
 
+.PHONY: disk-clean disk-check disk-care-install
+disk-clean: ## Show what the nightly Docker cleanup would delete (APPLY=1 deletes it)
+	@python3 -B scripts/disk_care.py clean $(if $(filter 1,$(APPLY)),--apply,)
+
+disk-check: ## Show how full the disk is and what takes the most space
+	@python3 -B scripts/disk_care.py check --show
+
+disk-care-install: ## Clean up Docker every night and prepare the daily disk check
+	@bash scripts/disk-care-install.sh
+
 .PHONY: kit-incidents
 kit-incidents: override export PROJECT := $(value PROJECT)
 kit-incidents: ## Count agent failures by class from the fleet folders (PROJECT=<slug>, APPLY=1 saves them privately)
