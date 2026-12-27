@@ -49,6 +49,9 @@ x-honcho-common: &honcho-common
     DERIVER_MODEL_CONFIG__TRANSPORT: openai
     DERIVER_MODEL_CONFIG__MODEL: ${HONCHO_MODEL:?set HONCHO_MODEL in .env (make init)}
     DERIVER_MODEL_CONFIG__OVERRIDES__BASE_URL: http://cliproxyapi:8317/v1
+    # A worker stays with one conversation until it is empty. With one worker,
+    # Honcho's default, a busy conversation holds up all others.
+    DERIVER_WORKERS: "4"
     SUMMARY_MODEL_CONFIG__TRANSPORT: openai
     SUMMARY_MODEL_CONFIG__MODEL: ${HONCHO_MODEL}
     SUMMARY_MODEL_CONFIG__OVERRIDES__BASE_URL: http://cliproxyapi:8317/v1
@@ -82,6 +85,9 @@ x-honcho-common: &honcho-common
     EMBEDDING_MODEL_CONFIG__MODEL: ${HONCHO_EMBED_MODEL:-nomic-embed-text}
     EMBEDDING_MODEL_CONFIG__OVERRIDES__BASE_URL: http://ollama:11434/v1
     EMBEDDING_MODEL_CONFIG__MAX_BATCH_SIZE: "10"
+    # The local model takes one request at a time. After 10 minutes, the client's
+    # default, texts that still waited in line failed and started over.
+    EMBEDDING_MODEL_CONFIG__TIMEOUT: "3600"
     EMBEDDING_VECTOR_DIMENSIONS: ${HONCHO_EMBED_DIMENSIONS:-768}
     EMBEDDING_MAX_INPUT_TOKENS: "8192"
 
@@ -168,6 +174,8 @@ services:
     environment:
       OLLAMA_EMBED_MODEL: ${HONCHO_EMBED_MODEL:-nomic-embed-text}
       OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-24h}
+      # As many threads as cpus. The default is one per core of the host, and the limit then stalls them all.
+      LLAMA_ARG_THREADS: ${OLLAMA_CPUS:-2.0}
     volumes:
       - ./docker/ollama/entrypoint.sh:/entrypoint.sh:ro
       - ollama-data:/root/.ollama

@@ -8,8 +8,10 @@ fixes it. Then find the symptom below.
 | Symptom | Cause | Fix |
 |---------|-------|-----|
 | `honcho-api` stays `starting` | waiting for Ollama's model pull | `make logs S=ollama`; first pull is ~270 MB |
+| Hermes logs `Honcho dialectic query failed: Request timed out` | the embedding model stalls on too many threads, or needs more cores for long texts | `docker exec ollama grep -E 'nr_periods\|nr_throttled' /sys/fs/cgroup/cpu.stat`. Numbers close together: `make up` sets the threads. Otherwise `OLLAMA_CPUS=4.0` in `.env`, `make up` (docs/honcho.md, Tuning) |
 | `ollama` unhealthy after 15 min | pull failing (no network, disk full) | `docker exec ollama ollama pull nomic-embed-text`; check `df -h` |
 | deriver logs `response_format` / `json_schema` errors | proxied model rejects strict schemas | `HONCHO_STRUCTURED_OUTPUT_MODE=json_object` in `.env`, `make up` |
+| deriver logs many `Model provider returned HTTP 503` within minutes | an older proxy config: one overloaded answer from OpenAI closes the model for every client | `make init`; the running proxy reads the new config by itself (docs/honcho.md, Tuning) |
 | deriver logs 401 from cliproxyapi | key mismatch after rotation | `make init && make up` re-renders the proxy config |
 | `make models` shows no GPT models | Codex login missing or expired | `make auth-codex` |
 | `honcho-api` restarts with `embedding dim (1536) does not match EMBEDDING_VECTOR_DIMENSIONS` | database created before the kit entrypoint, or dimensions changed after data existed | `make up` (entrypoint now resizes empty tables); if data exists, `make clean && make up` |

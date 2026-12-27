@@ -200,12 +200,13 @@ def main(action):
             return
         if project == Path.home() or project == Path("/"):
             raise SystemExit("Choose a specific project")
+        automated_env = runpy.run_path(str(Path(__file__).with_name("honcho_env.py")))["automated_env"]
         # Single-query mode sends slash commands literally. Request the skill explicitly.
         subprocess.run(["hermes", "chat", "--oneshot", "-q",
                         "Load the understand skill and run its incremental analysis of the current "
                         "directory with --no-auto-update. Keep graph files local. Do not publish, "
                         "install hooks, or edit source. Report freshness and incomplete coverage."],
-                       cwd=project, check=True)
+                       cwd=project, check=True, env=automated_env())
         graph(UA, project, "architecture")
     elif op in ("benchmark", "enable"):
         benchmark(ENGINE)

@@ -24,3 +24,12 @@ remote-management:
 debug: false
 usage-statistics-enabled: false
 logging-to-file: false
+
+# All clients share one ChatGPT login. Without these lines, one "overloaded"
+# answer from OpenAI closes the model for everybody for about 5 minutes. With
+# them, only the call that got it fails. A used-up quota still closes the model.
+routing:
+  retry:
+    request-retry: 1
+  cooldown:
+    transient-error-cooldown-seconds: -1

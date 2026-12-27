@@ -59,7 +59,7 @@ a = sys.argv[1:]
 prof = a[a.index("-p") + 1]
 prompt = open(a[a.index("--query-file") + 1], encoding="utf-8").read()
 with open(os.environ["STUB_CALLS"], "a", encoding="utf-8") as fh:
-    fh.write(json.dumps({"argv": a, "prompt": prompt}) + "\n")
+    fh.write(json.dumps({"argv": a, "prompt": prompt, "author": os.environ.get("HERMES_TURN_AUTHOR", "")}) + "\n")
 home = os.path.join(os.environ["HERMES_HOME"], "profiles", prof)
 mode = os.environ.get("STUB_MODE", "learn")
 src = re.search(r"from ONE source file:\n\n(.+)\n", prompt).group(1)
@@ -211,6 +211,7 @@ class KnowledgeLearnTest(unittest.TestCase):
             self.assertEqual(argv[argv.index("--run-budget") + 1], "45")
             self.assertEqual(argv[argv.index("-t") + 1], "file,skills,todo")
             self.assertNotIn("terminal", argv[argv.index("-t") + 1])
+            self.assertIn('"is_bot":true', c["author"])
             self.assertTrue(c["prompt"].startswith("[/learn] stub official prompt"))
             self.assertIn("The skill name is exactly `alpha-knowledge`, category `knowledge`", c["prompt"])
         self.assertNotIn("second book", "".join(c["prompt"] for c in calls))   # paths only, never book text

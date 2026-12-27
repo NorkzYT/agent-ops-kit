@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -37,6 +38,16 @@ class Board:
             return copy.deepcopy(rows if "offset" not in path else rows[int(path.split("offset=")[1]):][:100])
         rows.append(dict(body, id=f"{path[-6:]}-{len(rows)}"))
         return rows[-1]
+
+
+class AskTest(unittest.TestCase):
+    def test_a_question_names_a_program_as_its_author(self):
+        done = mission.subprocess.CompletedProcess([], 0, "Answer\n", "")
+        with patch.object(mission.subprocess, "run", return_value=done) as run:
+            self.assertEqual(mission.ask("alpha", "Question"), "Answer")
+        env = run.call_args.kwargs.get("env") or {}
+        self.assertIn('"is_bot":true', env.get("HERMES_TURN_AUTHOR", ""))
+        self.assertTrue(os.environ.items() <= env.items(), "The rest of the environment stays")
 
 
 class MissionTest(unittest.TestCase):

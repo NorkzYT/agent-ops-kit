@@ -13,6 +13,7 @@ import types
 
 import fleet
 from fleet import require, slug, words
+from honcho_env import automated_env
 import paperclip_bridge as board
 
 ROLES = ("engineering", "business", "marketing")
@@ -34,7 +35,7 @@ def ask(profile, prompt, provider=None, model=None, timeout=600):
         query.flush()
         result = subprocess.run(["hermes", "-p", profile, "chat", "-Q", "--toolsets", "skills", "--max-turns", "12",
                                  "--query-file", query.name, *route], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, timeout=timeout)
+                                text=True, timeout=timeout, env=automated_env())
     require(result.returncode == 0 and result.stdout.strip(), f"No answer from the {profile} profile")
     return result.stdout.strip()
 

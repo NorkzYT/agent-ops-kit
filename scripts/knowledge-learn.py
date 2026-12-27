@@ -57,6 +57,7 @@ from typing import Dict, List, Optional, Tuple
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import knowledge_plan as kp  # noqa: E402  (canonical reference files)
+from honcho_env import automated_env  # noqa: E402
 
 SEEDS = REPO / "hermes" / "profiles"
 KNOWLEDGE_EXT = (".md", ".txt")
@@ -473,7 +474,7 @@ def hermes_cmd(profile: str, prompt_file: Path, timeout: int, max_turns: int) ->
 def run_bounded(cmd: List[str], log, timeout: int) -> Tuple[Optional[int], bool]:
     """Run ``cmd`` in its own process group, output to ``log``; hard-kill at ``timeout``."""
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                            start_new_session=True, cwd=str(Path.home()), env=quiet_env())
+                            start_new_session=True, cwd=str(Path.home()), env=automated_env(quiet_env()))
     _live.add(proc)
     try:
         return proc.wait(timeout=timeout), False

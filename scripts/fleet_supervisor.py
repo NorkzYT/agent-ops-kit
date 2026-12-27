@@ -227,6 +227,7 @@ def reserve_phase(folder, key, attempt, config, phase, output):
 
 def worker(folder, key, attempt):
     from fleet import save, slug
+    from honcho_env import automated_env
     slug(key)
     path = folder / "state.json"
     output = folder / f"{key}-{attempt}.log"
@@ -266,7 +267,7 @@ def worker(folder, key, attempt):
             home = home / "profiles" / ("fleet-" + slug(folder.name))
             if not (home / "config.yaml").is_file():
                 raise ValueError("Missing fleet fallback profile")
-        env = dict(os.environ, HERMES_HOME=str(home))
+        env = automated_env(dict(os.environ, HERMES_HOME=str(home)))
         def run_pass(file, instructions):
             with file.open("x") as log:
                 return subprocess.run([config["hermes"], "chat", "--oneshot", "--query-file", "-",

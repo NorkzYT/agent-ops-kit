@@ -40,6 +40,15 @@ class OptionalTools(unittest.TestCase):
             self.run_tool("understand-query")
             self.assertEqual(run.call_args.args[0][-2:], ["--", "--help"])
 
+    def test_refresh_names_a_program_as_its_author(self):
+        self.tools["UA"].mkdir(parents=True)
+        self.run_tool("understand-install")
+        with patch.dict(os.environ, PROJECT=str(self.home), APPLY="1"), patch("subprocess.run") as run:
+            self.run_tool("understand-update")
+        chat = run.call_args_list[0]
+        self.assertEqual(chat.args[0][:2], ["hermes", "chat"])
+        self.assertIn('"is_bot":true', (chat.kwargs.get("env") or {}).get("HERMES_TURN_AUTHOR", ""))
+
     def test_compression_disabled_recovery_available(self):
         self.tools["ROOT"].mkdir(parents=True)
         self.tools["ENGINE"].touch()

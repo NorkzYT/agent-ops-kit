@@ -263,7 +263,7 @@ class Supervision(unittest.TestCase):
         git("-c", "user.name=Example", "-c", "user.email=a@example.org",
             "commit", "--allow-empty", "-m", "base")
         fake = self.root / "fake"
-        fake.write_text("#!/bin/sh\necho \"$@\"\ncat\nexit %s\n" % exit_code)
+        fake.write_text("#!/bin/sh\necho \"$@\" \"$HERMES_HOME $HERMES_TURN_AUTHOR\"\ncat\nexit %s\n" % exit_code)
         if recovery:
             self.config.update(max_turns=150, run_seconds=7200, recover_budget=True,
                                daily_workers=1 if recovery == "capped" else 3)
@@ -291,7 +291,8 @@ test "$(cat partial)" = preserved
             return {"terminal": {"handle": "term"}}
         with patch.object(fleet.supervisor, "orca", side_effect=cli):
             self.run_action("dispatch", apply=True)
-        self.assertEqual(subprocess.run(commands[0], cwd=work, capture_output=True).returncode, exit_code)
+        self.assertEqual(subprocess.run(commands[0], cwd=work, capture_output=True,
+                                        env=dict(fleet.os.environ, HERMES_HOME="/other")).returncode, exit_code)
         self.assertNotEqual(subprocess.run(commands[0], cwd=work, capture_output=True).returncode, 0)
         self.assertEqual(self.run_action("status")["tasks"]["first"], expected)
         if recovery:
@@ -305,6 +306,7 @@ test "$(cat partial)" = preserved
             return
         output, = self.root.glob("*.log")
         self.assertIn("--model selected --reasoning medium", output.read_text())
+        self.assertIn('/.hermes {"name":"automated run","is_bot":true}\n', output.read_text())
         self.assertIn("Acceptance: Test", output.read_text())
         self.assertIn("Make the smallest change that a person can still read.", output.read_text())
         self.assertEqual("Do the best job you can with $25 of compute." in output.read_text(), bool(exit_code))

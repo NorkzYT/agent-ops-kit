@@ -28,6 +28,10 @@ Clients authenticate with `Authorization: Bearer $CLIPROXY_API_KEY`. Rotate
 the key by changing it in `.env`, then `make init && make restart S=cliproxyapi
 && make hermes-install`.
 
+One login serves all clients. The template therefore passes an "overloaded" answer
+on to the call that got it, after one more try, and keeps the model open for the
+others. When the plan's limit is used up, the proxy answers 429 until it resets.
+
 The management API and control panel are disabled in the template; enable
 `remote-management.allow-remote` in the example config only behind Tailscale.
 
