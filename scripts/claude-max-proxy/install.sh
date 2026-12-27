@@ -18,7 +18,8 @@
 #
 # Usage: install.sh [--deps-only | --render-only | --fleet-bridge]
 #   --deps-only     step 1 only (used by make auth-claude-proxy before login)
-#   --render-only   steps 3-5 without systemd (CI / dry run)
+#   --render-only   steps 3-5 without systemd (CI / dry run). It also makes the empty folder
+#                   ~/.local/share/agent-ops-kit/no-github-sign-in, and stops if a file is in it
 #   --fleet-bridge  step 5 only, then start that one service (make fleet-bridge-install)
 set -euo pipefail
 
