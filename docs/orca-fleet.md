@@ -569,8 +569,7 @@ Orca starts Claude without permission prompts. First add
 `scripts/claude_guard.py` as a `PreToolUse` hook for `Bash` in the bot folder's
 `.claude/settings.local.json`, run by the Hermes venv Python with `|| exit 2`.
 It refuses the commands Hermes refuses in unattended runs. For the bot's chats,
-pick `custom:claude-max:<model>`; `anthropic:<model>` needs a package the kit
-does not install.
+pick `custom:claude-hermes:<model>`, the only Claude entry in the picker.
 
 Use `examples/orca-fleet/team-review.md` with ROLE and PROJECT_SLUG replaced.
 For Engineering append its existing supervision prompt. Verify all three

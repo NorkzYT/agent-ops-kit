@@ -27,19 +27,11 @@ providers:
     default_model: __OLLAMA_AGENT_MODEL__
     discover_models: false
     models: __OLLAMA_PICKER_MODELS__
-  # Claude subscription through claude-max-proxy. Exact ids are shown because
-  # the proxy advertises only family aliases; it maps each id to its family, so
-  # update this list when `claude update` moves a family to a new version.
-  claude-max:
-    name: Claude Max
-    base_url: __CLAUDE_MAX_PROXY_BASE_URL__
-    key_env: CLAUDE_MAX_PROXY_API_KEY
-    transport: chat_completions
-    default_model: claude-opus-5-6
-    discover_models: false
-    models: ["claude-opus-5-6", "claude-fable-5-2", "claude-sonnet-5-6", "claude-haiku-5-5"]
-  # The same subscription as a plain model: Hermes keeps its tools, skills,
-  # specialists and approvals (docs/proxies.md). Use it for Claude-run chats.
+  # The Claude subscription as a plain model: Hermes keeps its tools, skills,
+  # specialists and approvals (docs/proxies.md). The only Claude entry on
+  # purpose: claude-max-proxy (delegation and fallback below, by address) gives a
+  # chat a full shell without approvals. The bridge passes the exact id to the
+  # CLI, so update this list when `claude update` moves a family to a new version.
   claude-hermes:
     name: Claude with Hermes tools
     base_url: __CLAUDE_HERMES_BRIDGE_BASE_URL__
@@ -48,6 +40,11 @@ providers:
     default_model: claude-opus-5-6
     discover_models: false
     models: ["claude-opus-5-6", "claude-fable-5-2", "claude-sonnet-5-6", "claude-haiku-5-5"]
+
+# Hermes also finds Claude Code's own login and would list every Claude model
+# again under `anthropic`, which needs a package the kit does not install.
+model_catalog:
+  excluded_providers: ["anthropic"]
 
 # Native fallback chain for orchestrator traffic. On a
 # 429/503/timeout/connection/model-not-found failure Hermes walks these in

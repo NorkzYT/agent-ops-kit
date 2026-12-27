@@ -578,14 +578,20 @@ class InstallerRenderTest(_InstallerFixture):
         self.assertNotEqual(config["model"]["base_url"], url)
         self.assertNotIn("other/chat:27b", str(config["fallback_providers"]))
 
-    def test_claude_picker_uses_the_proxy_with_exact_ids(self):
+    def test_claude_picker_lists_each_model_once_with_exact_ids(self):
         import yaml
         r = self.install("CLAUDE_MAX_PROXY_PORT=4567\n", "--force")
         self.assertEqual(r.returncode, 0, r.stderr)
         config = yaml.safe_load((self.home / "config.yaml").read_text())
-        claude = config["providers"]["claude-max"]
-        self.assertEqual((claude["base_url"], claude["key_env"], claude["discover_models"]),
-                         ("http://127.0.0.1:4567/v1", "CLAUDE_MAX_PROXY_API_KEY", False))
+        claude = config["providers"]["claude-hermes"]
+        self.assertEqual((claude["key_env"], claude["discover_models"]), ("CLAUDE_MAX_PROXY_API_KEY", False))
+        shown = [m for row in config["providers"].values() for m in row["models"]]
+        self.assertEqual(len(shown), len(set(shown)))
+        self.assertEqual(config["model_catalog"]["excluded_providers"], ["anthropic"])
+        # The proxy gives a full shell without approvals. Only delegation and fallback reach it, by address.
+        proxy = "http://127.0.0.1:4567/v1"
+        self.assertNotIn(proxy, [row["base_url"] for row in config["providers"].values()])
+        self.assertEqual((config["delegation"]["base_url"], config["fallback_providers"][0]["base_url"]), (proxy, proxy))
         self.assertIn(claude["default_model"], claude["models"])
         # The router rewrites family aliases and must leave a picked version alone.
         self.assertTrue(all(cx.alias_to_tier(m) is None for m in claude["models"]))

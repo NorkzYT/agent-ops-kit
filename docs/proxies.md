@@ -43,7 +43,8 @@ full Claude Code toolchain.
 The proxy ignores the `tools` a client sends. A Hermes chat or profile whose
 **main** model is Claude therefore answers with Claude Code's own tools, in
 `REPOS_DIR` and without permission prompts. Hermes tools, skills, MCP servers and
-approvals do not apply to that chat. Keep `claude-max` to delegation.
+approvals do not apply to that chat. The picker therefore does not list it; only
+delegation and the fallback chain use it, by address.
 
 For a Hermes chat or bot on Claude pick the `claude-hermes` provider
 (`custom:claude-hermes:claude-opus-5-6`). `claude-hermes-bridge.service`
