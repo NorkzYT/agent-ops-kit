@@ -939,6 +939,18 @@ print({name: code for name, code in seen.items() if code != 1})
 """)
         self.assertEqual((result.returncode, result.stdout), (0, "{}\n"), result.stderr)
 
+    def test_an_env_file_in_the_program_folder_ends_the_start(self):
+        """Hermes reads it like the one in its home, after the start, and the sandbox shows that folder."""
+        self.build("--apply")
+        self.settings(runner="hermes")
+        script(self.venv / "bin/python3", "#!/bin/sh\nexit 0\n")
+        self.assertEqual(self.worker().returncode, 0)
+        env = self.hermes / "hermes-agent/.env"
+        env.write_text("GITHUB_TOKEN=made-up\n")
+        result = self.worker()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"in reach: {env}", result.stderr)
+
     def test_a_hole_in_the_sandbox_ends_the_start(self):
         """The start asks the sandbox of this very session. Each change stands for a mistake in a later version."""
         self.build("--apply")

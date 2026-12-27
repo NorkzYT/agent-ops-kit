@@ -374,7 +374,7 @@ def probe(port, planted):
     """Inside, before each session: what must not be in reach. It only looks and connects."""
     kit = HOME / ".local/share/agent-ops-kit"
     private = [HOME / name for name in SECRETS if HOME / name not in (HERMES, kit)]
-    found = [str(path) for path in (*DOCKER, *private, HERMES / ".env") if os.path.lexists(path)]
+    found = [str(path) for path in (*DOCKER, *private, HERMES / ".env", HERMES / "hermes-agent/.env") if os.path.lexists(path)]
     found += [str(path) for path in kit.glob("*") if path != BOX]
     with socket.socket() as s:
         s.settimeout(10)

@@ -583,8 +583,9 @@ can remove these settings or read the files of your sign-in. It also does not co
   also your own `~/.gitconfig`
 - a run that unsets the `GIT_CONFIG_*` variables, for example with `unset $(git rev-parse --local-env-vars)`:
   a `store` or `cache` helper then answers again
-- a token in a `.env` file of Hermes or in a startup file of your shell. Hermes reads its `.env` after the
-  start, and what is in there wins. Keep none of the four tokens there. The worker sandbox has no such file
+- a token in a `.env` file of Hermes or in a startup file of your shell. Hermes reads `~/.hermes/.env` and
+  `~/.hermes/hermes-agent/.env` after the start, and what is in there can win. Keep none of the four tokens
+  there. The worker and reviewer sandboxes do not start when they can see one of these two files
 - agents that Orca starts: your chats, automations, manager visits and `make fleet-dispatch`
 - Claude Code sessions of the service from `make claude-proxy-install`
 - jobs that may push: `publish.py`, `work_push.py` and the company backup keep their sign-in
