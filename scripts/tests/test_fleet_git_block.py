@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -168,6 +169,14 @@ class Block(Fixture):
         with self.assertRaisesRegex(ValueError, "must be empty"):
             git_sign_in.without_sign_in({})
 
+    def test_a_folder_that_is_right_is_not_touched(self):
+        """A service can have a home that it may not write to."""
+        folder = git_sign_in.empty_folder()
+        with patch.object(Path, "chmod", side_effect=PermissionError), patch.object(Path, "mkdir", side_effect=PermissionError):
+            self.assertEqual(git_sign_in.empty_folder(), folder)
+        folder.chmod(0o755)
+        self.assertEqual(git_sign_in.empty_folder().stat().st_mode & 0o777, 0o500)
+
     def test_the_caller_and_the_owners_files_stay_as_they_are(self):
         files = {path: path.read_bytes() for path in self.home.rglob("*") if path.is_file()}
         before, env = dict(os.environ), dict(self.plain)
@@ -272,6 +281,17 @@ class Starts(Fixture):
         self.addCleanup(turn.abort)
         self.assertEqual(turn.out.get(timeout=30)[0], "done")
         self.blocked()
+
+    def test_a_bridge_with_a_fault_ends_at_its_start(self):
+        """And not in each answer, while the service looks healthy."""
+        (git_sign_in.empty_folder().parent / "no-github-sign-in").chmod(0o700)
+        (self.home / ".local/share/agent-ops-kit/no-github-sign-in/hosts.yml").write_text("x")
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            port = free.getsockname()[1]
+        result = subprocess.run([sys.executable, str(SCRIPTS / "claude-max-proxy/hermes_bridge.py")], capture_output=True, text=True,
+                                env=dict(os.environ, CLAUDE_HERMES_BRIDGE_PORT=str(port)), timeout=20)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must be empty", result.stderr)
 
     def test_comparison_run_and_its_check_command(self):
         kit = io.BytesIO()

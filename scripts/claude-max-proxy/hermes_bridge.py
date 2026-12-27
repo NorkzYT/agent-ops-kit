@@ -475,6 +475,7 @@ def sweep():
 
 def main():
     os.umask(0o077)
+    without_sign_in()  # a fault ends the start here, not each answer later
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     server.daemon_threads = True
     if SOCKET:  # the same handler, key and limits as the port

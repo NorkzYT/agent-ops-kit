@@ -133,6 +133,7 @@ unit_settings() {
   mkdir -p "$UNIT_DIR" "$REPOS_DIR" 2>/dev/null || true
   [[ -d "$REPOS_DIR" ]] || die "REPOS_DIR=$REPOS_DIR does not exist and could not be created"
   export BRIDGE_PY="$ROOT/scripts/claude-max-proxy/hermes_bridge.py"
+  python3 -IB "$ROOT/scripts/git_sign_in.py"  # the empty folder that both bridges give to gh
 }
 
 render_unit() {

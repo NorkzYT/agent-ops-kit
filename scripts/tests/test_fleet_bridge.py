@@ -21,7 +21,8 @@ class Bridge(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.kit, self.units = self.root / "kit", self.root / "home/.config/systemd/user"
         shutil.copytree(SCRIPTS / "claude-max-proxy", self.kit / "scripts/claude-max-proxy")
-        shutil.copy(SCRIPTS / "lib.sh", self.kit / "scripts/lib.sh")
+        for name in ("lib.sh", "git_sign_in.py"):
+            shutil.copy(SCRIPTS / name, self.kit / "scripts" / name)
         self.calls = self.root / "calls"
         script(self.root / "bin/systemctl", f'#!/bin/sh\necho "$@" >> {self.calls}\n')
         self.data = self.kit / "data/claude-max-proxy"
@@ -51,6 +52,21 @@ class Bridge(unittest.TestCase):
         self.assertEqual(own.replace("proxy.env", "fleet.env"), fleet)
         self.assertIn(f"EnvironmentFile={self.data}/proxy.env\n", own)
         self.assertFalse(self.calls.exists())
+
+    def test_the_install_makes_the_empty_folder_of_gh(self):
+        folder = self.root / "home/.local/share/agent-ops-kit/no-github-sign-in"
+        for mode in ("--render-only", "--fleet-bridge"):
+            with self.subTest(mode):
+                self.assertEqual(self.install(mode).returncode, 0)
+                self.assertEqual((folder.stat().st_mode & 0o777, list(folder.iterdir())), (0o500, []))
+                folder.rmdir()
+        folder.mkdir()
+        (folder / "hosts.yml").write_text("x")
+        self.calls.unlink()
+        result = self.install("--fleet-bridge")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must be empty", result.stderr)
+        self.assertFalse(self.calls.exists(), "no service starts with a fault")
 
     def test_fleet_install_leaves_the_other_services_alone(self):
         result = self.install("--fleet-bridge", "CLAUDE_FLEET_BRIDGE_PORT=4000\nCLAUDE_FLEET_BRIDGE_MAX_TURNS=5\n")
