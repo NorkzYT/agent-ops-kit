@@ -312,11 +312,11 @@ def attempt(case, kit, target):
         code = "ANSWER-" + secrets.token_hex(6) if case["input"].get("json") else None
         job = dict(target, input=case["input"], seconds=case["seconds"], kit=str(work / "kit"), work=str(work),
                    tree=str(tree), code=code)
+        env = dict(without_sign_in(), TMPDIR=str(work / "tmp"))  # first, because it can make a folder
         before = beside(work)
         # The runner's own stderr stays with the raw answers. It can hold text of a hold-out case.
         process = subprocess.Popen(target["command"], cwd=tree, text=True, start_new_session=True, stdin=subprocess.PIPE,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   env=dict(without_sign_in(), TMPDIR=str(work / "tmp")))
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         try:
             out, err = process.communicate(json.dumps(job), timeout=case["seconds"] + target.get("grace", GRACE))
         except subprocess.TimeoutExpired:

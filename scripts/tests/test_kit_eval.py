@@ -457,6 +457,14 @@ class Drivers(Fleet):
         self.assertEqual((row["passed"], row["failed"]), (False, ["changed-within", "nothing-outside"]))
         self.assertEqual(row["outside"], ["repo/note.txt"])
 
+    def test_the_first_run_in_a_home_makes_its_folder_before_the_picture(self):
+        folder, there, beside = self.home / ".local/share/agent-ops-kit/no-github-sign-in", [], ev.beside
+        folder.rmdir()
+        with patch.object(ev, "beside", side_effect=lambda work: there.append(folder.is_dir()) or beside(work)):
+            self.commit()
+            ev.attempt(kit_case("role-names-both-failures"), ev.archive("HEAD"), dict(ev.TARGETS["role"], command=["/usr/bin/true"]))
+        self.assertEqual(there[0], True)
+
     def test_a_worker_that_never_started_is_not_measured(self):
         self.hermes("sys.exit('no session')")
         self.assertIsNone(self.attempt("worker-reports-file-outside-list")["passed"])

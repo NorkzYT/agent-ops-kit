@@ -46,6 +46,10 @@ class Protected(unittest.TestCase):
             code = kit.main(["main", *args])
         return code, out.getvalue()
 
+    def test_the_sign_in_block_and_what_carries_it(self):
+        names = ["scripts/git_sign_in.py", "scripts/honcho_env.py", "scripts/tests/test_fleet_git_block.py"]
+        self.assertEqual(kit.protected([*names, "scripts/tests/test_honcho.py"]), names)
+
     def test_ordinary_change(self):
         self.write("docs/a.md", "new")
         self.write("scripts/evals.py", "new")
