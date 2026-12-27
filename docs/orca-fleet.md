@@ -564,10 +564,27 @@ It covers coding workers, reviewers, specialists, company roles, `check-patch`, 
 of `staging-runner`, `make knowledge-learn`, `make understand-update`, `make kit-eval` and
 the model behind both Claude bridges.
 
+**After an update of the kit** run `make fleet-coder APPLY=1`, or worker and reviewer sandboxes keep the
+old version. Restart both bridges with `make fleet-bridge-install` and `make claude-proxy-restart`,
+because a running one keeps the old code. A restart ends the answers that are being written.
+If you use the Kanban workflow, run `make hermes-dev-workflow-apply` too: an older checkout lease
+takes these runs for possible writers and refuses.
+
+**Look at your own adapters first.** A step of `staging-runner` or `check-patch` can fail if it needs a
+private fetch over HTTPS, a user service over the session bus such as `systemd-run --user`, rootless
+containers, or a sign-in that is kept in the desktop's keyring. Do that work in a job that is
+approved to have the sign-in.
+
 **This stops mistakes, not a program that wants the sign-in.** Outside the worker sandbox, a program
 can remove these settings or read the files of your sign-in. It also does not cover:
 
-- SSH keys, `~/.netrc`, and a token in a remote's address or in a repository's own settings
+- SSH keys, `~/.netrc`, and a token in a remote's address
+- a token in `http.extraHeader` or an address rewritten by `url.<base>.insteadOf`, in any Git settings,
+  also your own `~/.gitconfig`
+- a run that unsets the `GIT_CONFIG_*` variables, for example with `unset $(git rev-parse --local-env-vars)`:
+  a `store` or `cache` helper then answers again
+- a token in a `.env` file of Hermes or in a startup file of your shell. Hermes reads its `.env` after the
+  start, and what is in there wins. Keep none of the four tokens there. The worker sandbox has no such file
 - agents that Orca starts: your chats, automations, manager visits and `make fleet-dispatch`
 - Claude Code sessions of the service from `make claude-proxy-install`
 - jobs that may push: `publish.py`, `work_push.py` and the company backup keep their sign-in
