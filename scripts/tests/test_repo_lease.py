@@ -3063,9 +3063,26 @@ class UngrantedEnvironmentAndScriptTest(TempRepo):
                 with self.subTest(form, label=label):
                     self.assertIsNotNone(refusal(entries))
 
-    def test_git_reads_the_first_of_two_variables_with_one_name(self):
-        rows = list(self.counted([("credential.helper", "x")]).items())
-        self.assertIsNotNone(self.environ_refusal([*rows, ("GIT_CONFIG_VALUE_0", "")]))
+    def test_a_variable_twice_with_different_values_blocks(self):
+        """Git reads the first, but a shell that it starts can hand on the last. Each value here passes alone, or is empty."""
+        pairs = {**{name: ("", "/x") for name in rl.GIT_PROGRAM_ENV}, "GIT_PAGER": ("less", "cat"), "PAGER": ("less", "cat"),
+                 "GIT_CONFIG_PARAMETERS": ("'color.ui'='a'", "'color.ui'='b'"), "GIT_CONFIG_COUNT": ("1", "2"),
+                 "GIT_CONFIG_KEY_1": ("color.ui", "color.diff"), "GIT_CONFIG_VALUE_1": ("a", "b")}
+        rest = self.counted([("color.ui", "a"), ("color.ui", "a")])
+        for name, (one, two) in pairs.items():
+            rows = [(k, v) for k, v in rest.items() if k != name]
+            for first, last in ((one, two), (two, one)):
+                with self.subTest(name, first=first):
+                    self.assertIsNotNone(self.environ_refusal([(name, first), *rows, (name, last)]))
+            with self.subTest(name, equal=one):
+                self.assertIsNone(self.environ_refusal([(name, one), *rows, (name, one)]))
+        self.assertIsNone(self.environ_refusal([("OTHER", "a"), ("OTHER", "b")]), "the guard does not read this one")
+
+    def test_a_count_with_a_digit_outside_ascii_blocks(self):
+        for count in ("\u00b2", "1\u00b2", "\u0661"):
+            with self.subTest(count):
+                self.assertEqual(self.environ_refusal([("GIT_CONFIG_COUNT", count), *list(self.counted([("color.ui", "a")]).items())[1:]]),
+                                 "unparseable GIT_CONFIG_COUNT")
 
     def test_a_read_without_a_github_sign_in_stays_passive(self):
         """What scripts/git_sign_in.py gives to the runs of the kit, in the environment of a real git."""

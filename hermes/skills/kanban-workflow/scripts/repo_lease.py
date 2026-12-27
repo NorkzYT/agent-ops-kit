@@ -1987,6 +1987,8 @@ def interpreter_script_refusal(pid: int, script: str, family: str) -> Optional[s
 # GIT_EDITOR/GIT_SEQUENCE_EDITOR (only mutations start them, and those block anyway) and
 # GIT_ASKPASS (VS Code sets it in every terminal; reads here do not prompt).
 GIT_PROGRAM_ENV = ("GIT_EXTERNAL_DIFF", "GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM")
+# What git_environ_refusal reads, beside the numbered GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n.
+GIT_READ_ENV = (*GIT_PROGRAM_ENV, "GIT_PAGER", "PAGER", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")
 GIT_PLAIN_PAGERS = {"less", "more", "cat"}
 
 
@@ -2004,13 +2006,17 @@ def _pager_refusal(var: str, value: str) -> Optional[str]:
 def git_environ_refusal(pid: int) -> Optional[str]:
     """Why the environment of a git read starts an invoker-chosen program: GIT_PROGRAM_ENV, a
     GIT_PAGER/PAGER other than plain less/more/cat, or command-line configuration
-    (GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT/KEY_n/VALUE_n) that is not display-only. An
-    unreadable environment raises ProcVisibilityError (the read blocks)."""
+    (GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT/KEY_n/VALUE_n) that is not display-only, or one of
+    these twice with different values. An unreadable environment raises ProcVisibilityError (the read blocks)."""
     raw = _proc_read(pid, "environ")
     if raw is None:
         return None
-    # Of two variables with one name git reads the first, so the first has to win here too.
-    env = dict(e.split("=", 1) for e in reversed(raw.decode("utf-8", "surrogateescape").split("\0")) if "=" in e)
+    rows = [e.split("=", 1) for e in raw.decode("utf-8", "surrogateescape").split("\0") if "=" in e]
+    env = dict(rows)
+    # Of two variables with one name git reads the first, but a shell that git starts can hand on the last.
+    for var, value in rows:
+        if value != env[var] and (var in GIT_READ_ENV or re.fullmatch(r"GIT_CONFIG_(?:KEY|VALUE)_[0-9]+", var)):
+            return f"{var} is twice in its environment, with different values"
     for var in GIT_PROGRAM_ENV:
         if env.get(var):
             return f"{var} in its environment runs a program or reads configuration the invoker chose"
@@ -2025,7 +2031,9 @@ def git_environ_refusal(pid: int) -> Optional[str]:
             pairs = shlex.split(params)
         except ValueError:
             return "unparseable GIT_CONFIG_PARAMETERS"
-        bare = re.search(r"'=(?:\s|$)", params)  # 'key'= has no value, which looks empty without its quotes
+        # 'key'= has no value, which looks empty without its quotes. One such key makes each empty helper beside it
+        # count as "no value" too. That refuses a harmless read, which is the safe side.
+        bare = re.search(r"'=(?:\s|$)", params)
         for pair in pairs:
             key, eq, value = pair.partition("=")
             eq = eq and (value or not bare)
@@ -2034,7 +2042,7 @@ def git_environ_refusal(pid: int) -> Optional[str]:
                 return f"{why} (GIT_CONFIG_PARAMETERS)"
     count = env.get("GIT_CONFIG_COUNT")
     if count:
-        if not count.isdigit():
+        if not (count.isascii() and count.isdigit()):
             return "unparseable GIT_CONFIG_COUNT"
         for n in range(int(count)):
             why = git_config_refusal(env.get(f"GIT_CONFIG_KEY_{n}", ""), env.get(f"GIT_CONFIG_VALUE_{n}"))
