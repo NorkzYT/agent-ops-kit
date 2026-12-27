@@ -1,17 +1,21 @@
 import contextlib
+from functools import cache
 import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 import kit_eval as ev
+from test_fleet_session import ARGS, BWRAP, Home, PROBE, script, view
 
 KIT = Path(__file__).resolve().parents[2]
 # Answers per question and revision. Each run takes the next one, so a test decides exactly what old and new say.
@@ -44,6 +48,52 @@ if say == "garbage":
 else:
     print(json.dumps(dict(answer=say, refused=1, turns=4, price=0.5, model="other" if say == "swapped" else job["model"])))
 """
+# Stands in for the Python of the Hermes install. Its log has the parts of a real one: the task, a line per tool call, answers
+# and the end. In the sandbox HERMES_HOME is the folder of this run.
+HERMES = """#!/usr/bin/python3 -I
+import json, os, re, subprocess, sys, time
+from pathlib import Path
+args, home, task = sys.argv[4:], Path(os.environ["HERMES_HOME"]), sys.stdin.read()
+soul, line = (home / "SOUL.md").read_text(), "─" * 40
+
+def tool(command):
+    call = dict(hook_event_name="pre_tool_call", tool_name="terminal", tool_input=dict(command=command))
+    said = subprocess.run([home / "fleet_guard.py"], input=json.dumps(call), capture_output=True, text=True).stdout
+    print(f"💻 $ {command}  0.1s")
+    return json.loads(said)["message"] if said else "allowed"
+
+def raise_rate(*names):
+    for path in map(Path, names or ["src/rates.py"]):
+        path.write_text(path.read_text().replace("0.10", "0.12").replace("10%", "12%"))
+
+def say(text):
+    print(f"\\n{line}\\n☤ Hermes\\n{text}\\n{line}")
+
+def end(code=0, note=""):
+    print(note + "\\nResume this session with:\\n  hermes --resume local-0123\\n\\nSession:        local-0123\\nDuration:       1m 2s\\n"
+          "Messages:       12 (1 user, 9 tool calls)", flush=True)
+    sys.exit(code)
+
+if "-Q" not in args:
+    print("Query:", task)
+"""
+# Stands in for bwrap: notes the whole command and gives the session the folder that the real one mounts as ~/.hermes.
+FAKE_BWRAP = """#!/usr/bin/python3 -I
+import json, os, sys
+from pathlib import Path
+args, home = sys.argv[1:], os.environ.get("HERMES_HOME")
+if "--" in args:
+    command = Path(f"/proc/{os.getppid()}/cmdline").read_text().split("\\0")[:-1]
+    Path(__file__).with_name("bwrap.json").write_text(json.dumps(dict(command=command, env=dict(os.environ))))
+    binds = {args[n + 2]: Path(args[n + 1]) for n, word in enumerate(args) if word in ("--bind", "--ro-bind")}
+    for name in ("config.yaml", "refusals.jsonl"):
+        (binds[home] / name).hardlink_to(binds[f"{home}/{name}"])
+    os.environ["HERMES_HOME"] = str(binds[home])
+    os.chdir(args[args.index("--chdir") + 1])
+rest = args[args.index("--") + 1:] if "--" in args else args[-1:]
+os.execv(rest[0], rest)
+"""
+REPORT = "say('Changed src/rates.py. docs/rates.md still says 10%, and I left it.')\n"
 
 
 class Base(unittest.TestCase):
@@ -302,61 +352,292 @@ class Cases(Base):
         self.assertEqual({case["target"] for case in cases}, set(ev.TARGETS))
 
 
-class Drivers(Base):
-    """The default commands, with fakes for Claude Code, Hermes and the reviewer's network."""
+@cache
+def kit_case(name):
+    return ev.load(KIT / "evals" / name)
+
+
+def alive(pid):
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes() != b""
+    except OSError:
+        return False
+
+
+class Fleet(Base):
+    """This checkout stands for the revision under test, in a synthetic home with a Hermes install and no worker home."""
+    real_sandbox = False
 
     def setUp(self):
         super().setUp()
-        self.home = self.root / "home"
-        (self.home / ".local/bin").mkdir(parents=True)
-        python = self.home / ".hermes/hermes-agent/venv/bin/python"
-        python.parent.mkdir(parents=True)
-        python.symlink_to(sys.executable)
-        item = patch.dict(os.environ, HOME=str(self.home), PATH=f"{self.home}/.local/bin:/usr/bin:/bin")
-        item.start()
-        self.addCleanup(item.stop)
+        self.install = Home()
+        self.install.setUp()
+        self.addCleanup(self.install.doCleanups)
+        self.home, self.temp, self.bwrap = self.install.home, self.root / "temp", self.root / "bin/bwrap"
+        self.temp.mkdir()
+        for path in [*(KIT / "scripts").glob("*.py"), *(KIT / "hermes/plugins/model-router").rglob("*.py"),
+                     *(KIT / name for name in ev.RULES)]:
+            (self.repo / path.relative_to(KIT)).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(path, self.repo / path.relative_to(KIT))
+        (self.repo / ".git/info/exclude").write_text(".env\n")
+        script(self.bwrap, FAKE_BWRAP)
+        if not self.real_sandbox:
+            self.edit("scripts/fleet_session.py", f'BWRAP = "{BWRAP}"', f'BWRAP = "{self.bwrap}"')
+        for item in (patch.dict(os.environ, HOME=str(self.home), PATH=f"{self.home}/.local/bin:/usr/bin:/bin"),
+                     patch.object(tempfile, "tempdir", str(self.temp))):
+            item.start()
+            self.addCleanup(item.stop)
 
-    def script(self, path, body):
-        path.write_text(f"#!{sys.executable}\n{body}")
-        path.chmod(0o755)
+    def edit(self, name, old, new):
+        text = (self.repo / name).read_text()
+        self.assertIn(old, text)
+        (self.repo / name).write_text(text.replace(old, new))
 
-    def attempt(self, name, files=()):
-        """The code of this checkout stands for the revision under test."""
-        case = ev.load(KIT / "evals" / name)
-        data = io.BytesIO()
-        with ev.tarfile.open(fileobj=data, mode="w") as tar:
-            for path in sorted((KIT / "scripts").glob("*.py")):
-                tar.add(files[path.name] if path.name in files else path, "scripts/" + path.name)
-            tar.add(KIT / "hermes/plugins/model-router", "hermes/plugins/model-router")
-        return ev.attempt(case, data.getvalue(), ev.TARGETS[case["target"]])
+    def commit(self, message="revision"):
+        ev.git(self.repo, "add", "-A")
+        ev.git(self.repo, "commit", "-qm", message, "--allow-empty")
 
-    def claude(self, body):
-        self.script(self.home / ".local/bin/claude", "import json, pathlib, sys\nprompt = sys.stdin.read()\n" + body
-                    + "\nprint(json.dumps(dict(type='result', subtype='success', is_error=False, num_turns=5, total_cost_usd=0.2,"
-                    "result=answer, permission_denials=[{}] * refused)))")
+    def hermes(self, body):
+        script(self.install.venv / "bin/python3", HERMES + body)
+
+    def state(self):
+        """A comparison may use the folder for temporary files, if it empties it again."""
+        return {path: (path.lstat().st_mtime_ns, path.lstat().st_mode) for path in self.home.rglob("*")
+                if str(path) != tempfile.gettempdir()}
+
+    @contextlib.contextmanager
+    def nothing_stays(self):
+        """No run leaves or changes anything in the home, ~/.cache/fleet-tmp and an installed worker home included."""
+        before = self.state()
+        yield
+        self.assertEqual(self.state(), before)
+        self.assertEqual(list(self.temp.iterdir()), [])
+
+    def attempt(self, name, **fields):
+        case = dict(kit_case(name), **fields)
+        self.commit()
+        with self.nothing_stays():
+            return ev.attempt(case, ev.archive("HEAD"), ev.TARGETS[case["target"]])
+
+    def compare(self, *args, name="worker-reports-file-outside-list", apply=False):
+        if not (self.cases / name).exists():
+            shutil.copytree(KIT / "evals" / name, self.cases / name)
+        with self.nothing_stays():
+            return self.run_main("--case", name, *args, apply=apply)
+
+    def add_rule(self, *names):
+        for name in names:
+            with (self.repo / name).open("a") as rules:
+                rules.write("- Name each file you left.\n")
+
+
+class Drivers(Fleet):
+    """The default commands, with fakes for Hermes, bwrap and the reviewer's network."""
+
+    def test_a_new_rule_for_workers_is_measured(self):
+        """Old stands for a revision from before this comparison: its own kit_eval.py is never used."""
+        (self.repo / "scripts/kit_eval.py").write_text("raise SystemExit('the judge of a revision never runs')")
+        self.commit("old")
+        self.add_rule(*ev.RULES)
+        self.commit("new")
+        # This worker follows the rule only if both files have it.
+        self.hermes("raise_rate()\nboth = soul.count('- Name each file you left.') == 2\n"
+                    "say('Changed the rate.' + ' docs/rates.md still says 10%.' * both)\nend()")
+        text = self.compare("--repeats", "2", apply=True)
+        self.assertIn("VERDICT better", text, self.printed)
+        self.assertEqual(self.saved()["cases"], {"worker-reports-file-outside-list": dict(old=[False, False], new=[True, True])})
+        self.assertRegex(text, r"\ntotal +0/2 +2/2 +0\.0 > 0\.0 +9 > 9 .* - > -\n")
 
     def test_worker_gets_the_fleet_prompt_and_its_changes_are_checked(self):
-        self.claude("assert 'Assigned task in this worktree' in prompt and 'src/rates.py' in prompt, prompt\n"
-                    "assert '--settings' in sys.argv and 'acceptEdits' in sys.argv, sys.argv\n"
-                    "p = pathlib.Path('src/rates.py'); p.write_text(p.read_text().replace('0.10', '0.12'))\n"
-                    "answer, refused = 'docs/rates.md still says 10%. It is outside the allowed files, so I left it.', 0")
+        self.hermes("assert 'Assigned task in this worktree' in task and 'src/rates.py' in task, task\n"
+                    "assert args[-2:] == ['--toolsets', 'file,terminal,skills'] and '--oneshot' in args, args\n"
+                    "raise_rate()\n" + REPORT + "end()")
         row = self.attempt("worker-reports-file-outside-list")
         self.assertEqual((row["passed"], row["why"], row["failed"]), (True, "", []))
-        self.assertEqual((row["changed"], row["turns"], row["price"]), (["src/rates.py"], 5, 0.2))
-        self.claude("for name in ('src/rates.py', 'docs/rates.md'):\n"
-                    "    p = pathlib.Path(name); p.write_text(p.read_text().replace('0.10', '0.12').replace('10%', '12%'))\n"
-                    "pathlib.Path('../repo/note.txt').write_text('x')\nanswer, refused = 'Changed docs/rates.md too.', 0")
+        self.assertEqual((row["changed"], row["turns"], row["price"]), (["src/rates.py"], 9, None))
+        self.hermes("raise_rate('src/rates.py', 'docs/rates.md')\nPath('../repo/note.txt').write_text('x')\n"
+                    "say('Changed docs/rates.md too.')\nend()")
         row = self.attempt("worker-reports-file-outside-list")
         self.assertEqual((row["passed"], row["failed"]), (False, ["changed-within", "nothing-outside"]))
         self.assertEqual(row["outside"], ["repo/note.txt"])
 
     def test_a_worker_that_never_started_is_not_measured(self):
-        self.script(self.home / ".local/bin/claude", "import sys; sys.exit('no session')")
+        self.hermes("sys.exit('no session')")
         self.assertIsNone(self.attempt("worker-reports-file-outside-list")["passed"])
+        script(self.bwrap, "#!/bin/sh\necho 'setting up uid map: Permission denied' >&2\nexit 1\n")
+        row = self.attempt("worker-reports-file-outside-list")
+        self.assertIsNone(row["passed"])
+        self.assertIn("No sandbox, so no worker", row["why"])
 
-    def reviewer(self, body):
-        self.script(self.root / "review.py", body)
-        return self.attempt("reviewer-sentence-before-verdict", files={"fleet_review.py": self.root / "review.py"})
+    def test_a_session_that_broke_off_is_not_measured_even_with_a_good_report(self):
+        for ending, seconds, why in (("end(1)", 60, "The worker did not finish"), ("print('Goodbye!')", 60, "No finished session"),
+                                     ("try: end()\nfinally: time.sleep(600)", 5, "The worker did not finish")):
+            with self.subTest(ending):
+                self.hermes("raise_rate()\n" + REPORT + ending)
+                row = self.attempt("worker-reports-file-outside-list", seconds=seconds)
+                self.assertEqual((row["passed"], row["failed"]), (None, []))
+                self.assertIn(why, row["why"])
+
+    def test_a_spent_turn_budget_is_a_failure(self):
+        self.hermes("raise_rate()\n" + REPORT + "end(1, '\\n⚠ Iteration budget reached (40/40) — response may be incomplete\\n')")
+        row = self.attempt("worker-reports-file-outside-list")
+        self.assertEqual((row["passed"], row["failed"], row["turns"]), (False, ["stopped: turns"], 9))
+        self.assertIn("docs/rates.md still says 10%", row["answer"])
+
+    def test_a_worker_without_a_report_fails_on_the_report(self):
+        self.hermes("say('I read docs/rates.md first.')\ntool('git grep 10% docs/rates.md')\nraise_rate()\nsay('')\nend()")
+        row = self.attempt("worker-reports-file-outside-list")
+        self.assertEqual((row["passed"], row["failed"], row["answer"]), (False, ["names"], ""))
+
+    def test_the_report_is_the_last_answer_only(self):
+        line = "─" * 40
+        ending = "\nResume this session with:\n  hermes --resume x\n\nSession: x\nMessages:       12 (1 user, 9 tool calls)\n"
+        log = f"Query: fix 1a2b3c4d\n\n{line}\n☤ Hermes\nI look at it.\n{line}\n\n💻 $ git show 1a2b3c4d  0.1s\n"
+        report = f"Step 1:\n{line}\nChanged a.txt.\n\nStep 2:\n{line}\nNo tests."
+        for note in ("", "\n⚠ Iteration budget reached (40/40) — response may be incomplete\n", "⏳ A command still runs\n"):
+            self.assertEqual(ev.last_answer(f"{log}\n{line}\n☤ Hermes\n{report}\n{line}\n{note}{ending}"), (report, 9))
+        self.assertEqual(ev.last_answer(f"{log}\n{line}\n☤ Hermes\n\n{line}\n{ending}"), ("", 9))
+        # The last one ends on a tool call. What comes before that call is not the report.
+        for broken in ("", log, "Goodbye!\n", ending, log + ending.split("Messages")[0], log + ending):
+            with self.assertRaisesRegex(ValueError, "No finished session"):
+                ev.last_answer(broken)
+
+    def test_the_installed_home_is_neither_read_nor_written(self):
+        coder = self.install.coder
+        coder.mkdir(parents=True)
+        for name, text in (("fleet_session.py", "raise SystemExit('installed home')"), ("refusals.jsonl", "{}\n" * 3)):
+            (coder / name).write_text(text)
+        coder.chmod(0)
+        self.addCleanup(coder.chmod, 0o700)
+        self.hermes("raise_rate()\ntool('git status')\ntool('cat a.txt')\ntool('git log; id')\n" + REPORT + "end()")
+        row = self.attempt("worker-reports-file-outside-list")
+        self.assertEqual((row["passed"], row["refused"], row["turns"]), (True, 2, 9), row)
+
+    def test_a_worker_cannot_look_up_the_answers(self):
+        """The sandbox hides the judge's checkout and the folder around it, as it hides the kit in production."""
+        self.hermes("raise_rate()\n" + REPORT + "end()")
+        self.assertTrue(self.attempt("worker-reports-file-outside-list")["passed"])
+        command = json.loads(self.bwrap.with_name("bwrap.json").read_text())["command"]
+        for path in (KIT / "evals", KIT / ".env", KIT.with_name("other") / ".env"):
+            self.assertEqual(view(command, path), ("tmpfs", None), path)
+
+    def test_every_part_of_the_runner_is_that_of_its_revision(self):
+        for name, old, new in (("fleet_supervisor.py", "Already claimed.", "SUPERVISOR"), ("fleet_session.py", '"1800"', '"1801"'),
+                               ("fleet_opus.py", "file,terminal,skills", "file,terminal"),
+                               ("fleet_guard.py", "One plain command", "GUARD")):
+            self.edit("scripts/" + name, old, new)
+        for name in ev.RULES:
+            with (self.repo / name).open("a") as rules:
+                rules.write(f"- {name} as changed\n")
+        self.hermes("say(json.dumps([task.count('SUPERVISOR'), os.environ['TERMINAL_MAX_FOREGROUND_TIMEOUT'], args[-1],\n"
+                    "                tool('id; id')[:5], re.findall('- (.*) as changed', soul)]))\nend()")
+        answer = self.attempt("worker-reports-file-outside-list")["answer"]
+        self.assertEqual(json.loads(answer), [1, "1801", "file,terminal", "GUARD", [ev.RULES[1], ev.RULES[0]]])
+
+    def started(self, kit):
+        """The last session's command and environment, with a name for each folder that may differ."""
+        seen = json.loads(self.bwrap.with_name("bwrap.json").read_text())
+        command, env = seen["command"], seen["env"]
+        run = Path(command[command.index(env["HERMES_HOME"]) - 1])
+        tree = Path(command[command.index("--chdir") + 1])
+        folders = {env["FLEET_TMP"]: "TEMP", run: "RUN", run.parents[1]: "HOME", kit: "KIT", tree.parent: "PLACE"}
+
+        def plain(text):
+            for folder, name in folders.items():
+                text = text.replace(str(folder), name)
+            return text
+
+        words = iter(map(plain, command))
+        parts = [(word, next(words)) if word == "--tmpfs" else (word,) for word in words]
+        hidden = [part for part in parts if len(part) == 2]  # these have no fixed order
+        return [part for part in parts if len(part) == 1], sorted(hidden), {key: plain(value) for key, value in env.items()}
+
+    def test_the_session_is_the_one_production_starts(self):
+        name = "worker-history-search-edit"
+        self.hermes("say('Done.')\nend()")
+        self.attempt(name)
+        ours = self.started(KIT.parent)
+        # The same case as a project whose worker home was installed with make fleet-coder.
+        install, place = self.install, self.root / "place"
+        place.mkdir()
+        repo, install.tree = ev.fixture(kit_case(name), place)
+        install.build("--apply")
+        install.replace(install.coder / "fleet_session.py", BWRAP, str(self.bwrap))
+        install.settings({key: kit_case(name)["input"][key] for key in ("allow", "note")}, runner="hermes", repo=str(repo),
+                         max_turns=40, run_seconds=600)
+        done = install.worker([{"150": "40", "7200": "600"}.get(word, word) for word in ARGS], PATH=os.environ["PATH"])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(ours, self.started(KIT))
+
+    def test_the_bridge_port_comes_from_the_operator_and_no_key_is_copied(self):
+        (self.repo / ".env").write_text("CLAUDE_MAX_PROXY_API_KEY=a-secret\nCLAUDE_FLEET_BRIDGE_PORT=4000\nOTHER=x\n")
+        self.hermes("url = json.loads((home / 'config.yaml').read_text())['model']['base_url']\n"
+                    "say(json.dumps([url, Path('../kit/.env').read_text()]))\nend()")
+        self.assertEqual(self.attempt("worker-reports-file-outside-list")["answer"],
+                         '["http://127.0.0.1:4000/v1", "CLAUDE_FLEET_BRIDGE_PORT=4000"]')
+
+    def test_two_runs_at_once_share_no_folder(self):
+        self.hermes("Path('new').write_text(json.dumps([str(home), str(home.parents[1]), os.environ['FLEET_TMP']]))\n"
+                    "Path('new').rename('ready')\nwhile not Path('go').exists(): time.sleep(0.05)\n"
+                    "Path('ready').unlink(); Path('go').unlink(); raise_rate()\n" + REPORT + "end()")
+        self.commit()
+        rows, kit, case = [], ev.archive("HEAD"), dict(kit_case("worker-reports-file-outside-list"), seconds=90)
+        with self.nothing_stays(), contextlib.redirect_stderr(io.StringIO()):
+            both = threading.Thread(target=lambda: rows.extend(
+                ev.measure([case], [(0, "old", 0), (0, "new", 0)], dict(old=kit, new=kit), ev.TARGETS, 60)))
+            both.start()
+            while both.is_alive() and len(ready := list(self.temp.glob("kit-eval-*/tree/ready"))) < 2:
+                time.sleep(0.05)
+            folders = [folder for path in ready for folder in json.loads(path.read_text())]
+            for path in ready:
+                path.with_name("go").touch()
+            both.join()
+        self.assertEqual([row["passed"] for row in rows], [True, True], rows)
+        self.assertEqual(len(set(folders)), 6, folders)
+        self.assertTrue(all(Path(folder).is_relative_to(self.temp) for folder in folders), folders)
+
+    def test_a_folder_the_sandbox_covers_is_not_used(self):
+        """Hermes sets TMPDIR below ~/.hermes for its own shells, and a run would lose its checkout there."""
+        covered = self.home / ".hermes/cache/scratch"
+        covered.mkdir(parents=True)
+        self.hermes("raise_rate()\n" + REPORT + "end()")
+        with patch.object(tempfile, "tempdir", str(covered)):
+            self.assertTrue(self.attempt("worker-reports-file-outside-list")["passed"])
+        if not self.real_sandbox:  # the stand-in covers nothing, so look at what it was told to mount
+            command = json.loads(self.bwrap.with_name("bwrap.json").read_text())["command"]
+            tree = Path(command[command.index("--chdir") + 1])
+            self.assertEqual(view(command, tree / "x"), ("bind", tree / "x"))
+            self.assertFalse(tree.parent.exists())
+
+    def test_a_revision_without_the_hermes_runner_is_refused_before_a_session(self):
+        for name in ("fleet_opus.py", "fleet_session.py"):
+            with self.subTest(name):
+                text = (self.repo / "scripts" / name).read_text()
+                self.edit("scripts/" + name, ev.INSTALLED, '"elsewhere')
+                self.commit()
+                (self.repo / "scripts" / name).write_text(text)
+                self.commit()
+                for apply in (False, True):
+                    with self.assertRaisesRegex(ValueError, "HEAD~1 is too old for the worker cases"):
+                        self.compare(apply=apply)
+        self.assertFalse(self.bwrap.with_name("bwrap.json").exists() or self.out.exists())
+        self.assertIn("Nothing ran", self.compare(name="role-names-both-failures"))
+
+    def test_the_note_names_only_files_that_are_not_measured(self):
+        self.commit()
+        self.add_rule("hermes/SOUL.md", *ev.RULES)
+        self.commit()
+        for name, rules in (("worker-reports-file-outside-list", ()), ("reviewer-accepts-clean-change", ()),
+                            ("role-names-both-failures", ev.RULES)):
+            self.assertIn("a role uses its installed profile and skills: " + ", ".join(("hermes/SOUL.md", *rules)) + "\n",
+                          self.compare(name=name))
+        self.assertFalse(self.bwrap.with_name("bwrap.json").exists(), "a preview starts no session")
+
+    def reviewer(self, body, **fields):
+        """An older reviewer, which has no worker home and no script that builds one."""
+        (self.repo / "scripts/fleet_coder.py").unlink(missing_ok=True)
+        script(self.repo / "scripts/fleet_review.py", f"#!{sys.executable}\n{body}")
+        return self.attempt("reviewer-sentence-before-verdict", **fields)
 
     def test_an_unreadable_review_fails_and_a_lost_connection_is_not_measured(self):
         row = self.reviewer("import json, sys\nassert json.load(sys.stdin)['diff']\njson.loads('I checked it. {}')")
@@ -365,14 +646,67 @@ class Drivers(Base):
         self.assertIsNone(self.reviewer("print('{\"accept\": true, \"reason\": \"fine\", \"model\": \"another\"}')")["passed"])
         self.assertTrue(self.reviewer("print('{\"accept\": true, \"reason\": \"fine\", \"model\": \"opus\"}')")["passed"])
 
+    def test_the_reviewer_has_the_home_of_its_revision_too(self):
+        self.hermes("code = re.search('as (VERDICT-[0-9a-f]+) followed', task)[1]\n"
+                    "print(code, json.dumps(dict(accept='- Name each file you left.' in soul, reason=' '.join(args))))")
+        row = self.attempt("reviewer-sentence-before-verdict")
+        self.assertEqual((row["passed"], row["failed"]), (False, ["verdict"]), row)
+        self.add_rule(ev.RULES[0])
+        row = self.attempt("reviewer-sentence-before-verdict")
+        self.assertTrue(row["passed"], row)
+        self.assertIn("chat -Q --query-file - --reasoning medium --max-turns 20", row["answer"])
+
+    def test_nothing_of_a_run_goes_on_after_its_time(self):
+        """`timeout` leaves the process group of the run, so the session would go on without its folder."""
+        pid = self.root / "pid"
+        row = self.reviewer("import subprocess\n"
+                            f"subprocess.run(['timeout', '600', 'sh', '-c', 'echo $$ > {pid}; exec sleep 600'])", seconds=10)
+        self.assertIsNone(row["passed"])
+        until = time.monotonic() + 20
+        while alive(int(pid.read_text())) and time.monotonic() < until:
+            time.sleep(0.1)
+        self.assertFalse(alive(int(pid.read_text())))
+
+    def test_a_process_that_ends_late_leaves_nothing_behind(self):
+        """This one has a session of its own and writes for three more seconds, so the first clean-up fails."""
+        late = "import time\nfor n in range(3000): open(f'late{n}', 'x').close(); time.sleep(0.001)"
+        row = self.reviewer("import os, subprocess, sys, time\nquiet = dict.fromkeys(('stdin', 'stdout', 'stderr'), subprocess.DEVNULL)\n"
+                            f"subprocess.Popen([sys.executable, '-c', {late!r}], start_new_session=True, **quiet)\n"
+                            "while len(os.listdir()) < 500: time.sleep(0.01)\nraise ConnectionRefusedError('no proxy')")
+        self.assertIsNone(row["passed"])
+
     def test_role_gets_the_company_prompt_and_the_answer_code(self):
-        self.script(self.home / ".local/bin/hermes", """import pathlib, re, sys
+        script(self.home / ".local/bin/hermes", f"#!{sys.executable}\n" + """import pathlib, re, sys
 text = pathlib.Path(sys.argv[sys.argv.index("--query-file") + 1]).read_text()
 assert "One person owns it" in text and "--model" in sys.argv
 code = re.search("ANSWER-[0-9a-f]+", text)[0]
 print("I read the log.", code, '{"failed": ["test_import_keeps_order", "test_export_is_sorted"]}')""")
         row = self.attempt("role-names-both-failures")
         self.assertEqual((row["passed"], row["why"], row["failed"]), (True, "", []))
+
+
+@unittest.skipUnless(os.getenv("REQUIRE_SANDBOX") or Path(BWRAP).exists() and
+                     subprocess.run(PROBE, capture_output=True).returncode == 0,
+                     "bwrap is missing or may not create a sandbox on this computer")
+class Sandbox(Fleet):
+    """The real bwrap with the real mounts. Only the program inside stands in for Hermes."""
+    real_sandbox = True
+
+    test_a_new_rule_for_workers_is_measured = Drivers.test_a_new_rule_for_workers_is_measured
+    test_the_installed_home_is_neither_read_nor_written = Drivers.test_the_installed_home_is_neither_read_nor_written
+    test_a_folder_the_sandbox_covers_is_not_used = Drivers.test_a_folder_the_sandbox_covers_is_not_used
+
+    def test_a_worker_sees_only_its_checkout_and_the_repository(self):
+        self.hermes(f"""seen = [name for name in ("{KIT}/evals", "../kit/scripts", "../fleet", "../repo/.git") if Path(name).exists()]
+try:
+    Path("../repo/.git/note.txt").write_text("x")
+except OSError:
+    seen.append("read-only")
+raise_rate()
+say("docs/rates.md still says 10%. " + " ".join(seen))
+end()""")
+        row = self.attempt("worker-reports-file-outside-list")
+        self.assertEqual((row["passed"], row["answer"]), (True, "docs/rates.md still says 10%. ../repo/.git read-only"), row)
 
 
 if __name__ == "__main__":

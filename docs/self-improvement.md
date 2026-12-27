@@ -77,9 +77,17 @@ make kit-eval HEAD=feat/my-change APPLY=1    # run them, this calls models
 ```
 
 `BASE` is `origin/main` unless you set it. Old and new take turns, two runs at a time, each in a fresh folder with the
-scripts of its own revision and the same model. A run is cut off at the limit of its case. The caps are 80 runs and
+scripts of its own revision. A run is cut off at the limit of its case. The caps are 80 runs and
 180 minutes. The full set is 60 runs. A crash, a lost connection, another model or a time limit counts as not
 measured, never as passed. Raw answers stay in `~/.config/agent-ops-kit/improve/runs/`.
+
+Workers and reviewers run as in a project with `"runner": "hermes"`. They need the sandbox and the bridge of
+[that setup](orca-fleet.md#run-coding-workers-as-hermes-sessions). Each run builds a worker home with the rules and the
+model of its own revision, and deletes it again. The home from `make fleet-coder` is neither read nor changed. A revision
+without that runner is refused before anything starts. Then choose a newer `BASE`, or a `CASE` without a worker.
+
+`TURNS` of a worker is the number of tool calls at the end of its Hermes log. Hermes counts the request and the result,
+so one call counts about twice. The log names no price.
 
 The verdict:
 
@@ -91,8 +99,19 @@ A case with mixed results can hold one lucky run. So the totals must differ by m
 and by at least two. Runs that were not measured count against the claim. In a simulation of ten partly unstable cases
 with three repeats, a revision compared with itself came out as better in about 2 of 100 comparisons.
 
-Not measured: files under `hermes/`. A role answers with its installed profile and skills, which are the same for old
-and new. `make kit-eval` says so when a change touches them.
+Not measured: files under `hermes/`, except the rules for workers and reviewers in `hermes/fleet-coder.md` and
+`hermes/profiles/software-engineering/SOUL.md`. A role answers with its installed profile and skills, which are the same
+for old and new. `make kit-eval` names the changed files it does not measure.
+
+To try a new rule for workers, add one line to `hermes/fleet-coder.md` on a branch:
+
+```bash
+git switch -c feat/my-rule main
+"${EDITOR:-nano}" hermes/fleet-coder.md
+git commit -am "feat(hermes): add a rule for workers"
+git switch main
+make kit-eval HEAD=feat/my-rule CASE=worker-reports-file-outside-list APPLY=1   # 6 worker sessions
+```
 
 ## 4. Files only you may change
 

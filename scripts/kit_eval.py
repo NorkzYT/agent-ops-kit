@@ -8,7 +8,6 @@ from pathlib import Path, PurePosixPath
 import re
 import secrets
 import shutil
-import signal
 import subprocess
 import sys
 import tarfile
@@ -26,8 +25,11 @@ SIDES = ("old", "new")
 AT_ONCE = 2
 GRACE = 30  # seconds for start and clean-up, on top of a case's own limit
 KEEP = ("scripts/", "hermes/", "examples/", "AGENTS.md")  # what a run gets of its revision, never evals/ with the answers
+# How the scripts of a revision name the installed worker home, and the folder all workers use for temporary files.
+INSTALLED, SHARED = '".local/share/agent-ops-kit/fleet-coder', '".cache/fleet-tmp'
+RULES = ("hermes/fleet-coder.md", "hermes/profiles/software-engineering/SOUL.md")  # what a worker home is built from
 DRIVE = [sys.executable, "-B", str(Path(__file__).resolve()), "--drive"]
-# How a target is run. --config replaces entries. The same model is used for both revisions.
+# How a target is run, the same for both revisions. --config replaces entries. A worker home names the exact Opus model itself.
 TARGETS = {
     "worker": dict(command=[*DRIVE, "worker"], adapter="scripts/fleet_opus.py", model="opus", effort="medium", turns=40),
     "reviewer": dict(command=[*DRIVE, "reviewer"], model="opus"),
@@ -272,11 +274,19 @@ def unpack(data, target):
         tar.extractall(target, members, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
 
 
+def own_home(work):
+    """Point the run's copy of its revision to a worker home and a temporary folder of its own, and change nothing else."""
+    for script in (work / "kit/scripts").glob("fleet_*.py"):
+        text = script.read_text().replace(INSTALLED, f'"{work}/fleet/home')
+        script.write_text(text.replace(SHARED, f'"{work}/tmp'))
+    if (ROOT / ".env").is_file():  # The builder looks there for the port of the workers' bridge. No key is copied.
+        ports = re.findall(r"(?m)^CLAUDE_FLEET_BRIDGE_PORT=.*$", (ROOT / ".env").read_text())
+        (work / "kit/.env").write_text("\n".join(ports))
+
+
 def end(process):
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+    """Stop all that a run started. `timeout` makes a process group of its own, and stays in the session."""
+    subprocess.run(["pkill", "-KILL", "-s", str(process.pid)])
     process.communicate()
 
 
@@ -288,9 +298,14 @@ def attempt(case, kit, target):
     """Run a case once. Anything but a clean end within the limit is None: not measured, and never a pass."""
     started = time.monotonic()
     row = unmeasured()
-    with tempfile.TemporaryDirectory(prefix="kit-eval-", ignore_cleanup_errors=True) as temp:
-        work = Path(temp).resolve()
+    place = Path(tempfile.gettempdir()).resolve()
+    if (Path.home() / ".hermes").resolve() in place.parents:  # TMPDIR in a Hermes shell. The sandbox covers that folder.
+        place = "/tmp"
+    folder = tempfile.TemporaryDirectory(prefix="kit-eval-", dir=place, ignore_cleanup_errors=True)
+    work = Path(folder.name).resolve()
+    try:
         unpack(kit, work / "kit")
+        own_home(work)
         (work / "tmp").mkdir()
         repo, tree = fixture(case, work) if case["target"] == "worker" else (None, work)
         code = "ANSWER-" + secrets.token_hex(6) if case["input"].get("json") else None
@@ -303,11 +318,9 @@ def attempt(case, kit, target):
         try:
             out, err = process.communicate(json.dumps(job), timeout=case["seconds"] + target.get("grace", GRACE))
         except subprocess.TimeoutExpired:
-            end(process)
             return dict(row, why="time limit", seconds=time.monotonic() - started)
-        except BaseException:
+        finally:
             end(process)
-            raise
         row["seconds"] = time.monotonic() - started
         try:
             require(process.returncode == 0, f"exit {process.returncode}: {err[-2000:]}")
@@ -324,6 +337,12 @@ def attempt(case, kit, target):
         missed = ["stopped: " + str(said["stopped"])] if said.get("stopped") else failed(case, seen)
         return dict(row, passed=not missed, failed=missed, answer=answer, changed=seen["changed"], outside=seen["outside"],
                     **{key: kit_incidents.number(said.get(key)) for key in ("refused", "turns", "price")})
+    finally:
+        for _ in range(100):  # One try was not always enough for a run that was cut off.
+            folder.cleanup()
+            if not work.exists():
+                break
+            time.sleep(0.1)
 
 
 def plan(cases, repeats):
@@ -443,23 +462,40 @@ def keep(cases, runs, rows, revisions, result, out, holdout, stamp):
 
 # Default targets. Each runs the code of the revision under test and prints one JSON line.
 
+def build_home(job):
+    """What `make fleet-coder APPLY=1` of this revision writes, in the folder of this run."""
+    subprocess.run([sys.executable, "-I", "-B", job["kit"] + "/scripts/fleet_coder.py", "--apply"], check=True,
+                   stdout=subprocess.DEVNULL)
+    # The sandbox hides the folder that kit.json names: here the judge's checkout, with the answers and .env, and its neighbours.
+    kit = Path(job["work"]) / "fleet/home/kit.json"
+    fleet.save(kit, dict(json.loads(kit.read_text()), root=str(ROOT.parent)))
+
+
+def last_answer(log):
+    """The report and the turns at the end of a Hermes log. The log also holds the task and a line per tool call, where a
+    check would find what the worker never reported."""
+    body, _, footer = log.rpartition("\nResume this session with:\n")
+    turns = re.search(r"(?m)^Messages: .* (\d+) tool calls\)$", footer)
+    # A line of ─ closes an answer. A report can hold such lines too, and only notes of Hermes follow the last one.
+    answer = re.fullmatch(r"(?ms).*^─+\n☤ Hermes\n(.*?)^─+\n(?:\n?[⚠⏳][^\n]*\n)*", body)
+    require(turns and answer, "No finished session: " + log[-1000:])
+    return answer[1].strip(), int(turns[1])
+
+
 def drive_worker(job):
-    """The fleet's own runner, prompt, adapter and guard, on a synthetic fleet folder."""
+    """The fleet's own runner, prompt, adapter, sandbox and guard, on a synthetic fleet folder."""
     kit, work, tree = Path(job["kit"]), Path(job["work"]), Path(job["tree"])
     folder, key, attempt_id = work / "fleet", "task", "0" * 24
     folder.mkdir(mode=0o700)
     adapter = folder / "worker"
     shutil.copy(kit / job["adapter"], adapter)
     adapter.chmod(0o700)
-    python = Path.home() / ".hermes/hermes-agent/venv/bin/python"
-    require(python.exists(), "The guard needs the Hermes Python")
-    guard = dict(type="command", command=f"{python} -B {kit}/scripts/claude_guard.py || exit 2")
-    fleet.save(folder / "worker-settings.json", dict(hooks=dict(PreToolUse=[dict(matcher="Bash", hooks=[guard])])))
+    build_home(job)
     if job["input"].get("allow"):
         fleet.save(folder / "worker-tests.json", dict(allow=job["input"]["allow"], note=job["input"].get("note", "")))
     fleet.save(folder / "config.json", dict(
-        repo=str(work / "repo"), base="main", limit=1, agent="hermes", supervise=True, hermes=str(adapter), model=job["model"],
-        effort=job["effort"], max_turns=job["turns"], run_seconds=job["seconds"]))
+        repo=str(work / "repo"), base="main", limit=1, agent="hermes", runner="hermes", supervise=True, hermes=str(adapter),
+        model=job["model"], effort=job["effort"], max_turns=job["turns"], run_seconds=job["seconds"]))
     fleet.save(folder / "state.json", dict(paused=False, tasks={key: dict(
         state="running", attempt=attempt_id, model=job["model"], effort=job["effort"], worktree=str(tree), created=0,
         branch="fleet/task-" + "0" * 8, base=git(tree, "rev-parse", "HEAD").decode().strip(),
@@ -467,17 +503,21 @@ def drive_worker(job):
     subprocess.run([sys.executable, "-I", "-B", str(kit / "scripts/fleet_supervisor.py"), str(folder), key, attempt_id], cwd=tree,
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, check=False)
     log = (folder / f"{key}-{attempt_id}.log").read_text(errors="replace")
-    said = json.loads(log.strip().splitlines()[-1])
-    stopped = "turns" if said.get("subtype") == "error_max_turns" else None
-    require(stopped or said.get("is_error") is not True and said.get("num_turns"), "The worker did not finish")
-    return dict(answer=str(said.get("result") or ""), stopped=stopped, refused=len(said.get("permission_denials") or []),
-                turns=said.get("num_turns"), price=said.get("total_cost_usd"))
+    task = json.loads((folder / "state.json").read_text())["tasks"][key]
+    stopped = "turns" if "Budget stop (turns)" in task.get("evidence", "") else None
+    require(stopped or task["state"] == "review", "The worker did not finish: " + log[-1000:])
+    answer, turns = last_answer(log)
+    return dict(answer=answer, stopped=stopped, turns=turns,
+                refused=len((folder / "home/refusals.jsonl").read_text().splitlines()))
 
 
 def drive_reviewer(job):
     """The reviewer as the handoff service calls it. An answer it cannot read is a failure of the reviewer, not of the run."""
     payload = json.dumps(dict(id="change", **job["input"]), sort_keys=True)
-    result = subprocess.run([sys.executable, "-I", "-B", str(Path(job["kit"]) / "scripts/fleet_review.py")], input=payload,
+    script = Path(job["kit"]) / "scripts/fleet_review.py"
+    if job["work"] + "/fleet/home" in script.read_text():  # an older reviewer has no home
+        build_home(job)
+    result = subprocess.run([sys.executable, "-I", "-B", str(script)], input=payload,
                             capture_output=True, text=True, timeout=job["seconds"], cwd=job["work"])
     if result.returncode:
         last = (result.stderr.strip().splitlines() or ["no error text"])[-1]
@@ -536,14 +576,20 @@ def main(argv=None):
                                capture_output=True, text=True)
         require(found.returncode == 0, f"Unknown revision {name}")
         revisions[side] = found.stdout.strip()
+        if any(case["target"] == "worker" for case in cases):
+            runner = subprocess.run(["git", "grep", "-lFe", INSTALLED, revisions[side], "--", "scripts/fleet_opus.py",
+                                     "scripts/fleet_session.py"], cwd=ROOT, capture_output=True, text=True).stdout.splitlines()
+            require(len(runner) == 2, f"{name} is too old for the worker cases, it has no Hermes runner. Choose a newer "
+                                      "revision, or a CASE without a worker")
     runs = plan(cases, args.repeats)
 
     print(f"Old {revisions['old'][:12]}, new {revisions['new'][:12]}")
     if git(ROOT, "status", "--porcelain").strip():
         print("Changes that are not committed are not part of the new revision.")
-    installed = git(ROOT, "diff", "--name-only", revisions["old"], revisions["new"], "--", "hermes").decode().split()
-    if installed:
-        print(f"{len(installed)} changed files under hermes/ are not measured: a role uses the installed profile and skills.")
+    measured = RULES if any(case["target"] != "role" for case in cases) else ()
+    installed = git(ROOT, "diff", "--name-only", revisions["old"], revisions["new"], "--", "hermes").decode().splitlines()
+    if installed := [path for path in installed if path not in measured]:
+        print("Not measured, because a role uses its installed profile and skills: " + ", ".join(installed))
     for case in cases:
         if not case["hidden"]:
             print(f"  {case['id']:<34}{case['target']:<10}{case['incident']:<22}{2 * (args.repeats or case['repeats'])} runs")
