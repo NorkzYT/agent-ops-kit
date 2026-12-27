@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -42,6 +43,11 @@ class Board:
 
 class AskTest(unittest.TestCase):
     def test_a_question_names_a_program_as_its_author(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        home = patch.dict(os.environ, HOME=temp.name)
+        home.start()
+        self.addCleanup(home.stop)
         done = mission.subprocess.CompletedProcess([], 0, "Answer\n", "")
         with patch.object(mission.subprocess, "run", return_value=done) as run:
             self.assertEqual(mission.ask("alpha", "Question"), "Answer")

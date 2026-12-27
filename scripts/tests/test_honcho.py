@@ -1,12 +1,16 @@
 """The memory service: its embedding model, and the runs that it does not save. No container is started."""
 import json
+import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 KIT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(KIT / "scripts"))
+from git_sign_in import without_sign_in
 from honcho_env import automated_env
 
 
@@ -20,8 +24,10 @@ class Embeddings(unittest.TestCase):
 
 class AutomatedRuns(unittest.TestCase):
     def test_the_author_is_a_program_without_an_id(self):
-        env = automated_env({"HERMES_HOME": "/home"})
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, HOME=home):
+            env, blocked = automated_env({"HERMES_HOME": "/home"}), without_sign_in({"HERMES_HOME": "/home"})
         self.assertEqual(json.loads(env.pop("HERMES_TURN_AUTHOR")), {"name": "automated run", "is_bot": True})
+        self.assertEqual(env, blocked, "nothing else changes")
         self.assertEqual(env["HERMES_HOME"], "/home")
 
 

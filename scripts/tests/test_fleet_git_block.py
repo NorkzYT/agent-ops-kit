@@ -63,7 +63,7 @@ class Fixture(unittest.TestCase):
             "    users:\n        made-up:\n            oauth_token: made-up-token\n")
         self.plain = dict(PATH=f"{self.bin}:/usr/bin:/bin", HOME=str(self.home), GIT_CONFIG_NOSYSTEM="1",
                           GIT_CEILING_DIRECTORIES=str(self.root.parent), XDG_RUNTIME_DIR=str(self.root),
-                          DBUS_SESSION_BUS_ADDRESS=NO_BUS)
+                          DBUS_SESSION_BUS_ADDRESS="unix:path=/nowhere/made-up-bus")  # not the block's, or a test shows nothing
         item = patch.dict(os.environ, dict(self.plain, GIT_ASKPASS=str(self.ask), SSH_ASKPASS=str(self.ask),
                                            **dict.fromkeys(TOKENS, "made-up-token")), clear=True)
         item.start()
@@ -99,6 +99,13 @@ class Block(Fixture):
                          [("credential.helper", ""), ("credential.https://github.com.helper", ""),
                           ("credential.https://gist.github.com.helper", "")])
         self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+
+    def test_nothing_else_changes(self):
+        before = dict(os.environ, OTHER="stays", GIT_PAGER="cat")
+        after = git_sign_in.without_sign_in(before)
+        changed = {name for name in {**before, **after} if before.get(name) != after.get(name)}
+        self.assertEqual(changed, {*TOKENS, "SSH_ASKPASS", "GIT_ASKPASS", "GIT_TERMINAL_PROMPT", "GH_CONFIG_DIR", "GIT_CONFIG_COUNT",
+                                   "DBUS_SESSION_BUS_ADDRESS", *(f"GIT_CONFIG_{part}_{n}" for part in ("KEY", "VALUE") for n in range(3))})
 
     def test_entries_that_are_there_stay_and_the_block_still_wins(self):
         env = dict(self.plain, GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_0="user.name", GIT_CONFIG_VALUE_0="Somebody",
@@ -136,16 +143,18 @@ class Block(Fixture):
                 git_sign_in.without_sign_in(dict(GIT_CONFIG_COUNT=count))
         self.assertEqual(git_sign_in.without_sign_in(dict(GIT_CONFIG_COUNT=""))["GIT_CONFIG_COUNT"], "3")
 
-    @unittest.skipUnless(shutil.which("gh"), "gh is not installed")
+    @unittest.skipUnless(shutil.which("gh") or os.getenv("CI"), "gh is not installed")  # in CI it fails without gh
     def test_gh_finds_no_sign_in(self):
         def token(env):
-            return subprocess.run(["gh", "auth", "token"], env=env, cwd=self.root, capture_output=True, text=True, timeout=30).stdout
+            result = subprocess.run(["gh", "auth", "token"], env=env, cwd=self.root, capture_output=True, text=True, timeout=30)
+            return result.stdout or result.stderr
+        nothing = "no oauth token found for github.com\n"  # and not an error about its folder, which would prove nothing
         self.assertEqual(token(self.plain), "made-up-token\n", "without the block gh has one")
         for name in ("GH_TOKEN", "GITHUB_TOKEN"):
             other = {**self.plain, "GH_CONFIG_DIR": str(self.root / "none"), name: "from-variable"}
             self.assertEqual(token(other), "from-variable\n")
-            self.assertEqual(token(git_sign_in.without_sign_in(other)), "")
-        self.assertEqual(token(git_sign_in.without_sign_in(self.plain)), "")
+            self.assertEqual(token(git_sign_in.without_sign_in(other)), nothing)
+        self.assertEqual(token(git_sign_in.without_sign_in(self.plain)), nothing)
 
     def test_gh_does_not_reach_the_keyring(self):
         """With an empty folder gh still asks the keyring of the desktop, over this address."""
