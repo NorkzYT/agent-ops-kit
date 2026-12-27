@@ -329,6 +329,12 @@ class Project:
         if status in ("failed", "interrupted", "stalled", "unavailable"):
             at = int((self.folder / "ci-status.json").stat().st_mtime)
             self.add("service-alert", "CI " + status, "ci-status.json:1", at=at)
+        path = self.folder / "ci-reruns.jsonl"  # steps that passed on a second try, without a change
+        for count, line in enumerate(path.read_text(errors="replace").splitlines() if path.exists() else (), 1):
+            with self.book.tolerant():
+                row = json.loads(line)
+                for name in [": ".join(filter(None, ("CI " + job, step))) for job, step in row["failures"]]:
+                    self.add("flaky", name, f"ci-reruns.jsonl:{count}", at=moment(row["at"]))
 
     def stop(self, stop):
         """A failed revision that passed later is flaky. It is counted there and not as a failed suite."""

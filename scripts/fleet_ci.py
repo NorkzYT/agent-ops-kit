@@ -1,4 +1,5 @@
-"""Watch CI for the published integration commit and queue bounded repairs. Reads GitHub only."""
+"""Watch CI for the published integration commit and queue bounded repairs. Only `rerun` writes to GitHub."""
+from datetime import datetime
 import hashlib
 import json
 import re
@@ -12,6 +13,7 @@ from fleet_supervisor import locked
 ATTENTION = ("failed", "interrupted", "stalled", "unavailable")
 REPAIRS = 2  # per failing step since CI last passed
 STALL_SECONDS = 7200
+RERUN_SECONDS = 600  # for GitHub to show the second attempt
 MISSES = 5
 # The reviewer sees only the diff, so ask for nothing it cannot verify there.
 ACCEPTANCE = ("The diff plausibly fixes the root cause of the named step without side effects on what users see. It "
@@ -21,21 +23,23 @@ ACCEPTANCE = ("The diff plausibly fixes the root cause of the named step without
 LABEL = re.compile(r"[\w .,:;()/&+@#=-]{1,120}")
 
 
-def api(repository, path):
-    return json.loads(subprocess.check_output(["gh", "api", f"repos/{repository}/{path}"], text=True,
-                                              stderr=subprocess.PIPE, timeout=30))
+def api(repository, path, *options):
+    return json.loads(subprocess.check_output(["gh", "api", *options, f"repos/{repository}/{path}"], text=True,
+                                              stderr=subprocess.PIPE, timeout=30) or "{}")
 
 
 def observe(ci, published, now):
-    """Return a status and [job, step] pairs. Logs are never read."""
+    """Return a status, [job, step] pairs and the run. Logs are never read."""
     sha, repository = published["revision"], ci["repository"]
     runs = [r for r in api(repository, f"actions/runs?head_sha={sha}&per_page=100")["workflow_runs"]
             if r["path"] == ci["workflow"] and r["head_sha"] == sha]
     run = max(runs, key=lambda r: r["id"]) if runs else {"status": "missing"}
     if run["status"] != "completed":
-        return "stalled" if now - published["at"] > STALL_SECONDS else "pending", []
+        started = ci.get("rerun") and run.get("run_started_at")  # a second try has its own two hours
+        since = max(published["at"], datetime.fromisoformat(started).timestamp() if started else 0)
+        return "stalled" if now - since > STALL_SECONDS else "pending", [], run
     if run["conclusion"] == "success":
-        return "passed", []
+        return "passed", [], run
     result = api(repository, f"actions/runs/{int(run['id'])}/jobs?filter=latest&per_page=100")
     require(result["total_count"] <= len(result["jobs"]), "Incomplete job list")
     failures, broken = [], False
@@ -50,7 +54,23 @@ def observe(ci, published, now):
         failures.append([job["name"], step] if safe else ["unrecognized job", None])
     # A run that only lost jobs says nothing about the commit.
     lost = not broken and (failures or run["conclusion"] == "cancelled")
-    return "interrupted" if lost else "failed", failures
+    return "interrupted" if lost else "failed", failures, run
+
+
+def repeat(folder, ci, run, failures, new, now):
+    """Ask GitHub once to repeat the failed jobs of a first attempt. True while the second one is on its way."""
+    last = new.get("rerun", dict(run=0))
+    if run.get("run_attempt") != 1 or json.loads((folder / "state.json").read_text())["paused"]:
+        return False
+    if run["id"] <= last["run"]:  # never twice, but GitHub needs a moment to show the second attempt
+        return run["id"] == last["run"] and not last.get("refused") and now - last["at"] <= RERUN_SECONDS
+    new["rerun"] = dict(revision=new["revision"], run=run["id"], at=now, failures=failures)
+    save(folder / "ci-status.json", dict(new, status="pending"))  # first, so a crash cannot ask again
+    try:
+        api(ci["repository"], f"actions/runs/{run['id']}/rerun-failed-jobs", "--method", "POST")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        new["rerun"]["refused"] = True
+    return "refused" not in new["rerun"]
 
 
 def queue(tasks, sha, failures, policy, since):
@@ -89,7 +109,8 @@ def queue(tasks, sha, failures, policy, since):
 def check(folder, config, policy):
     ci = policy["ci"]
     require(re.fullmatch(r"[\w.-]+/[\w.-]+", ci["repository"])
-            and re.fullmatch(r"\.github/workflows/[\w.-]+\.ya?ml", ci["workflow"]), "Check CI settings")
+            and re.fullmatch(r"\.github/workflows/[\w.-]+\.ya?ml", ci["workflow"])
+            and type(ci.get("rerun", False)) is bool, "Check CI settings")
     path = folder / "ci-status.json"
     old = json.loads(path.read_text()) if path.exists() else {}
     receipt = folder / "published.json"
@@ -104,8 +125,10 @@ def check(folder, config, policy):
     now = int(time.time())
     new = dict(revision=sha, status=known.get("status", "pending"), failures=known.get("failures", []),
                passed_at=old.get("passed_at", 0), misses=0)
+    if "rerun" in old:  # also from an older commit, so no run is asked for twice
+        new["rerun"] = old["rerun"]
     try:
-        new["status"], failures = observe(ci, published, now)
+        new["status"], failures, run = observe(ci, published, now)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         new["misses"] = min(known.get("misses", 0) + 1, MISSES)
         if new["misses"] == MISSES:
@@ -114,6 +137,8 @@ def check(folder, config, policy):
         new["failures"] = []
         if new["status"] == "passed":
             new["passed_at"] = now
+        elif new["status"] == "failed" and ci.get("rerun") and repeat(folder, ci, run, failures, new, now):
+            new["status"], failures = "pending", []
         with locked(folder) as state:
             if state["paused"]:
                 return old
@@ -121,6 +146,10 @@ def check(folder, config, policy):
             new["failures"] = queue(state["tasks"], sha, failures, policy, new["passed_at"])
             if len(state["tasks"]) != before:
                 save(folder / "state.json", state)
+        if new["status"] == "passed" and new.get("rerun", {}).get("run") == run["id"]:
+            row = dict(at=now, revision=sha, run=run["id"], failures=new["rerun"]["failures"])
+            with (folder / "ci-reruns.jsonl").open("a") as log:  # or nobody repairs a machine that fails every day
+                log.write(json.dumps(row) + "\n")
     if new != old:
         save(path, new)
     return new

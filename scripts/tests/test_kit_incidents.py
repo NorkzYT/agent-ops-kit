@@ -139,6 +139,19 @@ class Incidents(unittest.TestCase):
         (self.folder / f"handoff-{SHA}.json").unlink()
         self.assertEqual(self.found("flaky"), {})
 
+    def test_a_ci_step_that_passed_on_the_second_try_is_flaky(self):
+        row = dict(at=NOW, revision=SHA, run=7, failures=[["web", "Bundle size"], ["images", None]])
+        again = dict(row, at=NOW + 5, run=8, failures=[["web", "Bundle size"]])
+        broken = "{half", [], dict(run=9), dict(row, failures=[["web", "Bundle size"], 5]), dict(row, at="soon")
+        self.write("ci-reruns.jsonl", "".join((line if isinstance(line, str) else json.dumps(line)) + "\n"
+                                              for line in (row, *broken, again)))
+        found = self.found("flaky")
+        self.assertEqual({k: v["count"] for k, v in found.items()}, {"CI web: Bundle size": 2, "CI images": 1})
+        row = found["CI web: Bundle size"]
+        self.assertEqual((row["first"], row["last"]), (NOW, NOW + 5))
+        self.assertEqual(row["evidence"], ["sample/ci-reruns.jsonl:1", "sample/ci-reruns.jsonl:7"])
+        self.assertEqual(self.rows()["skipped"], len(broken))
+
     def test_budget_stop(self):
         self.result("json", subtype="error_max_turns", num_turns=40)
         self.write(f"text-{B}.log", "work\n⚠ Iteration budget reached (40/40) — response may be incomplete\n\nSession: x\nDuration:       2m 5s\n"

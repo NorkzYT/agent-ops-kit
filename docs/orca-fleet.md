@@ -771,8 +771,9 @@ checkout that can read the previous one. After that it stays blocked for review.
 ### Repair failed CI
 
 The handoff service can watch CI for the commit it published. It needs an
-authenticated `gh` with read access to Actions. Have `publish.py` include `at`
-(Unix seconds) in `published.json`, then add `ci` to `handoff.json`.
+authenticated `gh` with read access to Actions, or write access for `rerun`
+below. Have `publish.py` include `at` (Unix seconds) in `published.json`, then
+add `ci` to `handoff.json`.
 
 ```json
 {"ci":{"repository":"example/sample","workflow":".github/workflows/ci.yml"}}
@@ -782,6 +783,13 @@ Each failing step queues one P0 repair in the `ci` lane. The worker reproduces
 the step locally. The normal review, staging and publication steps still apply.
 Prompts contain the job and step names and never the CI logs. A step gets two
 repairs until CI passes again. An unfinished or blocked repair prevents another.
+
+CI also fails when only the machine is broken, for example because a port is
+taken. Add `"rerun":true` inside `ci` to have GitHub repeat the failed jobs of a
+run once before a repair is queued. It is off by default, because every second
+try costs minutes on rented runners and delays the repair of a real failure. If
+GitHub refuses, the repair is queued at once. `make kit-incidents` shows steps
+that only pass on the second try as `flaky`, so a bad machine stays visible.
 
 If CI takes longer than the gap between publications and the workflow cancels
 superseded runs, no commit ever gets a result. Add `"hold":true` inside `ci` to
@@ -799,9 +807,9 @@ Inspect `ci-status.json`. Engineering wakes once for each new report of
 `failed`, `interrupted` (jobs were cancelled or lost, none failed), `stalled`
 (two hours without a result) or `unavailable` (five failed reads), and again when
 a repair is blocked. Interrupted runs and exhausted repairs need an operator. The
-service never reruns or edits a workflow. Make `check-patch` run the same command
-as any CI step that staging does not cover, so a repair is proven before
-publication.
+service never edits a workflow, and repeats a run only with `rerun`. Make
+`check-patch` run the same command as any CI step that staging does not cover, so
+a repair is proven before publication.
 
 ```bash
 make fleet-pause PROJECT=sample
