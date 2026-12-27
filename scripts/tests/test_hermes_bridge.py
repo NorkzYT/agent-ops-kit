@@ -37,6 +37,8 @@ if "LIMIT" in text:
     emit({"type": "result", "is_error": True, "result": "You've hit your weekly limit"}); sys.exit(1)
 if "CRASH" in text:
     sys.exit("boom")
+if text.startswith("/"):  # it looks for a command of its own, asks no model and says nothing
+    emit({"type": "result", "is_error": False}); sys.exit()
 servers = json.load(open(opt("--mcp-config")))["mcpServers"]
 def rpc(method, params):
     req = urllib.request.Request(servers["hermes"]["url"], json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode())
@@ -50,7 +52,8 @@ if "TOOLS" in text:
     got = [rpc("tools/call", {"name": names[0], "arguments": {}, "_meta": {"claudecode/toolUseId": i, "progressToken": 1}})["content"][0]["text"] for i in ids]
     message(["got " + "+".join(got)], "end_turn")
 else:
-    message([json.dumps({"args": args, "system": open(opt("--system-prompt-file")).read(), "prompt": prompt})], "end_turn")
+    message([json.dumps({"args": args, "system": open(opt("--system-prompt-file")).read(), "prompt": prompt,
+                         "attachments": __import__("os").getenv("CLAUDE_CODE_DISABLE_ATTACHMENTS")})], "end_turn")
 emit({"type": "result", "is_error": False})
 '''
 TOOL = {"type": "function", "function": {"name": "skill_view", "description": "x" * 3000,
@@ -145,6 +148,16 @@ class HermesBridge(unittest.TestCase):
         self.assertTrue(seen["system"].startswith("You are Hermes Agent."))
         self.assertIn("x" * 3000, seen["system"])  # a long description is not lost
         self.assertEqual(seen["prompt"], [{"type": "text", "text": "hi"}])
+
+    def test_a_prompt_opens_no_file_and_runs_no_command_of_this_computer(self):
+        """The CLI reads a file that a prompt names with @, and runs its own / commands. It would do so for every worker."""
+        seen = self.echo([{"role": "user", "content": "look at @/etc/hostname"}])
+        self.assertEqual((seen["prompt"], seen["attachments"]), ([{"type": "text", "text": "look at @/etc/hostname"}], "1"))
+        self.assertIn("--disable-slash-commands", seen["args"])
+
+    def test_a_message_that_begins_with_a_slash_gets_an_answer(self):
+        answer = self.post([{"role": "user", "content": "/init does not work, why?"}])["choices"][0]["message"]["content"]
+        self.assertIn("/init does not work, why?", answer or "nothing, it was taken for a command")
 
     def test_history_and_images(self):
         seen = self.echo([{"role": "user", "content": "one"}, {"role": "assistant", "content": "two"},

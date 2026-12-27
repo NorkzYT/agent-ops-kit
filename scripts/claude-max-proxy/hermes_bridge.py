@@ -134,18 +134,21 @@ class Turn:
                 "--system-prompt-file", str(self.dir / "system.txt"),
                 "--mcp-config", str(self.dir / "mcp.json"), "--strict-mcp-config",
                 "--tools", "", "--allowedTools", PREFIX + "*", "--setting-sources", "",
-                "--no-session-persistence", "--input-format", "stream-json",
+                "--no-session-persistence", "--disable-slash-commands", "--input-format", "stream-json",
                 "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
         if effort in EFFORTS:
             args += ["--effort", EFFORTS[effort]]
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_")) and k not in ("CLAUDECODE", "CLAUDE_MAX_PROXY_API_KEY")}
-        env.update(MCP_TOOL_TIMEOUT=str(IDLE * 1000), MAX_MCP_OUTPUT_TOKENS="250000", ENABLE_TOOL_SEARCH="false")
+        env.update(MCP_TOOL_TIMEOUT=str(IDLE * 1000), MAX_MCP_OUTPUT_TOKENS="250000", ENABLE_TOOL_SEARCH="false",
+                   CLAUDE_CODE_DISABLE_ATTACHMENTS="1")  # or it sends any file that a prompt names with @
         with lock:
             if len(turns) >= LIMIT:
                 shutil.rmtree(self.dir, ignore_errors=True)
                 raise BusyError(f"{LIMIT} turns are already running")
             turns[self.token] = self
+        if prompt.startswith("/"):  # or the CLI takes it for a command of its own, asks no model and answers nothing
+            prompt = " " + prompt
         try:
             self.proc = subprocess.Popen(args, cwd=self.dir / "cwd", env=env, stdin=subprocess.PIPE,
                                          stdout=subprocess.PIPE, stderr=(self.dir / "stderr").open("wb"))

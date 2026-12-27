@@ -54,6 +54,7 @@ For a Hermes chat or bot on Claude pick the `claude-hermes` provider
 (`custom:claude-hermes:claude-opus-5-6`). `claude-hermes-bridge.service`
 (`hermes_bridge.py`, port 3457, loopback only) starts the same CLI with the same
 login but without built-in tools, and offers it the tools Hermes sent over MCP.
+A `/command` or an `@file` in a prompt is plain text to it.
 Hermes runs every call, so skills, specialists, memory, MCP servers and approvals
 work as with any other model. The Hermes system prompt is passed openly with
 `--system-prompt-file`. One CLI process lives for one user turn; a restart in the
