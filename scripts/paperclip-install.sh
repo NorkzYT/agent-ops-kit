@@ -34,6 +34,7 @@ WorkingDirectory=%h/.local/share/agent-ops-kit/paperclip
 Environment="PATH=$node_dir:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
 Environment=PAPERCLIP_HOME=%h/.local/share/agent-ops-kit/paperclip/data
 Environment=HOST=127.0.0.1 PORT=3141 HEARTBEAT_SCHEDULER_ENABLED=false
+Environment=PAPERCLIP_TELEMETRY_DISABLED=1 PAPERCLIP_ANNOUNCEMENTS_ENABLED=false
 UMask=0077
 ExecStart=%h/.local/share/agent-ops-kit/paperclip/start
 Restart=on-failure

@@ -1,5 +1,8 @@
 import json
+import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -46,3 +49,21 @@ class Sync(unittest.TestCase):
                 issues["child"]["projectId"] = "other"
                 with self.assertRaises(ValueError):
                     board.sync(root, root, True)
+
+
+class Install(unittest.TestCase):
+    def test_the_service_sends_no_usage_data(self):
+        script = Path(board.__file__).with_name("paperclip-install.sh")
+        version = re.search(r"^version=(\S+)$", script.read_text(), re.M)[1]
+        with tempfile.TemporaryDirectory() as temp:
+            fakes = Path(temp) / "bin"
+            fakes.mkdir()
+            for name, line in dict(node=f"echo {version}", npm=":", systemctl=":", curl=":").items():
+                (fakes / name).write_text(f"#!/bin/sh\n{line}\n")
+                (fakes / name).chmod(0o700)
+            subprocess.run(["bash", str(script)], check=True, capture_output=True, timeout=60,
+                           env=dict(os.environ, HOME=temp, PATH=f"{fakes}:{os.environ['PATH']}"))
+            unit = (Path(temp) / ".config/systemd/user/agent-ops-paperclip.service").read_text()
+        settings = " ".join(re.findall(r"^Environment=(.*)$", unit, re.M)).split()
+        self.assertIn("PAPERCLIP_TELEMETRY_DISABLED=1", settings)
+        self.assertIn("PAPERCLIP_ANNOUNCEMENTS_ENABLED=false", settings)

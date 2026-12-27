@@ -41,6 +41,11 @@ systemctl --user disable --now agent-ops-paperclip.service
 
 The second command stops the service and disables login startup while preserving data.
 
+Paperclip sends usage data to its maker by default. The installer turns that
+and the announcement feed off. If your installation is older, run
+`make paperclip-install` again, then restart the service once with
+`systemctl --user restart agent-ops-paperclip.service`.
+
 ## Start from a mission
 
 Give a new project one sentence. The `strategy` profile picks two to six
