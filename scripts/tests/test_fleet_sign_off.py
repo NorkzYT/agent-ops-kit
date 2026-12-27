@@ -510,7 +510,7 @@ class SignOff(unittest.TestCase):
             self.answers["security"] = reply
             company.run(self.p)
             self.assertEqual(set(self.row()) & {"approved", "refused", "owner"}, set())
-        self.assertEqual((self.memory()["count"], self.memory()["changes"]["test"]["tries"]), (3, company.ATTEMPTS))
+        self.assertEqual((self.memory()["count"], self.memory()["changes"]["test"]["tries"]), (0, company.ATTEMPTS))
         asked = len(self.asked)
         for _ in range(2):
             company.run(self.p)
@@ -548,11 +548,8 @@ class SignOff(unittest.TestCase):
         self.assertIn(json.dumps(quote), next(prompt for role, prompt in self.asked if role == "security"))
         self.assertIn("Specialists asked: red-team by cto; red-team by security.", self.posts[-1][1]["description"])
 
-    def test_daily_cap_and_pause(self):
+    def test_a_pause_stops_a_sign_off_and_the_daily_cap_does_not(self):
         h.save(self.p / "company-state.json", dict(seen={}, count=company.DAILY_CAP, day="2024-01-01"))
-        company.run(self.p)
-        self.assertEqual(self.asked, [])
-        h.save(self.p / "company-state.json", dict(seen={}, count=0, day="2024-01-01"))
         state = h.read(self.p / "state.json")
         h.save(self.p / "state.json", dict(state, paused=True))
         self.assertIn("skip", company.run(self.p))
@@ -565,6 +562,11 @@ class SignOff(unittest.TestCase):
             company.run(self.p)
             self.assertNotIn("approved", self.row())
             self.assertEqual(self.memory()["changes"]["test"]["tries"], 0)
+        h.save(self.p / "state.json", state)
+        self.switch()
+        self.answers["ceo"] = dict(decision="approve", reason="Fine")
+        self.assertEqual(company.run(self.p)["settled"], ["test"])
+        self.assertEqual((self.row()["by"], self.memory()["count"]), ("ceo", company.DAILY_CAP))
 
     def test_the_owner_can_always_approve_by_hand(self):
         def approve(prompt):

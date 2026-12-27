@@ -148,7 +148,9 @@ on the board changes nothing. If the board or Orca does not answer, a later pass
 this default still names `claude-max`, so change it there. Also take the claude-max proxy (port 3456) out of
 `fallback_providers` in the Hermes profiles of all roles and specialists, or Hermes uses it when
 `claude-hermes` is busy.
-The service handles at most 60 requests and held changes a day. Reports and task text
+The service gives at most 150 answers per project and day. When that stops one, your page says so and how many
+notes wait, until midnight in `timezone`. Nothing is sent to you. Sign-offs of held changes do not count, each
+exact change gets three tries instead. Reports and task text
 go to that provider, with `approves` also the full diff, worker's report and evidence
 note of held changes, so choose one the project allows. The company never widens what
 a worker may do.

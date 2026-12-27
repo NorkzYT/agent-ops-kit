@@ -88,6 +88,8 @@ class Company(unittest.TestCase):
         self.asked.append((profile, provider, model))
         if '{"ask"' in prompt:
             return json.dumps(dict(ask=["product", "cfo", "nobody"]))
+        if '{"accept": false, "reason": "..."}' in prompt:
+            return json.dumps(dict(accept=True, reason="Tested"))
         if '"kind"' in prompt:
             return json.dumps(self.ruling)
         if '"directions"' in prompt:
@@ -323,6 +325,107 @@ class Company(unittest.TestCase):
         self.put("company-state.json", dict(seen={}, count=company.DAILY_CAP, day="2024-01-01"))
         company.run(self.folder)
         self.assertFalse(reply.exists())
+
+    def used(self, count, day="2024-01-01"):
+        """The answers given today, and an owner page to write on."""
+        self.put("company-state.json", dict(seen={}, count=count, day=day))
+        (self.folder / "managers/OWNER.md").write_text("# Page\n\n## Needs you\n")
+
+    def count(self):
+        return json.loads((self.folder / "company-state.json").read_text())["count"]
+
+    def notices(self):
+        return [line for line in (self.folder / "managers/OWNER.md").read_text().splitlines() if "limit" in line]
+
+    def hold(self):
+        """A finished change with its evidence note waits for the chief executive."""
+        self.put("managers/company.json", dict(enabled=True, approves=True, timezone="UTC"))
+        self.put("state.json", dict(paused=False, tasks=dict(test=dict(state="review"))))
+        self.put("approvals.json", dict(test=dict(digest="d" * 64, objective="Test", paths=["a.py"], at=0)))
+        self.ruling = dict(decision="approve", reason="Small and tested")
+        for item in (patch.object(company.handoff, "evidence", return_value=("note.md", "Tests ran")),
+                     patch.object(company, "material", return_value=dict(engineering_evidence="Tests ran"))):
+            item.start()
+            self.addCleanup(item.stop)
+
+    def held(self):
+        return json.loads((self.folder / "approvals.json").read_text())["test"]
+
+    def test_answers_stop_at_150_a_day(self):
+        self.used(149)
+        first, second = self.request("engineering-to-ceo-a"), self.request("engineering-to-ceo-b")
+        self.assertEqual([company.run(self.folder)["answered"] for _ in range(2)], [[first[0].name], []])
+        self.assertEqual((self.count(), second[1].exists()), (150, False))
+
+    def test_a_held_change_is_signed_off_at_the_limit_and_does_not_count(self):
+        self.used(150)
+        self.hold()
+        self.assertEqual(company.run(self.folder).get("settled"), ["test"])
+        self.assertEqual((self.held()["approved"], self.held()["by"], self.count()), ("d" * 64, "ceo", 150))
+
+    def test_the_tries_still_bound_a_sign_off_at_the_limit(self):
+        self.used(150)
+        self.hold()
+        self.ruling = dict(decision="later")
+        for _ in range(company.ATTEMPTS + 3):
+            company.run(self.folder)
+        self.assertEqual(len(self.asked), company.ATTEMPTS * 4)  # two judges, and the chief executive refused twice
+        self.assertEqual((self.held()["owner"], "approved" in self.held(), self.count()), ("d" * 64, False, 150))
+
+    def test_the_owner_page_says_once_that_the_limit_stopped_answers(self):
+        self.used(150)
+        self.request("engineering-to-ceo-a"), self.request("engineering-to-cto-b")
+        before = sorted(self.handoffs.iterdir())
+        text = "sample has reached its limit of 150 answers for 2024-01-01. Notes waiting: 2. Answers start again at midnight (UTC)."
+        for _ in range(5):
+            company.run(self.folder)
+            self.assertEqual(self.notices(), [text])
+        self.assertIn(f"Nothing.\n\n{text}", company.show(self.folder))  # it asks the owner for nothing
+        self.assertEqual((sorted(self.handoffs.iterdir()), self.prompts, self.posts), (before, [], []))  # and no role
+        self.assertFalse((self.folder / "managers/owner.json").exists())
+        self.used(149)  # the owner allows one more
+        company.run(self.folder)
+        self.assertEqual(self.notices(), [text.replace("waiting: 2", "waiting: 1")])
+        self.used(0)
+        company.run(self.folder)
+        self.assertEqual(self.notices(), [])
+
+    def test_no_notice_unless_the_limit_holds_up_a_note(self):
+        self.used(150)
+        self.request("ceo-to-business-plan")  # waits for a bot, not for the service
+        path, _ = self.request()
+        company.run(self.folder)
+        self.assertIn("Notes waiting: 1.", "".join(self.notices()))
+        self.put("state.json", dict(paused=True, tasks={}))  # then midnight changes nothing
+        self.assertNotIn("limit", company.page(self.folder))
+        self.put("state.json", dict(paused=False, tasks={}))
+        path.unlink()
+        company.run(self.folder)
+        self.assertEqual(self.notices(), [])
+
+    def test_the_notice_ends_at_midnight_of_the_project(self):
+        self.put("managers/company.json", dict(enabled=True))  # New York, five hours behind
+        self.used(150, "2023-12-31")
+        path, _ = self.request()
+        midnight = 1704067200 + 5 * 3600
+        with patch.object(company.time, "time", return_value=midnight - 1):
+            company.run(self.folder)
+        self.assertIn("for 2023-12-31. Notes waiting: 1. Answers start again at midnight (America/New_York).",
+                      "".join(self.notices()))
+        with patch.object(company.time, "time", return_value=midnight):
+            self.assertNotIn("limit", company.page(self.folder))  # before the first pass of the day
+            self.assertEqual(company.run(self.folder)["answered"], [path.name])
+        self.assertEqual(self.notices(), [])
+
+    def test_a_board_that_is_down_stops_neither_answers_nor_the_notice(self):
+        self.link("ceo")
+        self.used(149)
+        path, _ = self.request("engineering-to-ceo-a")
+        self.request("engineering-to-ceo-b")
+        with patch.object(company.board, "api", side_effect=OSError("down")) as api:
+            self.assertEqual([company.run(self.folder)["answered"] for _ in range(2)], [[path.name], []])
+        api.assert_called()
+        self.assertIn("Notes waiting: 1.", "".join(self.notices()))
 
     def test_the_board_shows_the_prompt_that_is_sent(self):
         self.install("software-engineering")
