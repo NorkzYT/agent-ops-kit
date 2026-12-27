@@ -47,6 +47,11 @@ def create(path, body, mode=0o600):
     return True
 
 
+def orca_cli():
+    return os.getenv("ORCA_CLI_COMMAND") or shutil.which("orca-ide") or str(
+        Path.home() / ".config/orca/linux-orca-cli-shim/orca")
+
+
 def files(project, folder, repo, base, mission):
     (folder / "managers/handoffs").mkdir(parents=True, exist_ok=True)
     for path in (folder, folder / "managers", folder / "managers/handoffs"):
@@ -64,10 +69,8 @@ def files(project, folder, repo, base, mission):
     if not config.exists():
         require(repo and base and Path(repo).is_absolute() and Path(repo, ".git").exists(),
                 "Give REPO (absolute path) and BASE (the branch workers start from)")
-        cli = os.getenv("ORCA_CLI_COMMAND") or shutil.which("orca-ide") or str(
-            Path.home() / ".config/orca/linux-orca-cli-shim/orca")
         save(config, dict(repo=repo, base=base, agent="hermes", model="opus", effort="medium", limit=3, supervise=True,
-                          bot=title + " Engineering Manager", cli=cli, hermes=str(folder / "opus-worker"),
+                          bot=title + " Engineering Manager", cli=orca_cli(), hermes=str(folder / "opus-worker"),
                           max_turns=150, run_seconds=7200, recover_budget=True, stale_minutes=90,
                           daily_workers="unlimited", daily_managers="unlimited"))
         create(folder / "opus-worker", (KIT / "scripts/fleet_opus.py").read_text(), 0o700)

@@ -7,7 +7,7 @@ units="$HOME/.config/systemd/user"
 docker=$(command -v docker) || { echo "Install Docker first" >&2; exit 1; }
 path=$(dirname "$docker"):/usr/local/bin:/usr/bin:/bin
 job=disk-care-check
-mkdir -p "$units" "$HOME/.config/agent-ops-kit" "$HOME/.hermes/scripts"
+mkdir -p "$units" "$HOME/.config/agent-ops-kit"
 cat > "$units/agent-ops-disk-care.service" <<UNIT
 [Unit]
 Description=Trim the Docker build cache and delete leftover volumes
@@ -33,17 +33,33 @@ AccuracySec=1min
 [Install]
 WantedBy=timers.target
 UNIT
-# Hermes may run scripts with another home folder, so the wrapper names the real one.
-cat > "$HOME/.hermes/scripts/$job.sh" <<SCRIPT
-#!/bin/bash
-export HOME=$HOME PATH=$path
-exec nice -n 15 ionice -c 3 /usr/bin/python3 -B $PWD/scripts/disk_care.py check
-SCRIPT
+cat > "$units/agent-ops-disk-check.service" <<UNIT
+[Unit]
+Description=Check the disk and leave a message for the owner when something needs a decision
+[Service]
+Type=oneshot
+WorkingDirectory=$PWD
+UMask=0077
+Nice=15
+IOSchedulingClass=idle
+Environment=PATH=$path
+ExecStart=/bin/bash -o pipefail -c '(timeout -v 1h /usr/bin/python3 -B scripts/disk_care.py check || { echo "The daily disk check failed. The reason is in ~/.config/agent-ops-kit/disk-care.log"; exit 1; }) | /usr/bin/python3 -B scripts/kit_watch.py tell'
+StandardError=append:%h/.config/agent-ops-kit/disk-care.log
+UNIT
+cat > "$units/agent-ops-disk-check.timer" <<UNIT
+[Unit]
+Description=Check the disk every morning
+[Timer]
+OnCalendar=*-*-* 08:30
+Persistent=true
+AccuracySec=1min
+[Install]
+WantedBy=timers.target
+UNIT
 systemctl --user daemon-reload
-systemctl --user enable --now agent-ops-disk-care.timer
+systemctl --user enable --now agent-ops-disk-care.timer agent-ops-disk-check.timer
+echo "Cleanup at 03:30, check at 08:30. Its messages reach you in Orca: docs/owner-messages.md"
 if hermes cron list --all 2>/dev/null | grep -E "Name: +$job\$" >/dev/null; then
-  echo "Hermes already has the job $job"
-else
-  echo "Now create the daily check:"
-  echo "hermes cron create '30 8 * * *' --name $job --no-agent --script $job.sh --deliver discord --no-wrap-response"
+  echo "The old Hermes job $job can still take a message to Discord first. Remove it with:"
+  echo "hermes cron remove $job && rm -f ~/.hermes/scripts/$job.sh"
 fi

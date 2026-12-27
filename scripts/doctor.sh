@@ -141,6 +141,13 @@ else
   bad "hermes not installed (make hermes-install)"
 fi
 
+hdr "Owner messages"
+looked="$(sed -n 's/.*"look": \([0-9]*\).*/\1/p' "$HOME/.config/agent-ops-kit/watch/state.json" 2>/dev/null)"
+printf -v now '%(%s)T' -1
+if [[ "${looked:-0}" == 0 ]]; then warn_ "kit watch not set up: nobody tells you in Orca when something stops (docs/owner-messages.md)"
+elif (( now - looked > 1200 )); then warn_ "kit watch last looked at $(printf '%(%F %H:%M)T' "$looked"), is Orca running? (make kit-watch)"
+else ok "kit watch looked at $(printf '%(%H:%M)T' "$looked")"; fi
+
 summary="$ERR failure(s), $WARN warning(s)"; sgr=32
 [[ "$WARN" -gt 0 ]] && sgr=33
 [[ "$ERR" -gt 0 ]] && sgr='1;31'

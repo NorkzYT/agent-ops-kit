@@ -23,6 +23,7 @@ The root `README.md` is the fast path. These pages hold the detail.
 | [work-push.md](work-push.md) | Push finished local work to GitHub every hour, each branch under its own name |
 | [company-backup.md](company-backup.md) | Back up company notes and the Paperclip board to one private repository every day |
 | [disk-care.md](disk-care.md) | Trim Docker's build cache and leftover volumes every night, and get a message only when the disk needs a decision |
+| [owner-messages.md](owner-messages.md) | Get a message in Orca when Docker, a site, a timer or a project stops; checked every five minutes without a model; `make kit-watch`, `make kit-watch-install` |
 | [profiles-and-teams.md](profiles-and-teams.md) | Specialist agents with their own knowledge, and Kanban teams |
 | [discord-kanban-workflow.md](discord-kanban-workflow.md) | The standard engineering path: Discord request → Kanban → the coordinator writes and pushes an exact SHA (Claude Opus/Fable) → Mac/Windows peers test it and return evidence → automatic fix/retest rounds → independent review → report in the same thread; setup and runbook |
 | [engineering-completion.md](engineering-completion.md) | The coordinator owns a task until it is complete: stages and criteria, source-bound evidence, bounded recovery and genuine blocks, implementation handoff vs final completion, ledger metrics; the current milestone and deferred backlog |

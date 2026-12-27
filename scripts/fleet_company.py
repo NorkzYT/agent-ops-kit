@@ -684,6 +684,15 @@ def brief(folder, stamp, weekly):
     return row
 
 
+def limit(folder):
+    """The sentence for the owner once today's answers are used up and a note waits for one, else None."""
+    state, today = read(folder / "company-state.json", {}), clock(read(folder / "managers/company.json", {}))
+    if active(folder) and state.get("count", 0) >= DAILY_CAP and state["day"] == today.date().isoformat():
+        if held_up := sum(len(list(requests(folder, role, state["seen"]))) for role in desks(folder)):
+            return (f"{folder.name} has reached its limit of {DAILY_CAP} answers for {state['day']}. Notes waiting: "
+                    f"{held_up}. Answers start again at midnight ({today.tzinfo}).")
+
+
 def page(folder):
     """The owner's page. What needs the owner is as of now, not as of the last daily review."""
     rows = [f"- **{name.removesuffix('.md')}** ({item['kind']}): {' '.join(item['decision'].split())} Options: "
@@ -696,11 +705,8 @@ def page(folder):
         rows.append("With the chief executive: " + ", ".join(signing) + ".")
     if missing := [f"{key} (`{note}`)" for key, note in notes.items() if note]:
         rows.append("Waiting for Engineering's evidence note: " + ", ".join(missing) + ".")
-    state, today = read(folder / "company-state.json", {}), clock(read(folder / "managers/company.json", {}))
-    if active(folder) and state.get("count", 0) >= DAILY_CAP and state["day"] == today.date().isoformat():
-        if held_up := sum(len(list(requests(folder, role, state["seen"]))) for role in desks(folder)):
-            rows.append(f"{folder.name} has reached its limit of {DAILY_CAP} answers for {state['day']}. Notes waiting: "
-                        f"{held_up}. Answers start again at midnight ({today.tzinfo}).")
+    if stopped := limit(folder):
+        rows.append(stopped)
     body = excerpt(folder / "managers/OWNER.md", 20000) or "No owner page yet.\n\n## Needs you\n"
     return re.sub(r"(?s)(## Needs you\n).*?(?=\n## |\Z)", lambda m: m[1] + "\n" + "\n\n".join(rows) + "\n",
                   body, count=1)

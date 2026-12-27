@@ -27,6 +27,7 @@ fixed /tmp write is never executed by any test, whatever the test order. Childre
 session; on a deadline only that still-running owned group is killed, then reaped.
 """
 import ast
+import json
 import os
 import pty
 import re
@@ -182,6 +183,9 @@ class DoctorFixture(unittest.TestCase):
         hh.mkdir(parents=True)
         (hh / "config.yaml").write_text("base_url: http://127.0.0.1:8317/v1\ndelegate: http://127.0.0.1:3456/v1\n")
         (hh / "honcho.json").write_text("{}\n")
+        self.watch = self.home / ".config/agent-ops-kit/watch/state.json"
+        self.watch.parent.mkdir(parents=True)
+        self.watch.write_text(json.dumps({"look": int(time.time()) - 15 * 60, "cut": 0}))
         (self.tmp / "repos").mkdir()
         (root / ".env").write_text(
             "CLIPROXY_API_KEY=synthetic-key\nHONCHO_DB_PASSWORD=synthetic\nDISCORD_BOT_TOKEN=synthetic\n"
@@ -349,6 +353,18 @@ class DoctorSummaryTest(DoctorFixture):
         self.assertEqual(self.leftovers(), [])
         self.assertIn("docker compose config -q", self.calls())
         self.assertIn("hermes doctor", self.calls())
+
+    def test_a_missing_or_late_watch_is_a_warning(self):
+        late = int(time.time()) - 21 * 60
+        for text, label in ((json.dumps({"look": late}), b"[WARN] kit watch last looked at "),
+                            (json.dumps({"look": 0}), b"[WARN] kit watch not set up"), (None, b"[WARN] kit watch not set up")):
+            with self.subTest(text):
+                self.watch.write_text(text) if text else self.watch.unlink()
+                rc, out, err = self.pipe()
+                self.assertEqual((rc, err), (0, b""))
+                self.assertIn(label, out)
+                self.assertTrue(out.endswith(b"\n0 failure(s), 1 warning(s)\n"), out.decode())
+        self.assert_safe()
 
     def test_missing_compose_service(self):
         plain = self.check_modes(1, b"1 failure(s), 0 warning(s)", RED, b"[FAIL]", RED,

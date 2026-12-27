@@ -1019,8 +1019,16 @@ disk-clean: ## Show what the nightly Docker cleanup would delete (APPLY=1 delete
 disk-check: ## Show how full the disk is and what takes the most space
 	@python3 -B scripts/disk_care.py check --show
 
-disk-care-install: ## Clean up Docker every night and prepare the daily disk check
+disk-care-install: ## Clean up Docker every night and check the disk every morning
 	@bash scripts/disk-care-install.sh
+
+.PHONY: kit-watch kit-watch-install
+kit-watch: ## Show what is wrong now and what the watch told you last
+	@python3 -B scripts/kit_watch.py status
+
+kit-watch-install: override export BOT := $(value BOT)
+kit-watch-install: ## Let an Orca bot tell you when something needs you (BOT="<name>", APPLY=1 sets it up)
+	@python3 -B scripts/kit_watch_setup.py $(if $(filter 1,$(APPLY)),--apply,) -- "$$BOT"
 
 .PHONY: kit-incidents
 kit-incidents: override export PROJECT := $(value PROJECT)

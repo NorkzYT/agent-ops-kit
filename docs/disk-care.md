@@ -9,11 +9,12 @@ something needs your decision.
 make disk-clean           # show what the cleanup would delete
 make disk-clean APPLY=1   # delete it now
 make disk-check           # show the numbers now
-make disk-care-install    # clean every night at 03:30, and print the command for the daily check
+make disk-care-install    # clean every night at 03:30, check every morning at 08:30
 ```
 
-Run the printed `hermes cron create` command once. Hermes then runs the check at 08:30 and sends its output
-to Discord word for word. No output means no message.
+The check leaves its message for one of your Orca bots. Set that up once with
+[owner-messages.md](owner-messages.md). No output means no message. If the installer finds the old Hermes job that
+sent it to Discord, it prints the command that removes it.
 
 ## What the cleanup deletes
 
@@ -31,6 +32,7 @@ Named volumes, images, containers and networks are never deleted. Results are in
 - The disk is more than 85% full.
 - A Docker category or a folder grew by more than 10 GB since the last measurement, about a day before.
 - The last cleanup failed, or it or its build cache part did not succeed for 3 days.
+- The check itself failed or took longer than an hour.
 
 There is at most one message a day. The same news comes again after 7 days, or sooner when there is other news
 or the disk is 3 points fuller than in the last message.

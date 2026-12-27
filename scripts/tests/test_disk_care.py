@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -498,33 +499,61 @@ class Install(Base):
         return subprocess.run(["bash", str(REPO / "scripts/disk-care-install.sh")], check=True, capture_output=True,
                               text=True).stdout
 
-    def test_installs_the_timer_and_prints_the_job(self):
-        command = ("hermes cron create '30 8 * * *' --name disk-care-check --no-agent --script disk-care-check.sh"
-                   " --deliver discord --no-wrap-response\n")
-        self.assertIn(command, self.install())
+    def test_installs_both_timers(self):
+        self.assertNotIn("hermes", self.install())
         units = self.home / ".config/systemd/user"
-        files = [units / "agent-ops-disk-care.service", units / "agent-ops-disk-care.timer",
-                 self.home / ".hermes/scripts/disk-care-check.sh"]
+        files = [units / f"agent-ops-disk-{name}" for name in ("care.service", "care.timer", "check.service", "check.timer")]
         first = [path.read_text() for path in files]
         for line in ("Nice=15", "IOSchedulingClass=idle", "TimeoutStartSec=2h",
                      "ExecStart=/usr/bin/python3 -B scripts/disk_care.py clean --apply",
                      "StandardOutput=append:%h/.config/agent-ops-kit/disk-care.log"):
             self.assertIn(line + "\n", first[0])
         self.assertIn("OnCalendar=*-*-* 03:30\nPersistent=true\n", first[1])
-        (self.bin / "jobs").write_text("    Name:      disk-care-check\n")
-        self.assertNotIn("cron create", self.install())
+        self.assertIn("Nice=15\nIOSchedulingClass=idle\n", first[2])
+        self.assertIn("OnCalendar=*-*-* 08:30\nPersistent=true\n", first[3])
+        self.install()
         self.assertEqual([path.read_text() for path in files], first)
-        self.assertEqual(set(self.calls(tool="hermes")), {"cron list --all"})
+        self.assertEqual(self.calls(tool="systemctl"), [
+            "--user daemon-reload", "--user enable --now agent-ops-disk-care.timer agent-ops-disk-check.timer"] * 2)
+        self.assertFalse((self.home / ".hermes").exists())
         self.assertEqual(self.calls(), [])  # installing never talks to Docker
 
-    def test_the_wrapper_runs_the_check(self):
+    def test_names_the_old_hermes_job_and_does_not_touch_it(self):
+        (self.bin / "jobs").write_text("    Name:      disk-care-check\n")
+        self.assertIn("\nhermes cron remove disk-care-check && rm -f ~/.hermes/scripts/disk-care-check.sh\n", self.install())
+        self.assertEqual(self.calls(tool="hermes"), ["cron list --all"])
+
+    def check(self):
+        """What the service at 08:30 runs: its exit code, and the message that then waits for Orca."""
+        (self.bin / "world.json").write_text(json.dumps(self.world))
+        unit = (self.home / ".config/systemd/user/agent-ops-disk-check.service").read_text()
+        row = dict(line.split("=", 1) for line in unit.splitlines() if "=" in line)
+        result = subprocess.run(shlex.split(row["ExecStart"]), cwd=row["WorkingDirectory"], capture_output=True, text=True,
+                                env=dict([row["Environment"].split("=", 1)], HOME=str(self.home)))
+        self.assertEqual((result.stdout, bool(result.stderr)), ("", bool(result.returncode)))  # the log names the reason
+        path = self.home / ".config/agent-ops-kit/watch/state.json"
+        waiting = json.loads(path.read_text())["outbox"] if path.exists() else []
+        return result.returncode, [text for _, text in waiting]
+
+    def test_the_check_leaves_its_message_for_orca(self):
         self.install()
         self.settings(disk_percent=101, caches=[], folders=[])
-        (self.bin / "world.json").write_text(json.dumps(self.world))
-        result = subprocess.run(["bash", str(self.home / ".hermes/scripts/disk-care-check.sh")], cwd="/",
-                                env=dict(HOME="/nonexistent", PATH="/usr/bin:/bin"), capture_output=True, text=True)
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        self.assertEqual(self.check(), (0, []))
         self.assertTrue(self.state("measured")["items"]["Docker images"][0])
+        self.settings(disk_percent=0)
+        code, (text,) = self.check()
+        self.assertEqual(code, 0)
+        self.assertRegex(text, r"^The disk is \d+% full.*\nLargest:\n- Docker build cache: 42 GB")
+
+    def test_a_check_that_hangs_or_fails_is_told_and_fails_its_service(self):
+        self.install()
+        text = "The daily disk check failed. The reason is in ~/.config/agent-ops-kit/disk-care.log"
+        self.tool("docker", "import time\ntime.sleep(20)\n")
+        unit = self.home / ".config/systemd/user/agent-ops-disk-check.service"
+        unit.write_text(unit.read_text().replace(" 1h ", " 1s "))
+        self.assertEqual(self.check(), (1, [text]))
+        self.settings(sample=1)
+        self.assertEqual(self.check(), (1, [text] * 2))
 
 
 if __name__ == "__main__":
