@@ -122,6 +122,7 @@ class KnowledgeLearnTest(unittest.TestCase):
         (agent / "learn_prompt.py").write_text(STUB_LEARN_PROMPT)
         self.calls = self.tmp / "calls.jsonl"
         self.env_patch = {
+            "HOME": str(self.tmp),
             "HERMES_HOME": str(self.home), "HERMES_BIN": str(self.hermes),
             "HERMES_AGENT_DIR": str(self.tmp / "hermes-agent"), "HERMES_PYTHON": sys.executable,
             "STUB_CALLS": str(self.calls), "STUB_PIDFILE": str(self.tmp / "pid"),

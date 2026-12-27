@@ -1,5 +1,6 @@
 import itertools
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -20,6 +21,9 @@ class Handoff(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         p = self.p = Path(tmp.name)
+        home = patch.dict(os.environ, HOME=str(p))  # the runs below make an empty folder in it
+        home.start()
+        self.addCleanup(home.stop)
         r = self.repo = p / "repo"
         r.mkdir()
         w = self.w = p / "integration"

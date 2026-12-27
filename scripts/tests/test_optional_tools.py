@@ -12,6 +12,9 @@ class OptionalTools(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
+        home = patch.dict(os.environ, HOME=str(self.home / "own"))  # the runs below make an empty folder in it
+        home.start()
+        self.addCleanup(home.stop)
         with patch.object(Path, "home", return_value=self.home):
             self.tools = runpy.run_path(str(Path(__file__).resolve().parents[1] / "optional-tools.py"))
         self.run_tool = self.tools["main"]

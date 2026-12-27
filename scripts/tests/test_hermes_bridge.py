@@ -73,7 +73,7 @@ class HermesBridge(unittest.TestCase):
             cls.port = s.getsockname()[1]
         cls.socket = Path(cls.tmp.name) / "own/bridge.sock"
         cls.env = dict(os.environ, CLAUDE_BIN=str(fake), CLAUDE_HERMES_BRIDGE_PORT=str(cls.port),
-                       CLAUDE_HERMES_BRIDGE_SOCKET=str(cls.socket), CLAUDE_MAX_PROXY_API_KEY="k", TMPDIR=cls.tmp.name)
+                       CLAUDE_HERMES_BRIDGE_SOCKET=str(cls.socket), CLAUDE_MAX_PROXY_API_KEY="k", TMPDIR=cls.tmp.name, HOME=cls.tmp.name)
         cls.start()
 
     @classmethod

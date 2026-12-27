@@ -104,9 +104,9 @@ class Base(unittest.TestCase):
         (self.root / "fake.py").write_text(FAKE)
         self.config = self.root / "config.json"
         self.target()
-        item = patch.object(ev, "ROOT", self.repo)
-        item.start()
-        self.addCleanup(item.stop)
+        for item in (patch.object(ev, "ROOT", self.repo), patch.dict(os.environ, HOME=str(self.root))):
+            item.start()
+            self.addCleanup(item.stop)
 
     def target(self, **more):
         command = [sys.executable, str(self.root / "fake.py"), str(self.shared)]

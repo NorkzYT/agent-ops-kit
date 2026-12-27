@@ -1,9 +1,11 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import fleet_candidate as candidate
@@ -14,6 +16,9 @@ class Candidate(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        home = patch.dict(os.environ, HOME=str(self.root))  # the runs below make an empty folder in it
+        home.start()
+        self.addCleanup(home.stop)
         repo = self.root / "source"
         tree = self.root / "test"
 
