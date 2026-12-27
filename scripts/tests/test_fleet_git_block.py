@@ -146,8 +146,10 @@ class Block(Fixture):
 
     @unittest.skipUnless(GH or os.getenv("CI"), "gh is not installed")  # in CI it fails without gh
     def test_gh_finds_no_sign_in(self):
+        self.assertTrue(GH, "gh is not installed")
+
         def token(env):
-            result = subprocess.run([GH or "gh", "auth", "token"], env=env, cwd=self.root, capture_output=True, text=True, timeout=30)
+            result = subprocess.run([GH, "auth", "token"], env=env, cwd=self.root, capture_output=True, text=True, timeout=30)
             return result.stdout + result.stderr
 
         def nothing(env):
