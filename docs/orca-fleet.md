@@ -437,12 +437,10 @@ effort to `medium` and both numeric budgets explicitly. The launcher checks the
 repository, isolated fleet branch and arguments. The provider receives source
 and tool context. Exclude secrets, customer information and private sessions.
 
-`"runner"` in the project's `config.json` picks what the launcher starts:
-
-| Value | What runs |
-|---|---|
-| `"claude"`, or no key | Claude Code directly, with its own tools and the allow list below |
-| `"hermes"` | Hermes as the software-engineering profile on Claude Opus, in a sandbox and behind a command guard ([setup](#run-coding-workers-as-hermes-sessions)) |
+Set `"runner": "hermes"` in the project's `config.json`. A worker is then Hermes as
+the software-engineering profile on Claude Opus, in a sandbox and behind a command
+guard ([setup](#run-coding-workers-as-hermes-sessions)). With any other value, or
+without the key, no worker starts.
 
 To let workers run JavaScript tests, add `worker-tests.json` beside the copy. The
 launcher then links the main checkout's `node_modules` into each worktree and
@@ -459,18 +457,20 @@ and read its log: a refused command is listed there.
 
 A worker gets a fresh session in the locked home `~/.local/share/agent-ops-kit/fleet-coder`:
 the software-engineering rules and books, Claude Opus through a bridge of its
-own, no fallback, memory, MCP servers, plugins or helpers. `bwrap` shows it a
-read-only computer without your home folder and mounted drives. A hook asks
-`scripts/fleet_guard.py` before every tool call. Without the sandbox, the hook or
-an unchanged guard, no worker starts.
+own, no fallback, memory, MCP servers, plugins or helpers. `bwrap` starts it in a
+sandbox that is empty at first and has no network. The session sees only what is
+listed below, and reaches only the model. A hook asks `scripts/fleet_guard.py`
+before every tool call. Without the sandbox, the hook or an unchanged guard, no
+worker starts. Each start tests its own sandbox first: if Docker, a port of this
+computer or a variable of the caller is in reach, it ends there.
 
 **Allow the sandbox.** Ubuntu 24.04 blocks `bwrap` for normal users. Test it:
 
 ```bash
-bwrap --ro-bind / / --unshare-pid --proc /proc true && echo works
+bwrap --ro-bind / / --unshare-pid --unshare-net --proc /proc true && echo works
 ```
 
-On `setting up uid map: Permission denied`, load the profile Ubuntu ships for it:
+On `Operation not permitted` or `Permission denied`, load the profile Ubuntu ships for it:
 
 ```bash
 cd "$(mktemp -d)" && apt-get download apparmor-profiles && dpkg-deb -x ./*.deb .
@@ -486,7 +486,7 @@ It applies to every program that uses `bwrap`, so try your Flatpak apps once aft
 **Prepare the computer once.** Repeat `fleet-coder` after each kit or Hermes update.
 
 ```bash
-make fleet-bridge-install       # port 3458, 24 turns; your own chats keep port 3457
+make fleet-bridge-install       # port 3458, a socket for the sandbox, 24 turns; your own chats keep port 3457
 make fleet-coder                # preview
 make fleet-coder APPLY=1
 ```
@@ -502,33 +502,44 @@ install -m 700 scripts/fleet_opus.py "$folder/opus-worker"
 {"runner": "hermes", "cache_folders": ["/home/me/.cache/go-build"]}
 ```
 
-`cache_folders` are existing folders below `~/.cache` that tests may write. The
+`cache_folders` are existing folders below `~/.cache` that tests may write, none inside another. The
 workers get a cache of their own in that place, kept in `fleet-coder/caches/`, so
-the first run builds everything once. Your home folder and the folder around the repository are hidden. The
-sandbox shows the worker's own checkout, `~/go`, `~/.local/bin`, `~/.local/share/fnm`,
-and what `worker-tests.json` names: folders as `Read(//path/**)` and programs as
-`Bash(/path/program:*)`. Of the main checkout it shows only `.git` and the root
-`node_modules`. For any other folder, there or elsewhere, add a `Read` entry. It
-shows everything in that folder, `.env` files too. Queue one small task and read
-its log before you leave it alone.
+the first run builds everything once.
 
-Docker runs outside the sandbox and sees the real disk. A test that mounts a file
-into a container must keep it in the worktree or in `$FLEET_TMP`, a folder with the
-same path on both sides that goes after a day. For any other path Docker makes an
-empty folder that belongs to root. Process numbers repeat between workers, so do
-not name a container after `$$` alone.
+**What a worker sees.** All of it is read-only, except its checkout, its cache and
+its own session:
 
-**Go back.** Set `"runner": "claude"`. The next worker runs as before.
+- its own checkout, and of the main checkout only `.git` and the root `node_modules`
+- `~/go`, `~/.local/bin` and `~/.local/share/fnm`
+- what `worker-tests.json` names: folders as `Read(//path/**)` and programs as `Bash(/path/program:*)`
+- `/usr`, a few files of `/etc`, Hermes itself, its rules and its books
+
+A reviewer sees only the last line. For any other folder, in the main checkout or
+elsewhere, add a `Read` entry. It shows everything in that folder, `.env` files too.
+An entry below `/run`, `/var`, `/srv`, `/boot`, `/root`, `/dev`, `/proc` or `/sys`
+ends the start. So do all of `/tmp` or `/etc`, a folder that holds the kit's `.env`
+or `data`, and a link in place of the checkout's `.claude`. Queue one small task and read its log before you leave it alone.
+
+**No network, no Docker.** A test that needs one of them fails or skips itself.
+Install new packages outside first. `/tmp` is memory. `$FLEET_TMP` is a folder on
+the disk that goes after a day.
+
+If the folder `~/.local/share/agent-ops-kit/box` exists, a worker sees it too, with
+`/dev/kvm`. The box runs tests in a small virtual machine. The empty file
+`/run/agent-ops-kit/session-sandbox` tells it that it already runs in a sandbox.
 
 Every session stays in `fleet-coder/runs/<time>-<task>-<process>/` for 30 days.
 `fleet-coder/refusals.jsonl` has one line per refused call.
 
 Limits to know:
 
-- The network and the Docker socket stay open, because test suites start throwaway
-  databases. Whoever can use Docker can become root. The sandbox stops mistakes and
-  simple theft, not a determined attacker who gets code into a test.
-- Test code can read the worker's bridge key. That key opens only port 3458.
+- All sessions share the kernel, the memory and the processors of this computer. The
+  sandbox does not stop an attack on the kernel, and it sets no limits of its own.
+- Test code can read the worker's bridge key and use the model with it. That key
+  opens only the workers' bridge.
+- A worker can read `.git/config`. Keep no token in the address of a remote. A socket
+  in a folder you name stays in reach.
+- `refusals.jsonl` is one file for all sessions, and each of them can change it.
 - Workers share their cache, so one worker can spoil the tests of the next. The
   tests before a merge do not read it.
 - Workers cannot commit. The handoff service collects their files.
@@ -640,12 +651,6 @@ For an Opus project with an ignored `.claude/hooks/guard_bash.py`, review the
 hook and set `guard_sha256` in the private config to its SHA-256 digest.
 The adapter copies only the pinned guard into each isolated worktree before
 Claude starts. A digest mismatch or conflicting destination stops launch.
-
-Claude Code applies the main checkout's `.claude/settings.local.json` to every
-worktree. If it runs hooks meant for your own chats, workers stop with
-"operation blocked by hook". Add `worker-settings.json` beside the adapter with
-only the guards and denied commands workers need, using absolute hook paths. It
-then replaces the personal settings for workers.
 
 ## Reconcile a private roadmap
 

@@ -1,10 +1,12 @@
 """The workers' own Claude bridge. install.sh runs from a copied kit; no service is started."""
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_fleet_session import SCRIPTS, load, script
@@ -38,6 +40,9 @@ class Bridge(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         settings = self.settings()
         self.assertEqual((settings["CLAUDE_HERMES_BRIDGE_PORT"], settings["CLAUDE_HERMES_BRIDGE_MAX_TURNS"]), ("3458", "24"))
+        with patch.dict(os.environ, HOME=str(self.root / "home")):  # the sandbox shows the folder of exactly this socket
+            self.assertEqual(settings["CLAUDE_HERMES_BRIDGE_SOCKET"], str(load("s", SCRIPTS / "fleet_session.py").BRIDGE / "bridge.sock"))
+        self.assertNotIn("CLAUDE_HERMES_BRIDGE_SOCKET", (self.data / "proxy.env").read_text(), "the owner's own bridge has none")
         self.assertEqual(settings["CLAUDE_MAX_PROXY_API_KEY"], load("s", SCRIPTS / "fleet_session.py").fleet_key("main-secret"))
         self.assertNotIn("main-secret", (self.data / "fleet.env").read_text() + result.stdout + result.stderr)
         self.assertEqual((self.data / "fleet.env").stat().st_mode & 0o777, 0o600)

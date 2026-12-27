@@ -391,19 +391,14 @@ test "$(cat partial)" = preserved
 
     def test_opus_adapter(self):
         import fleet_opus
-        config = dict(self.config, model="opus", max_turns=150, run_seconds=7200)
+        config = dict(self.config, model="opus", max_turns=150, run_seconds=7200, runner="hermes")
         args = "chat --oneshot --query-file - --model opus --reasoning medium --max-turns 150 --run-budget 7200".split()
         path = self.root / "child"
         with patch.object(fleet_opus.subprocess, "check_output",
-                          side_effect=["root", "root", "fleet/work", str(path)]):
-            cmd = fleet_opus.command(args, path, config)
-            self.assertEqual(cmd[2], "7200")
-            self.assertEqual(cmd[cmd.index("--max-turns")+1], "150")
-            self.assertNotIn("--setting-sources", cmd)
-        with patch.object(fleet_opus.subprocess, "check_output",
-                          side_effect=["root", "root", "fleet/work", str(path)]):
-            cmd = fleet_opus.command(args, path, config, own=Path("/private/worker-settings.json"))
-            self.assertEqual(cmd[-4:], ["--setting-sources", "user,project", "--settings", "/private/worker-settings.json"])
+                          side_effect=["root", "root", "fleet/work", str(path)]), \
+                patch.object(fleet_opus, "hermes_session") as session:
+            fleet_opus.command(args, path, config)
+            self.assertEqual(session().start.call_args.args, (150, 7200, "file,terminal,skills"))
         for bad in (args[:-1]+["2700"], args+["--extra"]):
             with self.assertRaises(ValueError):
                 fleet_opus.command(bad, path, config)

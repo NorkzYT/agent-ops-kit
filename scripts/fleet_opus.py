@@ -83,17 +83,18 @@ def previous_checkout(folder, path):
             and Path(task["review_feedback"]["previous"]).is_dir()]
 
 
-def command(args, path, config, tests=None, own=None):
+def command(args, path, config, tests=None):
     turns = config["max_turns"]
     seconds = config["run_seconds"]
     if (type(turns) is not int or not 1 <= turns <= 250
             or type(seconds) is not int or not 1 <= seconds <= 14400
             or config["model"] != "opus" or config["effort"] != "medium"
-            or config.get("runner", "claude") not in ("claude", "hermes")
             or args != ["chat", "--oneshot", "--query-file", "-", "--model", "opus",
                         "--reasoning", "medium", "--max-turns", str(turns),
                         "--run-budget", str(seconds)]):
         raise ValueError("Unexpected coding worker arguments")
+    if config.get("runner") != "hermes":
+        raise ValueError('No worker without the sandbox. Set "runner": "hermes" in config.json')
 
     def git(root, *flags):
         return subprocess.check_output([*GIT, "-C", str(root), *flags], text=True).strip()
@@ -108,38 +109,18 @@ def command(args, path, config, tests=None, own=None):
         raise ValueError("Expected an isolated fleet worktree")
     if "guard_sha256" in config:
         prepare_guard(repo, path, config["guard_sha256"])
-    if config.get("runner") == "hermes":
-        if tests:
-            link_dependencies(repo, path)
-        return hermes_session().start(
-            turns, seconds, "file,terminal,skills", tree=path, repo=repo,
-            allow=tests["allow"] if tests else [], note=tests["note"] if tests else "",
-            read=previous_checkout(Path(__file__).resolve().parent, path), caches=config.get("cache_folders", []))
-    extra = []
     if tests:
         link_dependencies(repo, path)
-        extra = ["--append-system-prompt", tests["note"], "--allowedTools", ",".join(tests["allow"])]
-    if own:
-        # The main checkout's personal settings reach every worktree. These take their place.
-        extra += ["--setting-sources", "user,project", "--settings", str(own)]
-    return ["/usr/bin/timeout", "--kill-after=15", str(seconds),
-            str(Path.home()/".local/bin/claude"), "-p", "--model", "opus",
-            "--effort", "medium", "--max-turns", str(turns), "--output-format", "json",
-            "--permission-mode", "acceptEdits", "--tools", "Read,Edit,Write,Glob,Grep,Bash",
-            "--strict-mcp-config", "--no-session-persistence", *extra]
+    return hermes_session().start(
+        turns, seconds, "file,terminal,skills", tree=path, repo=repo,
+        allow=tests["allow"] if tests else [], note=tests["note"] if tests else "",
+        read=previous_checkout(Path(__file__).resolve().parent, path), caches=config.get("cache_folders", []))
 
 
 if __name__ == "__main__":
     settings = json.loads(Path(__file__).resolve().with_name("config.json").read_text())
     checks = Path(__file__).resolve().with_name("worker-tests.json")
-    own = Path(__file__).resolve().with_name("worker-settings.json")
-    cmd = command(sys.argv[1:], Path.cwd().resolve(), settings,
-                  json.loads(checks.read_text()) if checks.exists() else None, own if own.exists() else None)
-    for key in list(os.environ):
-        if key.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_")) or key in ("CLAUDECODE", "CLAUDE_CODE_OAUTH_TOKEN"):
-            os.environ.pop(key, None)
+    cmd, env = command(sys.argv[1:], Path.cwd().resolve(), settings,
+                       json.loads(checks.read_text()) if checks.exists() else None)
     os.nice(10)  # The same rank as the complete test suites. People and services on this computer come first.
-    if settings.get("runner") == "hermes":
-        cmd, env = cmd
-        os.execve(cmd[0], cmd, env)
-    os.execv(cmd[0], cmd)
+    os.execve(cmd[0], cmd, env)

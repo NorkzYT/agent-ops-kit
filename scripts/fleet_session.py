@@ -3,15 +3,25 @@
 Each run gets its own folder, which is ~/.hermes inside the sandbox: Hermes keeps one background process per
 home, so runs that shared a home would also share the first run's sandbox. Nothing here falls back: a missing
 sandbox, hook, key or setting ends the start.
+
+The sandbox starts empty and has no network. This file is also the programs around it: `attend` starts bwrap and keeps
+the caller's files outside, `relay` leads the address of the model to the socket of the workers' bridge, and `probe`
+looks for a hole before each session.
 """
+import contextlib
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
+import socket
+import struct
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 
 HOME = Path.home().resolve()
@@ -20,6 +30,12 @@ HERMES = HOME / ".hermes"
 CODER = HOME / ".local/share/agent-ops-kit/fleet-coder"
 CACHES = CODER / "caches"
 TEMP = HOME / ".cache/fleet-tmp"  # short, because the path of a socket may have only 107 characters
+# Holds only the socket of the workers' bridge, as install.sh names it. The sandbox shows the folder, not the socket, because
+# a bridge that starts again makes a new one.
+BRIDGE = HOME / ".local/share/agent-ops-kit/fleet-bridge"
+BOX = HOME / ".local/share/agent-ops-kit/box"  # runs tests in a small virtual machine, if it is installed
+INSIDE = Path("/run/agent-ops-kit")  # what the sandbox gets from this file
+PYTHON = "/usr/bin/python3"
 BWRAP = "/usr/bin/bwrap"
 KEY_NAME = "CLAUDE_FLEET_BRIDGE_KEY"
 # Hermes expands ~ only at the start of the command, so the guard is started by its own first line.
@@ -27,6 +43,13 @@ HOOKS = {"pre_tool_call": [{"command": "~/.hermes/fleet_guard.py", "timeout": 30
 # Never shown in the sandbox, not even when a config key or a Read(//...) entry names one of them.
 SECRETS = (".ssh", ".gnupg", ".config/gh", ".aws", ".docker", ".claude", ".claude.json", ".codex", ".hermes",
            ".git-credentials", ".config/git", ".netrc", ".npmrc", ".local/share/agent-ops-kit")
+# All a session sees of the system, as far as it exists here. A setting that names something in CLOSED ends the start.
+SYSTEM = ("/usr", "/bin", "/sbin", "/lib", "/lib64", *(f"/etc/{name}" for name in (
+    "alternatives", "group", "hosts", "ld.so.cache", "localtime", "nsswitch.conf", "passwd", "ssl/certs", "ssl/openssl.cnf",
+    "timezone")))
+CLOSED = tuple(map(Path, ("/run", "/var", "/srv", "/boot", "/root", "/dev", "/proc", "/sys")))
+SHARED = tuple(map(Path, ("/tmp", "/etc")))  # a setting may name something in them, but not all of one
+DOCKER = ("/run/docker.sock", "/var/run/docker.sock")
 TOOLS = ("go", ".local/bin", ".local/share/fnm")
 START = ("import sys; sys.path.insert(0, {root!r}); sys.argv[0] = {name!r}; sys._hermes_pin_default_home = True; "
          "import hermes_bootstrap; from hermes_cli.main import main; sys.exit(main())")
@@ -52,7 +75,7 @@ def saved_key():
 
 
 def locked_home():
-    """The worker home as `make fleet-coder` wrote it, or an error that says to run it again."""
+    """The settings and the guard as `make fleet-coder` wrote them, or an error that says to run it again."""
     kit = json.loads((CODER / "kit.json").read_text())
     if (kit["format"], kit["config_sha256"]) != (1, hashlib.sha256((CODER / "config.yaml").read_bytes()).hexdigest()):
         raise ValueError("The worker home changed. Run: make fleet-coder APPLY=1")
@@ -62,7 +85,7 @@ def locked_home():
             or config.get("fallback_providers") != [] or config.get("mcp_servers") != {}
             or hashlib.sha256(guard).hexdigest() != kit["guard_sha256"]):
         raise ValueError("The worker home or its command guard changed. Run: make fleet-coder APPLY=1")
-    return kit, guard
+    return config, guard
 
 
 def dependencies():
@@ -76,11 +99,21 @@ def dependencies():
 
 
 def visible(path):
-    """A path that may be shown again on top of the hidden home folder."""
-    path = Path(path)
-    if (not path.is_absolute() or path.resolve(strict=True) != path or inside(HOME, path)
-            or any(inside(path, HOME / name) or inside(HOME / name, path) for name in SECRETS)):
+    """A path that a setting or this file may add to the sandbox."""
+    path, kit = Path(path), Path(json.loads((CODER / "kit.json").read_text())["root"])
+    hidden = [*(HOME / name for name in SECRETS), kit / ".env", kit / "data"]
+    if (not path.is_absolute() or path in SHARED or not inside(path, HOME) and any(inside(path, closed) for closed in CLOSED)
+            or path.resolve(strict=True) != path or inside(HOME, path)
+            or any(inside(path, secret) or inside(secret, path) for secret in hidden)):
         raise ValueError(f"Not allowed in the worker sandbox: {path}")
+    return path
+
+
+def unlinked(path):
+    """A path that a session can write to or replace. bwrap follows links outside the sandbox, so one that an earlier
+    session left there could show the next one any folder of this computer."""
+    if path.resolve() != path:
+        raise ValueError(f"Not allowed in the worker sandbox, because it is a link: {path}")
     return path
 
 
@@ -95,14 +128,17 @@ def guard_works(run):
     (run / "refusals.jsonl").unlink()
 
 
-def sandbox_works():
-    try:
-        probe = subprocess.run([BWRAP, "--ro-bind", "/", "/", "--unshare-pid", "--proc", "/proc", "/usr/bin/true"],
-                               capture_output=True, text=True, timeout=60)
-    except OSError as error:
-        raise ValueError(f"No sandbox, so no worker: {BWRAP}: {error.strerror}") from None
-    if probe.returncode:
-        raise ValueError("No sandbox, so no worker. bwrap says: " + probe.stderr.strip()[:200] +
+def sandbox_works(launch, env):
+    """Start the sandbox of this very session once with `probe` in it. Any answer but the right one ends the start."""
+    planted = secrets.token_hex(16)
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = str(listener.getsockname()[1])
+        # No input, or this check would swallow the task.
+        result = subprocess.run(launch(60, "probe", port, planted), env=dict(env, PLANTED=planted), stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True)
+    if (result.returncode, result.stdout) != (0, "closed\n"):
+        raise ValueError(f"No sandbox, so no worker. Its check ended with {result.returncode}: " +
+                         (result.stdout + result.stderr).strip()[-300:] +
                          ". On Ubuntu see 'Allow the sandbox' in docs/orca-fleet.md")
 
 
@@ -120,20 +156,18 @@ def tidy(now):
             pass
 
 
-def mounts(run, kit, venv, tree=None, repo=None, allow=(), read=(), caches=(), temp=None):
-    """bwrap arguments. A later mount covers an earlier one, so hide first and show again after."""
-    args = ["--die-with-parent", "--new-session", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev",
-            "--proc", "/proc", "--tmpfs", "/tmp"]
-    hide = {Path(kit["root"]), Path("/run/user"), Path("/mnt"), Path("/media"),  # mounted drives and network shares
-            *((repo.parent, tree.parent) if repo and tree else ())}
-    for folder in sorted(hide, key=lambda p: len(p.parts)):
-        if folder.is_dir() and folder != Path("/") and not (repo and inside(folder, repo)):
-            args += ["--tmpfs", str(folder)]
-    args += ["--tmpfs", str(HOME)]
+def mounts(run, venv, tree=None, repo=None, allow=(), read=(), caches=(), temp=None):
+    """bwrap arguments. The sandbox starts empty: what is not named here does not exist in it. A later mount covers an
+    earlier one. /tmp and the rest of the home folder are memory."""
+    args = ["--die-with-parent", "--new-session", "--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-net", "--unshare-ipc",
+            "--unshare-cgroup", "--unshare-uts", "--hostname", "localhost", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+            "--tmpfs", str(HOME)]
 
     def show(path, target=None, how="--ro-bind"):
         args.extend([how, str(path), str(target or path)])
 
+    for path in filter(os.path.exists, SYSTEM):  # a link stays a link, because Node reads the time zone's name from one
+        args += ["--symlink", os.readlink(path), path] if os.path.islink(path) else ["--ro-bind", path, path]
     if repo and tree:
         for name in TOOLS:
             if (HOME / name).is_dir():
@@ -155,19 +189,26 @@ def mounts(run, kit, venv, tree=None, repo=None, allow=(), read=(), caches=(), t
         for path in caches:
             if not inside(Path(path), HOME / ".cache") or Path(path) == HOME / ".cache" or not Path(path).is_dir():
                 raise ValueError("cache_folders: name existing folders below ~/.cache")
+            if any(Path(other) in Path(path).parents for other in caches):
+                raise ValueError("cache_folders: one lies in another, where a worker could replace it")
             # Workers share a copy of their own. The merge tests must never read what a worker wrote.
             own = CACHES / visible(path).relative_to(HOME / ".cache")
             own.mkdir(parents=True, exist_ok=True, mode=0o700)
-            show(own, path, "--bind")
+            show(unlinked(own), path, "--bind")
         if temp:
             show(temp, how="--bind")
-        show(tree, how="--bind")
+        show(unlinked(tree), how="--bind")
         # A changed .git file would make the supervisor's own git, outside, read settings the worker wrote.
-        show(tree / ".git")
-        if (tree / ".claude").is_dir():
-            show(tree / ".claude")
+        show(unlinked(tree / ".git"))
+        if os.path.lexists(tree / ".claude"):
+            show(unlinked(tree / ".claude"))
         # A write to the main checkout has to fail. Last, because bwrap adds folders to it for the mounts above.
         args += ["--remount-ro", str(repo)]
+        if BOX.is_dir():
+            show(BOX)
+            show("/dev/kvm", how="--dev-bind")
+            # An empty file. It tells the box that it runs in a sandbox already.
+            show(CODER / ".no-bundled-skills", INSIDE / "session-sandbox")
     show(run, HERMES, "--bind")
     show(CODER / "refusals.jsonl", HERMES / "refusals.jsonl", "--bind")
     show(CODER / "config.yaml", HERMES / "config.yaml")
@@ -178,15 +219,18 @@ def mounts(run, kit, venv, tree=None, repo=None, allow=(), read=(), caches=(), t
             show((CODER / name).resolve(), HERMES / name)
     for path in (HERMES / "hermes-agent", HERMES / "tools", venv):
         show(path)
-    return args + ["--chdir", str(tree or "/tmp")]
+    show(BRIDGE, INSIDE / "bridge")
+    show(Path(__file__).resolve(), INSIDE / "fleet_session.py")
+    return args + ["--remount-ro", "/", "--chdir", str(tree or "/tmp")]
 
 
 def start(turns, seconds, toolsets, effort="medium", tree=None, repo=None, allow=(), note="", read=(), caches=(),
           quiet=False):
     """(command, environment) of one fresh session. The question goes to its standard input."""
-    kit, guard = locked_home()
-    sandbox_works()
+    config, guard = locked_home()
     venv, key = dependencies(), saved_key()
+    if not (BRIDGE / "bridge.sock").is_socket():
+        raise ValueError("The workers' bridge has no socket. Run: make fleet-bridge-install")
     task = tree.name if tree else "review"
     run = CODER / "runs" / f"{time.strftime('%Y%m%d-%H%M%S')}-{task}-{os.getpid()}"
     run.mkdir(parents=True, mode=0o700)
@@ -205,26 +249,138 @@ def start(turns, seconds, toolsets, effort="medium", tree=None, repo=None, allow
     (run / "SOUL.md").write_text(soul)
     guard_works(run)
     temp = None
-    if tree:
-        # Docker runs outside the sandbox. It finds a file to mount only if the path is the same on both sides.
+    if tree:  # on the disk, because /tmp is memory
         TEMP.mkdir(parents=True, exist_ok=True, mode=0o700)
         temp = tempfile.mkdtemp(prefix="", dir=TEMP)
     root = HERMES / "hermes-agent"
     code = START.format(root=str(root), name=str(root / ".hermes/bin/hermes"))
-    command = ["/usr/bin/timeout", "--kill-after=15", str(seconds),
-               BWRAP, *mounts(run, kit, venv, tree, repo, allow, read, caches, temp), "--",
-               str(venv / "bin/python3"), "-I", "-c", code, "chat", "-Q" if quiet else "--oneshot", "--query-file", "-",
+    program = [str(venv / "bin/python3"), "-I", "-c", code, "chat", "-Q" if quiet else "--oneshot", "--query-file", "-",
                "--reasoning", effort, "--max-turns", str(turns), "--run-budget", str(seconds),
                "--toolsets", toolsets]
     # Written from nothing: HERMES_* and login variables of the caller could switch the hook off or lead elsewhere.
     env = {name: os.environ[name] for name in ("LANG", "LC_ALL", "TZ", "USER", "LOGNAME") if name in os.environ}
     # fnm puts Node on PATH through a link below /run/user, which the sandbox hides. Name the real folders.
     env["PATH"] = ":".join(dict.fromkeys(os.path.realpath(p) for p in os.environ["PATH"].split(":") if p.startswith("/")))
-    env.update({"HOME": str(HOME), "HERMES_HOME": str(HERMES), "PYTHONPATH": str(root), KEY_NAME: key,
+    env.update({"HOME": str(HOME), "HERMES_HOME": str(HERMES), "PYTHONPATH": str(root),
                 "HERMES_INSTALL_STATE_DIR": str(HERMES / "install-state"), "HERMES_DISABLE_LAZY_INSTALLS": "1",
                 "GIT_OPTIONAL_LOCKS": "0", "GIT_PAGER": "cat", "PAGER": "cat", "NO_COLOR": "1"})
     # Hermes moves a longer command to the background, where a worker cannot read its result. Its own limit is 600.
     env["TERMINAL_MAX_FOREGROUND_TIMEOUT"] = "1800"
     if temp:
         env["FLEET_TMP"] = temp
-    return command, env
+    # `env -i`, because the sandbox can read the variables that bwrap itself was started with. Every user of this computer
+    # can read a command line, so the key is not in it: `attend` hands it over.
+    sandbox = ["/usr/bin/env", "-i", *(f"{name}={value}" for name, value in env.items()), BWRAP,
+               *mounts(run, venv, tree, repo, allow, read, caches, temp), "--",
+               PYTHON, "-I", str(INSIDE / "fleet_session.py")]
+
+    def launch(limit, *words):
+        return [PYTHON, "-I", str(Path(__file__).resolve()), "attend", str(limit), *sandbox, *words]
+
+    own = {"HOME": str(HOME), KEY_NAME: key}
+    sandbox_works(launch, own)
+    port = re.search(r":(\d+)/", config["model"]["base_url"])[1]
+    return launch(seconds, "relay", port, *program), own
+
+
+def seccomp():
+    """The filter for bwrap. No namespace keeps the kernel's key store apart, nor a socket to a virtual machine, which also
+    reaches this computer. So the calls add_key, request_key and keyctl are refused, and all sockets but Unix, IPv4, IPv6
+    and netlink. io_uring and the calls of other machine types are refused because they lead around such a filter."""
+    machine, opens, refused = {"x86_64": (0xC000003E, 41, (248, 249, 250, 425)),
+                               "aarch64": (0xC00000B7, 198, (217, 218, 219, 425))}[os.uname().machine]
+    load, equal, above, families = 0x20, 0x15, 0x35, (1, 2, 10, 16)
+    no, yes = (0x06, 0, 0, 0x00050001), (0x06, 0, 0, 0x7FFF0000)  # "not permitted" and go on
+    rules = [(load, 0, 0, 4), (equal, 1, 0, machine), no, (load, 0, 0, 0), (above, 0, 1, 0x40000000), no]
+    for call in refused:
+        rules += [(equal, 0, 1, call), no]
+    rules += [(equal, 0, len(families) + 2, opens), (load, 0, 0, 16)]
+    rules += [(equal, len(families) - n, 0, family) for n, family in enumerate(families)]
+    return b"".join(struct.pack("HBBI", *rule) for rule in [*rules, no, yes])
+
+
+def copy(source, target, done):
+    """Pass on every piece at once, until one side ends. Then tell the other side."""
+    with contextlib.suppress(OSError):
+        while data := os.read(source, 65536):
+            while data:
+                data = data[os.write(target, data):]
+    with contextlib.suppress(OSError):
+        done()
+
+
+def ended(code):
+    """An exit code as a shell gives it: 137 for a program that was killed."""
+    return code if code >= 0 else 128 - code
+
+
+def attend(limit, *command):
+    """Outside, in place of `timeout`: the parent of bwrap, so the sandbox ends with it. The session gets three pipes and no
+    file of the caller, because it could read its own log back, or cut it."""
+    handles = []
+    for data in (f"--setenv\0{KEY_NAME}\0{os.environ[KEY_NAME]}\0".encode(), seccomp()):
+        source, target = os.pipe()
+        os.write(target, data)
+        os.close(target)
+        handles.append(source)
+    at = command.index(BWRAP) + 1
+    one = os.path.sameopenfile(1, 2)  # one log gets one pipe, which keeps its lines in order
+    process = subprocess.Popen([*command[:at], "--args", str(handles[0]), "--seccomp", str(handles[1]), *command[at:]],
+                               pass_fds=handles, bufsize=0, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT if one else subprocess.PIPE)
+    threading.Thread(target=copy, args=(0, process.stdin.fileno(), process.stdin.close), daemon=True).start()
+    outputs = [threading.Thread(target=copy, args=(pipe.fileno(), number, pipe.close), daemon=True)
+               for number, pipe in ((1, process.stdout), (2, process.stderr)) if pipe]
+    for output in outputs:
+        output.start()
+    try:
+        code = ended(process.wait(int(limit)))
+    except subprocess.TimeoutExpired:
+        process.kill()
+        code = 124
+    for output in outputs:
+        output.join(15)  # the last lines
+    return code or 125 * any(output.is_alive() for output in outputs)  # without them the session did not end well
+
+
+def relay(port, *program):
+    """Inside: run the program, and lead what it sends to this port to the socket of the workers' bridge. Nothing else."""
+    server = socket.create_server(("127.0.0.1", int(port)))
+
+    def connect(client):
+        with client, socket.socket(socket.AF_UNIX) as bridge:
+            with contextlib.suppress(OSError):  # a bridge that restarts. Hermes sees a closed connection and tries again.
+                bridge.connect(str(INSIDE / "bridge/bridge.sock"))
+                both = [threading.Thread(target=copy, daemon=True, args=(
+                    source.fileno(), target.fileno(), lambda target=target: target.shutdown(socket.SHUT_WR)))
+                    for source, target in ((bridge, client), (client, bridge))]
+                for way in both:
+                    way.start()
+                for way in both:
+                    way.join()
+
+    def serve():
+        while True:
+            threading.Thread(target=connect, args=server.accept()[:1], daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return ended(subprocess.run(program).returncode)
+
+
+def probe(port, planted):
+    """Inside, before each session: what must not be in reach. It only looks and connects."""
+    kit = HOME / ".local/share/agent-ops-kit"
+    private = [HOME / name for name in SECRETS if HOME / name not in (HERMES, kit)]
+    found = [str(path) for path in (*DOCKER, *private, HERMES / ".env") if os.path.lexists(path)]
+    found += [str(path) for path in kit.glob("*") if path != BOX]
+    with socket.socket() as s:
+        s.settimeout(10)
+        if s.connect_ex(("127.0.0.1", int(port))) == 0:
+            found.append("a port of this computer")
+    if any(planted.encode() in path.read_bytes() for path in Path("/proc").glob("[0-9]*/environ")):
+        found.append("a variable of the caller")
+    print("in reach: " + ", ".join(found) if found else "closed")
+
+
+if __name__ == "__main__":
+    sys.exit({"attend": attend, "relay": relay, "probe": probe}[sys.argv[1]](*sys.argv[2:]))

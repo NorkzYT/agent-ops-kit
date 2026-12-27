@@ -1,4 +1,5 @@
 """The Hermes bridge with a fake claude CLI: no network, no subscription use."""
+import http.client
 import json
 import os
 from pathlib import Path
@@ -70,16 +71,21 @@ class HermesBridge(unittest.TestCase):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             cls.port = s.getsockname()[1]
+        cls.socket = Path(cls.tmp.name) / "own/bridge.sock"
         cls.env = dict(os.environ, CLAUDE_BIN=str(fake), CLAUDE_HERMES_BRIDGE_PORT=str(cls.port),
-                       CLAUDE_MAX_PROXY_API_KEY="k", TMPDIR=cls.tmp.name)
+                       CLAUDE_HERMES_BRIDGE_SOCKET=str(cls.socket), CLAUDE_MAX_PROXY_API_KEY="k", TMPDIR=cls.tmp.name)
         cls.start()
 
     @classmethod
     def start(cls):
         cls.proc = subprocess.Popen([sys.executable, str(BRIDGE)], env=cls.env, stdout=subprocess.DEVNULL)
+        cls.wait(cls.port)
+
+    @staticmethod
+    def wait(port):
         for _ in range(100):
             try:
-                urllib.request.urlopen(f"http://127.0.0.1:{cls.port}/health")
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/health").close()
                 return
             except OSError:
                 time.sleep(0.05)
@@ -158,6 +164,45 @@ class HermesBridge(unittest.TestCase):
     def test_a_message_that_begins_with_a_slash_gets_an_answer(self):
         answer = self.post([{"role": "user", "content": "/init does not work, why?"}])["choices"][0]["message"]["content"]
         self.assertIn("/init does not work, why?", answer or "nothing, it was taken for a command")
+
+    def over_the_socket(self, method, path, body=None, key="k"):
+        connection = http.client.HTTPConnection("bridge", timeout=30)
+        connection.sock = socket.socket(socket.AF_UNIX)
+        connection.sock.connect(str(self.socket))
+        connection.request(method, path, body and json.dumps(body), {"Authorization": f"Bearer {key}"})
+        response = connection.getresponse()
+        text = response.read().decode()
+        connection.close()
+        return response.status, text
+
+    def test_the_socket_is_the_same_door_as_the_port(self):
+        ask = {"model": "claude-opus-5-6", "messages": [{"role": "user", "content": "hi"}]}
+        status, text = self.over_the_socket("POST", "/v1/chat/completions", ask)
+        self.assertEqual((status, json.loads(json.loads(text)["choices"][0]["message"]["content"])["prompt"][0]["text"]), (200, "hi"))
+        self.assertIn("chat.completion.chunk", self.over_the_socket("POST", "/v1/chat/completions", dict(ask, stream=True))[1])
+        for method, path, key, status in (("POST", "/v1/chat/completions", "wrong", 401), ("GET", "/v1/models", "", 401),
+                                          ("GET", "/v1/models", "k", 200), ("GET", "/health", "", 200), ("GET", "/etc/passwd", "k", 404),
+                                          ("POST", "/mcp/guess", "k", 404), ("POST", "/v1/other", "k", 404)):
+            self.assertEqual(self.over_the_socket(method, path, ask if method == "POST" else None, key)[0], status, (path, key))
+        self.assertEqual((self.socket.stat().st_mode & 0o077, self.socket.parent.stat().st_mode & 0o777), (0, 0o700))
+
+    def test_a_restart_takes_the_socket_again_and_a_bridge_without_one_opens_none(self):
+        with tempfile.TemporaryDirectory() as folder:
+            place = Path(folder) / "own/bridge.sock"
+            for setting, expected in ((str(place), True), (str(place), True), ("", False)):
+                with socket.socket() as s:
+                    s.bind(("127.0.0.1", 0))
+                    port = s.getsockname()[1]
+                bridge = subprocess.Popen([sys.executable, str(BRIDGE)], stdout=subprocess.DEVNULL, cwd=folder, env=dict(
+                    self.env, CLAUDE_HERMES_BRIDGE_PORT=str(port), CLAUDE_HERMES_BRIDGE_SOCKET=setting))
+                try:
+                    self.wait(port)
+                    with socket.socket(socket.AF_UNIX) as s:
+                        self.assertEqual(s.connect_ex(str(place)) == 0, expected)
+                finally:
+                    bridge.kill()  # leaves its socket behind
+                    bridge.wait()
+            self.assertEqual([p.name for p in Path(folder).iterdir()], ["own"])
 
     def test_history_and_images(self):
         seen = self.echo([{"role": "user", "content": "one"}, {"role": "assistant", "content": "two"},

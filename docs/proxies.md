@@ -65,6 +65,8 @@ fallback chain.
 Fleet workers and reviews use a second copy, `claude-hermes-bridge-fleet.service`
 on port 3458 with its own key and 24 turns (`CLAUDE_FLEET_BRIDGE_*` in `.env`,
 `make fleet-bridge-install`). The install does not touch the other two services.
+The sandbox of the workers has no network, so this copy also listens on a socket in
+`~/.local/share/agent-ops-kit/fleet-bridge/`, with the same key.
 
 ```bash
 make claude-proxy-install    # node 24+ check, claude CLI, build, systemd unit, start

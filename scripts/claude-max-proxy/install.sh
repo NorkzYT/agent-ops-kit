@@ -159,6 +159,8 @@ render_fleet() {
 # Rendered from .env by scripts/claude-max-proxy/install.sh. Do not edit.
 CLAUDE_HERMES_BRIDGE_PORT=$(getenv CLAUDE_FLEET_BRIDGE_PORT 3458)
 CLAUDE_HERMES_BRIDGE_MAX_TURNS=$(getenv CLAUDE_FLEET_BRIDGE_MAX_TURNS 24)
+# The workers' sandbox has no network. It shows this folder: BRIDGE in scripts/fleet_session.py.
+CLAUDE_HERMES_BRIDGE_SOCKET=$HOME/.local/share/agent-ops-kit/fleet-bridge/bridge.sock
 # Made from the main key and good for this service only.
 CLAUDE_MAX_PROXY_API_KEY=$key
 CLAUDE_CONFIG_DIR=$DATA_DIR/claude

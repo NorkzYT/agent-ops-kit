@@ -25,8 +25,10 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import ThreadingUnixStreamServer
 
 PORT = int(os.getenv("CLAUDE_HERMES_BRIDGE_PORT") or 3457)
+SOCKET = os.getenv("CLAUDE_HERMES_BRIDGE_SOCKET")  # the workers' bridge has one, because their sandbox has no network
 KEY = os.getenv("CLAUDE_MAX_PROXY_API_KEY", "")
 LIMIT = int(os.getenv("CLAUDE_HERMES_BRIDGE_MAX_TURNS") or 12)
 IDLE = 7200  # seconds a tool may run before its turn is given up
@@ -473,6 +475,14 @@ def main():
     os.umask(0o077)
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     server.daemon_threads = True
+    if SOCKET:  # the same handler, key and limits as the port
+        path = Path(SOCKET)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_socket():  # left by the last run; a second copy has already failed on the port
+            path.unlink()
+        local = ThreadingUnixStreamServer(SOCKET, Handler)
+        local.daemon_threads = True
+        threading.Thread(target=local.serve_forever, daemon=True).start()
     threading.Thread(target=sweep, daemon=True).start()
     say(f"listening on 127.0.0.1:{PORT}")
     server.serve_forever()

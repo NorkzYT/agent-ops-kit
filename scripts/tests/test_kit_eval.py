@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 import kit_eval as ev
-from test_fleet_session import ARGS, BWRAP, Home, PROBE, script, view
+from test_fleet_session import ARGS, BWRAP, FAKE_START, Home, PROBE, script, view
 
 KIT = Path(__file__).resolve().parents[2]
 # Answers per question and revision. Each run takes the next one, so a test decides exactly what old and new say.
@@ -78,19 +78,14 @@ if "-Q" not in args:
     print("Query:", task)
 """
 # Stands in for bwrap: notes the whole command and gives the session the folder that the real one mounts as ~/.hermes.
-FAKE_BWRAP = """#!/usr/bin/python3 -I
-import json, os, sys
-from pathlib import Path
-args, home = sys.argv[1:], os.environ.get("HERMES_HOME")
-if "--" in args:
-    command = Path(f"/proc/{os.getppid()}/cmdline").read_text().split("\\0")[:-1]
-    Path(__file__).with_name("bwrap.json").write_text(json.dumps(dict(command=command, env=dict(os.environ))))
-    binds = {args[n + 2]: Path(args[n + 1]) for n, word in enumerate(args) if word in ("--bind", "--ro-bind")}
-    for name in ("config.yaml", "refusals.jsonl"):
-        (binds[home] / name).hardlink_to(binds[f"{home}/{name}"])
-    os.environ["HERMES_HOME"] = str(binds[home])
-    os.chdir(args[args.index("--chdir") + 1])
-rest = args[args.index("--") + 1:] if "--" in args else args[-1:]
+FAKE_BWRAP = FAKE_START + """
+home = os.environ["HERMES_HOME"]
+Path(__file__).with_name("bwrap.json").write_text(json.dumps(dict(command=command, env=dict(os.environ))))
+binds = {args[n + 2]: Path(args[n + 1]) for n, word in enumerate(args) if word in ("--bind", "--ro-bind")}
+for name in ("config.yaml", "refusals.jsonl"):
+    (binds[home] / name).hardlink_to(binds[f"{home}/{name}"])
+os.environ["HERMES_HOME"] = str(binds[home])
+os.chdir(args[args.index("--chdir") + 1])
 os.execv(rest[0], rest)
 """
 REPORT = "say('Changed src/rates.py. docs/rates.md still says 10%, and I left it.')\n"
@@ -610,10 +605,10 @@ class Drivers(Fleet):
             self.assertFalse(tree.parent.exists())
 
     def test_a_revision_without_the_hermes_runner_is_refused_before_a_session(self):
-        for name in ("fleet_opus.py", "fleet_session.py"):
-            with self.subTest(name):
+        for name, part in (("fleet_opus.py", ev.INSTALLED), ("fleet_session.py", ev.INSTALLED), ("fleet_session.py", "--disable-userns")):
+            with self.subTest(name, part=part):
                 text = (self.repo / "scripts" / name).read_text()
-                self.edit("scripts/" + name, ev.INSTALLED, '"elsewhere')
+                self.edit("scripts/" + name, part, '"elsewhere')
                 self.commit()
                 (self.repo / "scripts" / name).write_text(text)
                 self.commit()

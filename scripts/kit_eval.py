@@ -579,8 +579,10 @@ def main(argv=None):
         if any(case["target"] == "worker" for case in cases):
             runner = subprocess.run(["git", "grep", "-lFe", INSTALLED, revisions[side], "--", "scripts/fleet_opus.py",
                                      "scripts/fleet_session.py"], cwd=ROOT, capture_output=True, text=True).stdout.splitlines()
-            require(len(runner) == 2, f"{name} is too old for the worker cases, it has no Hermes runner. Choose a newer "
-                                      "revision, or a CASE without a worker")
+            closed = subprocess.run(["git", "grep", "-qFe", "--disable-userns", revisions[side], "--",
+                                     "scripts/fleet_session.py"], cwd=ROOT).returncode == 0
+            require(len(runner) == 2 and closed, f"{name} is too old for the worker cases, it has no closed sandbox. Choose "
+                                                 "a newer revision, or a CASE without a worker")
     runs = plan(cases, args.repeats)
 
     print(f"Old {revisions['old'][:12]}, new {revisions['new'][:12]}")

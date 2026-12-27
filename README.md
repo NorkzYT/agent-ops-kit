@@ -99,7 +99,8 @@ answer automatically. See [Run a project as a company](docs/company.md).
 1. A manager queues one task with acceptance checks and the files it may change.
 2. A Claude worker builds it in its own checkout. In the
    [sandbox](docs/orca-fleet.md#run-coding-workers-as-hermes-sessions) it sees none
-   of your credentials, your home folder or your other repositories.
+   of your credentials, your home folder or your other repositories, and reaches
+   nothing but the model.
 3. Checks without a model refuse files that are not allowed and list what deserves a
    look: tests that were removed or skipped, hidden characters, no test run after the
    last edit. A separate reviewer gets that list and the project's own `AGENTS.md`, and
@@ -426,9 +427,9 @@ repo is not proof that it is live.
 - **Workers are boxed in.** A sandboxed worker or reviewer sees none of your
   credentials, other repositories or network drives, and a guard checks every
   command. It cannot push, merge or widen its own list of files. Before the review,
-  Git starts no hook or program from its checkout. The network and Docker stay open
-  because tests need them, so the sandbox stops mistakes, not a determined attacker.
-  Read [its limits](docs/orca-fleet.md#run-coding-workers-as-hermes-sessions).
+  Git starts no hook or program from its checkout. It has no network and no Docker,
+  only the model. It shares the kernel with your computer: read
+  [its limits](docs/orca-fleet.md#run-coding-workers-as-hermes-sessions).
 - **The judge stays yours.** Evals, guards, limits and CI are files only you change.
   `make kit-protected` names them in every pull request.
 

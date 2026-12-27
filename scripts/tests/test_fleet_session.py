@@ -1,12 +1,17 @@
 """The locked worker home, the runner switch and the sandbox. No network, no model; Hermes is a small fake."""
+import contextlib
+import errno
 import importlib.util
+import inspect
 import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -16,20 +21,29 @@ sys.path.insert(0, str(SCRIPTS))
 import fleet_opus
 
 BWRAP = "/usr/bin/bwrap"
-PROBE = [BWRAP, "--ro-bind", "/", "/", "--unshare-pid", "--proc", "/proc", "/usr/bin/true"]
+PROBE = [BWRAP, "--ro-bind", "/", "/", "--unshare-pid", "--unshare-net", "--proc", "/proc", "/usr/bin/true"]
 ARGS = ("chat --oneshot --query-file - --model opus --reasoning medium --max-turns 150 --run-budget 7200").split()
 # Stands in for the Python of the Hermes install: prints what it was given.
 HERMES = """#!/usr/bin/python3 -I
 import json, os, sys
 print(json.dumps(dict(args=sys.argv[1:], env=dict(os.environ), cwd=os.getcwd(), prompt=sys.stdin.read())))
 """
-# Stands in for bwrap: notes its arguments and runs what follows "--", or the probe, without a sandbox.
-FAKE_BWRAP = """#!/usr/bin/python3 -I
+# Stands in for bwrap, without a sandbox: `probe` finds nothing, and the program that `relay` would start runs with the key.
+FAKE_START = """#!/usr/bin/python3 -I
 import json, os, sys
+from pathlib import Path
 args = sys.argv[1:]
-rest = args[args.index("--") + 1:] if "--" in args else args[-1:]
-if "--" in args:
-    open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bwrap.json"), "w").write(json.dumps(args))
+verb, port, *rest = args[args.index("--") + 4:]
+if verb == "probe":
+    sys.exit(print("closed"))
+_, name, key, _ = os.read(int(args[args.index("--args") + 1]), 4096).decode().split("\\0")
+os.environ[name] = key
+command = Path(f"/proc/{os.getppid()}/cmdline").read_text().split("\\0")[:-1]
+"""
+# Notes its arguments and the command line of the launcher, which every user of the computer can read.
+FAKE_BWRAP = FAKE_START + """
+Path(__file__).with_name("bwrap.json").write_text(json.dumps(args))
+Path(__file__).with_name("command.json").write_text(json.dumps(command))
 os.execv(rest[0], rest)
 """
 
@@ -40,9 +54,74 @@ def script(path, text):
     path.chmod(0o755)
 
 
+def connect(family, address):
+    """"reached", or the name of the error. The same question outside and inside."""
+    with socket.socket(family) as s:
+        s.settimeout(10)
+        return errno.errorcode.get(s.connect_ex(address), "reached")
+
+
+# Runs in place of Hermes. It looks, reads and connects, and never writes. ASK is what a test wants to know.
+LOOK = """#!/usr/bin/python3 -I
+import errno, json, os, re, socket, sys
+from pathlib import Path
+
+""" + inspect.getsource(connect) + r"""
+
+def folder(path):
+    return sorted(os.listdir(path)) if os.path.isdir(path) else None
+
+def handles(pid):
+    found = []
+    for name in os.listdir(f"/proc/{pid}/fd"):
+        try:
+            found.append(os.readlink(f"/proc/{pid}/fd/{name}").split(":")[0])
+        except FileNotFoundError:  # the one that listed the folder
+            pass
+    return sorted(found)
+
+ask, task = ASK, sys.stdin.read()
+status = {name: value.strip() for name, _, value in (line.partition(":") for line in open("/proc/self/status"))}
+rows = [line.split() for line in open("/proc/net/tcp")]
+seen = dict(
+    task=task, env=dict(os.environ), folders={path: folder(path) for path in ask.get("folders", ())},
+    there=[path for path in ask.get("there", ()) if os.path.lexists(path)],
+    writable=[path for path in ask.get("writable", ()) if os.access(path, os.W_OK)],
+    texts=[Path(path).read_text() for path in ask.get("texts", ())],
+    reach=[connect(*address) for address in ask.get("reach", ())],
+    networks=[line.split(":")[0].strip() for line in open("/proc/net/dev") if ":" in line],
+    listening=[int(row[1].split(":")[1], 16) for row in rows if row[3] == "0A"],
+    spaces={name: os.readlink("/proc/self/ns/" + name) for name in ("cgroup", "ipc", "mnt", "net", "pid", "user", "uts")},
+    host=socket.gethostname(), cgroup=Path("/proc/self/cgroup").read_text(), session=os.getsid(0),
+    rights=[status["NoNewPrivs"], int(status["CapEff"], 16)],
+    planted=[path.parts[2] for path in Path("/proc").glob("[0-9]*/environ") if b"planted-by-test" in path.read_bytes()],
+    handles=[handles(pid) for pid in (1, os.getppid(), "self")])
+code = re.search("as (VERDICT-[0-9a-f]+) followed", task)
+if code:  # a reviewer has to answer like one, and names its code only once
+    print(code[1], json.dumps(dict(accept=False, reason=json.dumps(dict(seen, task="")))))
+else:
+    print(json.dumps(seen))
+"""
+
+
+def talk(server):
+    """A fake model: a connection gets back what it sends, piece by piece, until it has said everything."""
+    def answer(peer):
+        with contextlib.suppress(OSError), peer:
+            while data := peer.recv(65536):
+                peer.sendall(data)
+
+    def serve():
+        with contextlib.suppress(OSError):  # the test closed it
+            while True:
+                threading.Thread(target=answer, args=server.accept()[:1], daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+
+
 def view(args, path):
-    """What the sandbox shows at a path: the last mount that covers it wins, as in the kernel."""
-    result, words = None, iter(args)
+    """What the sandbox shows at a path: the last mount that covers it wins, as in the kernel. Its root is empty."""
+    result, words = ("tmpfs", None), iter(args)
     for word in words:
         if word == "--":
             break
@@ -100,6 +179,18 @@ class Home(unittest.TestCase):
         (self.repo / "node_modules").mkdir()
         self.config = dict(repo=str(self.repo), model="opus", effort="medium", max_turns=150, run_seconds=7200)
         shutil.copy(SCRIPTS / "fleet_opus.py", self.project / "opus-worker")
+        self.bridge = self.home / ".local/share/agent-ops-kit/fleet-bridge"
+        self.bridge.mkdir(parents=True)
+        self.model = self.listen(self.bridge)
+
+    def listen(self, folder):
+        """A socket as the workers' bridge has it. Its full path can be too long to bind, so go through the open folder."""
+        server, handle = socket.socket(socket.AF_UNIX), os.open(folder, os.O_PATH)
+        self.addCleanup(server.close)
+        server.bind(f"/proc/self/fd/{handle}/bridge.sock")
+        server.listen()
+        os.close(handle)
+        return server
 
     def inner_tree(self):
         """A worker's checkout inside the main checkout."""
@@ -122,9 +213,13 @@ class Home(unittest.TestCase):
         self.assertIn(old, text)
         path.write_text(text.replace(old, new))
 
-    def worker(self, args=ARGS, **env):
+    task = "the task"
+
+    def worker(self, args=ARGS, options=None, **env):
+        """opus-worker as the supervisor starts it. The options tell subprocess.run what to do with the output."""
         return subprocess.run(["/usr/bin/python3", "-I", str(self.project / "opus-worker"), *args], cwd=self.tree,
-                              env=dict(self.env, **env), input="the task", capture_output=True, text=True, timeout=300)
+                              env=dict(self.env, **env), input=self.task, text=True, timeout=300,
+                              **(options or dict(capture_output=True)))
 
 
 class WorkerHome(Home):
@@ -196,19 +291,11 @@ class Runner(Home):
         self.assertNotIn("the task", result.stdout)
         self.assertFalse((self.bwrap.parent / "bwrap.json").exists())
 
-    def test_claude_runner_is_unchanged(self):
-        expected = ["/usr/bin/timeout", "--kill-after=15", "7200", str(Path.home() / ".local/bin/claude"), "-p",
-                    "--model", "opus", "--effort", "medium", "--max-turns", "150", "--output-format", "json",
-                    "--permission-mode", "acceptEdits", "--tools", "Read,Edit,Write,Glob,Grep,Bash",
-                    "--strict-mcp-config", "--no-session-persistence"]
-        self.assertEqual(fleet_opus.command(ARGS, self.tree, self.config), expected)
-        self.assertEqual(fleet_opus.command(ARGS, self.tree, dict(self.config, runner="claude")), expected)
-        tests = dict(allow=["Bash(go test:*)", "Read(//docs/**)"], note="Use go test.")
-        self.assertEqual(fleet_opus.command(ARGS, self.tree, self.config, tests, Path("/private/own.json")), [
-            *expected, "--append-system-prompt", "Use go test.", "--allowedTools", "Bash(go test:*),Read(//docs/**)",
-            "--setting-sources", "user,project", "--settings", "/private/own.json"])
-        with self.assertRaises(ValueError):
-            fleet_opus.command(ARGS, self.tree, dict(self.config, runner="other"))
+    def test_no_worker_without_the_sandbox(self):
+        for config in ({}, dict(runner="claude"), dict(runner="other"), dict(runner=None)):
+            with self.subTest(config=config):
+                self.settings(**config)
+                self.refused("No worker without the sandbox")
 
     def test_a_second_pass_starts_no_program_from_its_checkout(self):
         """Git looks for a relative file watcher in the checkout, where the first pass could write it."""
@@ -223,7 +310,8 @@ class Runner(Home):
         self.assertIn("check-ignore", started.read_text())
         started.write_text("")
         digest = self.session.hashlib.sha256(b"guard\n").hexdigest()
-        fleet_opus.command(ARGS, self.tree, dict(self.config, guard_sha256=digest), dict(allow=[], note=""))
+        with patch.object(fleet_opus, "hermes_session"):
+            fleet_opus.command(ARGS, self.tree, dict(self.config, runner="hermes", guard_sha256=digest), dict(allow=[], note=""))
         self.assertTrue((self.tree / guard).is_file() and (self.tree / "node_modules").is_dir())
         self.assertEqual(started.read_text(), "")
 
@@ -269,14 +357,18 @@ class Runner(Home):
         self.assertEqual(command.replace("~", str(self.home), 1), str(self.hermes / "fleet_guard.py"))
         self.assertTrue(os.access(run / "fleet_guard.py", os.X_OK))
         args = json.loads((self.bwrap.parent / "bwrap.json").read_text())
-        self.assertNotIn(env["CLAUDE_FLEET_BRIDGE_KEY"], " ".join(args))
+        command = json.loads((self.bwrap.parent / "command.json").read_text())
+        self.assertNotIn(env["CLAUDE_FLEET_BRIDGE_KEY"], " ".join(args + command), "every user can read command lines")
+        self.assertNotIn("the task", " ".join(args + command))
+        self.assertEqual(args[args.index("--") + 4:][:2], ["relay", "3458"], "the address in config.yaml")
         writable = [args[i + 2] for i, word in enumerate(args) if word == "--bind"]
         temp = env["FLEET_TMP"]
         self.assertEqual(Path(temp).parent, self.home / ".cache/fleet-tmp")
         self.assertEqual(writable, [str(cache), temp, str(self.tree), str(self.hermes), str(self.hermes / "refusals.jsonl")])
-        self.assertEqual(args[args.index(temp) + 1], temp, "Docker needs the same path on both sides")
+        self.assertEqual(args[args.index(temp) + 1], temp)
         self.assertEqual(args[args.index(str(cache)) - 1], str(self.coder / "caches/go-build"))
-        for word in ("--die-with-parent", "--new-session", "--unshare-pid"):
+        for word in ("--die-with-parent", "--new-session", "--unshare-pid", "--unshare-net", "--unshare-ipc", "--unshare-uts",
+                     "--unshare-cgroup", "--seccomp"):
             self.assertIn(word, args)
         self.assertEqual(args[args.index("--chdir") + 1], str(self.tree))
 
@@ -312,9 +404,10 @@ class Runner(Home):
                          ".claude/x", ".claude.json", ".codex/auth.json", ".git-credentials", ".config/git/credentials",
                          ".netrc", ".npmrc", ".config/kit/token", ".mozilla/x"):
                 self.assertEqual(view(args, self.home / name), ("tmpfs", None), name)
-            for path in (self.root / "code/other/.env", SCRIPTS.parent / ".env", Path("/tmp/x"), Path("/run/user/1000/bus"),
-                         Path("/mnt/share/x")):
-                self.assertIn(view(args, path), [("tmpfs", None)], path)
+            for path in (self.root / "code/other/.env", SCRIPTS.parent / ".env", *map(Path, (
+                    "/tmp/x", "/run/user/1000/bus", "/run/docker.sock", "/var/run/docker.sock", "/var/lib/x", "/srv/x", "/boot/x",
+                    "/root/x", "/mnt/share/x", "/media/x", "/opt/x", "/sys/x", "/home/other/x", "/etc/hostname", "/etc/shadow"))):
+                self.assertEqual(view(args, path), ("tmpfs", None), path)
             # The main checkout is hidden, tracked files too, except what the worktree or worker-tests.json points to.
             for name in (".env", "a.txt", "cert.pem", "notes/plan.md", ".docker/env/app/api.env", "apps/App.xcconfig"):
                 self.assertEqual(view(args, self.repo / name), ("tmpfs", None), name)
@@ -332,7 +425,7 @@ class Runner(Home):
             self.assertEqual(view(args, tree / "src/x"), ("bind", tree / "src/x"))
         # Nothing else hides a main checkout directly below / or in the Go folder. These two have no node_modules.
         for repo in (Path("/main"), self.home / "go/src/main"):
-            args = self.session.mounts(self.root, dict(root="/kit"), self.venv, self.tree, repo)
+            args = self.session.mounts(self.root, self.venv, self.tree, repo)
             self.assertEqual(view(args, repo / "cert.pem"), ("tmpfs", None))
             self.assertEqual(view(args, repo / ".git/config"), ("ro-bind", repo / ".git/config"))
             self.assertNotIn(str(repo / "node_modules"), args)
@@ -381,54 +474,113 @@ class Runner(Home):
         shutil.rmtree(self.coder)
         self.refused("make fleet-coder APPLY=1")
 
-    def test_no_start_without_key(self):
+    def test_no_start_without_key_or_bridge(self):
         self.settings(runner="hermes")
         (self.hermes / ".env").write_text("CLAUDE_MAX_PROXY_API_KEY=\n")
         self.refused("Missing CLAUDE_MAX_PROXY_API_KEY")
+        (self.hermes / ".env").write_text("CLAUDE_MAX_PROXY_API_KEY=main-secret\n")
+        (self.bridge / "bridge.sock").unlink()
+        self.refused("make fleet-bridge-install")
 
     def test_secret_and_open_folders_are_never_shown(self):
         (self.home / ".ssh").mkdir()
         (self.home / ".config/gh").mkdir(parents=True)
         (self.home / ".cache").mkdir()
         (self.home / ".cache/link").symlink_to(self.home / ".ssh")
-        for name in (".ssh", ".config", ".config/gh", ".hermes/profiles", ".local/share/agent-ops-kit", "", ".."):
+        for name in (".ssh", ".config", ".config/gh", ".hermes/profiles", ".local/share/agent-ops-kit", "", "..", "/run", "/var",
+                     "/proc/self", "/dev", "/sys", "/boot", "/srv", "/root"):
             folder = (self.home / name).resolve()
             with self.subTest(folder=folder):
                 self.settings(dict(allow=[f"Read(/{folder}/**)"], note=""), runner="hermes")
                 self.refused("Not allowed in the worker sandbox")
+        kit = Path(json.loads((self.coder / "kit.json").read_text())["root"])
+        for folder in ("/tmp", "/etc", kit, kit.parent, kit / "data", kit / ".env"):
+            with self.subTest(folder=folder), patch.object(Path, "resolve", lambda path, strict=False: path):
+                with self.assertRaisesRegex(ValueError, "Not allowed in the worker sandbox"):
+                    self.session.visible(folder)
+        self.assertEqual(self.session.visible(kit / "scripts/fleet_opus.py"), kit / "scripts/fleet_opus.py")
+        (self.home / ".cache/a/b").mkdir(parents=True)
+        self.settings(dict(allow=[], note=""), runner="hermes", cache_folders=[f"{self.home}/.cache/a", f"{self.home}/.cache/a/b"])
+        self.refused("one lies in another")
         self.settings(dict(allow=[], note=""), runner="hermes")
         for cache in (".cache", ".ssh", ".cache/../.ssh", ".cache/link"):
             with self.subTest(cache=cache):
                 self.settings(runner="hermes", cache_folders=[f"{self.home}/{cache}"])
                 self.refused("ValueError")
 
+    def test_no_link_in_place_of_a_writable_folder(self):
+        """bwrap would follow it outside the sandbox."""
+        secret, cache, link = self.home / ".ssh", self.home / ".cache/go-build", self.root / "code/link"
+        for folder in (secret, cache, self.coder / "caches"):
+            folder.mkdir(parents=True)
+        self.build("--apply")
+        mounts = lambda tree: self.session.mounts(self.root / "run", self.venv, tree, self.repo, caches=[str(cache)])
+        mounts(self.tree)
+        link.symlink_to(self.tree)
+        with self.assertRaisesRegex(ValueError, "it is a link: .*/code/link$"):
+            mounts(link)
+        copy = self.coder / "caches/go-build"
+        copy.rmdir()
+        copy.symlink_to(secret)
+        with self.assertRaisesRegex(ValueError, "it is a link: .*/caches/go-build$"):
+            mounts(self.tree)
+        copy.unlink()
+        (self.tree / ".git").rename(self.root / "git")
+        (self.tree / ".git").symlink_to(self.root / "git")
+        with self.assertRaisesRegex(ValueError, "it is a link: .*/tree/.git$"):
+            mounts(self.tree)
+
+    def test_lost_output_is_a_failure(self):
+        """A program that keeps the output open after the end. The wait for the last lines is cut short here."""
+        run = """import sys, threading; sys.path.insert(0, sys.argv[1]); import fleet_session as session
+join = threading.Thread.join; threading.Thread.join = lambda thread, limit=None: join(thread, 1)
+session.BWRAP = sys.argv[2]; sys.exit(session.attend(10, session.BWRAP))"""
+        for text, code in (("echo done", 0), ("sleep 4 &", 125)):
+            with self.subTest(text=text):
+                script(self.root / "ends", f"#!/bin/sh\n{text}\n")
+                result = subprocess.run([sys.executable, "-c", run, str(SCRIPTS), str(self.root / "ends")], stdin=subprocess.DEVNULL,
+                                        env=dict(self.env, **{self.session.KEY_NAME: "synthetic"}), capture_output=True, text=True)
+                self.assertEqual(result.returncode, code, result.stderr)
+
 
 @unittest.skipUnless(os.getenv("REQUIRE_SANDBOX") or Path(BWRAP).exists() and
                      subprocess.run(PROBE, capture_output=True).returncode == 0,
                      "bwrap is missing or may not create a sandbox on this computer")
 class Sandbox(Home):
-    """The real bwrap with the real mounts. The program inside is a shell script in place of Hermes."""
+    """The real bwrap with the real mounts. The program inside is a script in place of Hermes."""
 
-    def inside(self, body, tests=None, **config):
+    def inside(self, body, tests=None, options=None, env=None, **config):
         self.build("--apply")
-        script(self.venv / "bin/python3", "#!/bin/bash\n" + body)
+        script(self.venv / "bin/python3", body if body.startswith("#!") else "#!/bin/bash\n" + body)
         self.settings(tests, runner="hermes", **config)
-        return self.worker()
+        return self.worker(options=options, **(env or {}))
+
+    def look(self, tests=None, options=None, env=None, **ask):
+        """What LOOK finds in a worker's session."""
+        result = self.inside(LOOK.replace("ASK", repr(ask)), tests, options, env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
 
     def test_writes_stay_in_the_worktree(self):
-        cache = self.home / ".cache/go-build"
-        cache.mkdir(parents=True)
+        """Every target is in this test's own folder."""
+        cache, named = self.home / ".cache/go-build", self.root / "named"
+        for folder in (cache, named, self.tree / ".claude", *(self.home / name for name in ("go", ".local/bin", ".local/share/fnm"))):
+            folder.mkdir(parents=True)
+        (self.repo / ".git/info/exclude").write_text(".claude/\n")
         result = self.inside(f"""
 (echo bad > {self.root}/x) 2>/dev/null
-for target in {self.repo}/x {self.repo}/.git/config {self.tree}/.git /etc/x {self.hermes}/config.yaml \\
-    {self.hermes}/fleet_guard.py {self.hermes}/rules.json {self.hermes}/hermes-agent/x; do
+for target in {self.repo}/x {self.repo}/.git/config {self.repo}/node_modules/x {self.tree}/.git {self.tree}/.claude/x {named}/x \\
+    {self.home}/go/x {self.home}/.local/bin/x {self.home}/.local/share/fnm/x {self.hermes}/config.yaml {self.hermes}/SOUL.md \\
+    {self.hermes}/fleet_guard.py {self.hermes}/rules.json {self.hermes}/hermes-agent/x {self.hermes}/tools/x \\
+    {self.hermes}/knowledge/x {self.hermes}/skills/knowledge/x {self.venv}/x \\
+    /run/agent-ops-kit/x /run/agent-ops-kit/bridge/x /run/agent-ops-kit/fleet_session.py; do
   if (echo bad >> $target) 2>/dev/null; then echo "WROTE $target"; fi
 done
 rm -f {self.hermes}/rules.json 2>/dev/null; test -s {self.hermes}/rules.json || echo "REMOVED rules"
 echo good > {self.tree}/new.txt && echo state > {self.hermes}/state.db && echo hit > {cache}/entry
 echo config > $FLEET_TMP/mounted.yml
 git status --short
-""", cache_folders=[str(cache)])
+""", dict(allow=[f"Read(/{named}/**)"], note=""), cache_folders=[str(cache)])
         self.assertEqual((result.returncode, result.stdout), (0, "?? new.txt\n"), result.stderr)
         self.assertEqual((self.tree / "new.txt").read_text(), "good\n")
         # Below /tmp this write works, but only in the sandbox's own memory.
@@ -460,6 +612,27 @@ cat {self.tree}/a.txt
 """)
         self.assertEqual(result.stdout, "a\n", result.stderr)
 
+    def test_a_link_from_an_earlier_session_opens_nothing(self):
+        """A session leaves .claude as a link. bwrap would follow it outside, and show the next session what is there."""
+        (self.home / ".ssh").mkdir()
+        (self.home / ".ssh/id").write_text("synthetic-secret")
+        (self.repo / ".env").write_text("synthetic-secret")
+        claude, installed = self.tree / ".claude", self.coder / "fleet_session.py"
+        for target in (self.home, self.repo, self.root / "nowhere"):
+            with self.subTest(target=target):
+                self.assertEqual(self.inside(f"ln -s '{os.path.relpath(target, self.tree)}' .claude").returncode, 0)
+                self.assertTrue(claude.is_symlink())
+                result = self.inside("touch ran")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("because it is a link", result.stderr)
+                if target == self.home:  # without that rule the look into the sandbox finds the open home folder
+                    self.replace(installed, 'unlinked(tree / ".claude")', 'tree / ".claude"')
+                    result = self.worker()
+                    self.assertIn("Its check ended with 0", result.stderr)
+                    self.assertIn("/home/.ssh, ", result.stderr)
+                self.assertFalse((self.tree / "ran").exists())
+                claude.unlink()
+
     def test_main_checkout_is_hidden(self):
         self.tree = self.inner_tree()
         lib, shared, own = self.repo / "node_modules/lib/x", self.repo / "shared/x", self.tree / "packages/own/x"
@@ -478,6 +651,289 @@ git status --short
 """, dict(allow=[f"Read(/{shared.parent}/**)", f"Read(/{self.repo.parent}/**)"], note=""))
         self.assertEqual(result.stdout.split("\n"), [".git", "node_modules", "shared", "trees", str(lib), str(own),
                                                      str(shared), "?? new.txt", "?? packages/", ""], result.stderr)
+
+    def test_the_root_starts_empty(self):
+        canary, inside = self.root / "canary", "/run/agent-ops-kit"
+        canary.write_text("planted")
+        places = ["/var", "/srv", "/boot", "/root", "/sys", "/mnt", "/media", "/run/docker.sock", "/var/run/docker.sock", "/run/user",
+                  "/etc/hostname", "/etc/shadow", str(canary), str(self.home / ".hermes/.env")]
+        folders = ["/", "/etc", "/etc/ssl", "/dev", "/tmp", "/run", inside, inside + "/bridge"]
+        seen = self.look(there=places, folders=folders, writable=["/", "/usr", "/etc", "/run", inside, inside + "/bridge"])
+        self.assertTrue(canary.exists() and Path("/var").exists())
+        self.assertEqual((seen["there"], seen["writable"]), ([], []))
+        shown, top = seen["folders"], self.root.relative_to("/").parts
+        self.assertEqual(set(shown["/"]), {name for name in ("usr", "bin", "sbin", "lib", "lib64") if Path("/", name).exists()}
+                         | {"etc", "dev", "proc", "run", "tmp", top[0]})
+        self.assertLessEqual(set(shown["/etc"]), {"alternatives", "group", "hosts", "ld.so.cache", "localtime", "nsswitch.conf",
+                                                  "passwd", "ssl", "timezone"})
+        self.assertLessEqual(set(shown["/etc/ssl"]), {"certs", "openssl.cnf"})
+        self.assertLessEqual(set(shown["/dev"]), {"console", "core", "fd", "full", "null", "ptmx", "pts", "random", "shm", "stderr",
+                                                  "stdin", "stdout", "tty", "urandom", "zero"})
+        self.assertEqual(shown["/tmp"], [top[1]] if top[0] == "tmp" else [])
+        self.assertEqual([shown["/run"], shown[inside], shown[inside + "/bridge"]],
+                         [["agent-ops-kit"], ["bridge", "fleet_session.py"], ["bridge.sock"]])
+
+    def test_the_model_is_all_a_session_reaches(self):
+        """A port, a socket without a file and one with a file. The same questions are answered outside."""
+        port = socket.create_server(("127.0.0.1", 0))
+        nameless, other = socket.socket(socket.AF_UNIX), self.listen(self.root)
+        nameless.bind(f"\0fleet-test-{os.getpid()}")
+        nameless.listen()
+        for server in (port, nameless, other):
+            self.addCleanup(server.close)
+        asked = [(int(socket.AF_INET), port.getsockname()), (int(socket.AF_UNIX), f"\0fleet-test-{os.getpid()}"),
+                 (int(socket.AF_UNIX), str(self.root / "bridge.sock"))]
+        self.assertEqual([connect(*address) for address in asked], ["reached"] * 3)
+        # The address of a cloud's sign-in service, and one that no network uses.
+        asked += [(int(socket.AF_INET), (address, 80)) for address in ("169.254.169.254", "192.0.2.1")]
+        seen = self.look(reach=[*asked, (int(socket.AF_INET), ("127.0.0.1", 3458))])
+        self.assertEqual(seen["reach"], ["ECONNREFUSED", "ECONNREFUSED", "ENOENT", "ENETUNREACH", "ENETUNREACH", "reached"])
+        self.assertEqual((seen["networks"], seen["listening"]), (["lo"], [3458]))
+
+    def test_the_way_to_the_model(self):
+        """Long, parallel and slow connections, and a bridge that is started again while a session runs."""
+        talk(self.model)
+        body = """#!/usr/bin/python3 -I
+import os, socket, threading, time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+def ask(data):
+    with socket.create_connection(("127.0.0.1", 3458), timeout=60) as s:
+        s.sendall(b"one")
+        first = s.recv(3)  # comes while the question is still open
+        threading.Thread(target=lambda: (s.sendall(data), s.shutdown(socket.SHUT_WR))).start()
+        return first == b"one" and b"".join(iter(lambda: s.recv(65536), b"")) == data
+
+def wait(name):
+    while not Path(name).exists():
+        time.sleep(0.02)
+
+with ThreadPoolExecutor(20) as pool:
+    print(all(pool.map(ask, [os.urandom(2_000_000)] * 20)))
+Path("asked").touch()
+wait("stopped")
+with socket.create_connection(("127.0.0.1", 3458), timeout=60) as s:
+    print(s.recv(1))  # no answer, and the session goes on
+Path("noticed").touch()
+wait("started")
+print(ask(b"two"))
+"""
+
+        def restart():
+            for name in ("asked", "noticed"):
+                while not (self.tree / name).exists():
+                    time.sleep(0.02)
+                if name == "asked":
+                    (self.bridge / "bridge.sock").unlink()
+                    (self.tree / "stopped").touch()
+                else:
+                    talk(self.listen(self.bridge))
+                    (self.tree / "started").touch()
+
+        threading.Thread(target=restart, daemon=True).start()
+        result = self.inside(body)
+        self.assertEqual((result.returncode, result.stdout), (0, "True\nb''\nTrue\n"), result.stderr)
+
+    def test_the_real_bridge_answers_a_session(self):
+        """Socket, key and answers of hermes_bridge.py fit, with a fake claude program behind it."""
+        bridge = load("test_hermes_bridge", SCRIPTS / "tests/test_hermes_bridge.py")
+        self.model.close()
+        (self.bridge / "bridge.sock").unlink()
+        script(self.root / "claude", bridge.FAKE)
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            port = free.getsockname()[1]
+        process = subprocess.Popen([sys.executable, str(bridge.BRIDGE)], cwd=self.bridge, stdout=subprocess.DEVNULL, env=dict(
+            self.env, CLAUDE_BIN=str(self.root / "claude"), CLAUDE_HERMES_BRIDGE_PORT=str(port), TMPDIR=str(self.root),
+            CLAUDE_HERMES_BRIDGE_SOCKET="bridge.sock", CLAUDE_MAX_PROXY_API_KEY=self.session.fleet_key("main-secret")))
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        until = time.monotonic() + 30
+        while not (self.bridge / "bridge.sock").is_socket() and time.monotonic() < until:
+            time.sleep(0.05)
+        result = self.inside("""#!/usr/bin/python3 -I
+import json, os, urllib.error, urllib.request
+for key in (os.environ["CLAUDE_FLEET_BRIDGE_KEY"], "wrong"):
+    body = json.dumps(dict(model="claude-opus-5-6", messages=[dict(role="user", content="hi")])).encode()
+    ask = urllib.request.Request("http://127.0.0.1:3458/v1/chat/completions", body, {"Authorization": "Bearer " + key})
+    try:
+        with urllib.request.urlopen(ask, timeout=60) as answer:
+            print(json.loads(json.load(answer)["choices"][0]["message"]["content"])["prompt"][0]["text"])
+    except urllib.error.HTTPError as error:
+        print(error.code)
+""")
+        self.assertEqual((result.returncode, result.stdout), (0, "hi\n401\n"), result.stderr)
+
+    def test_own_namespaces_and_rights(self):
+        seen = self.look()
+        for name, own in seen["spaces"].items():
+            self.assertNotEqual(own, os.readlink(f"/proc/self/ns/{name}"), name)
+        self.assertEqual((seen["host"], seen["cgroup"], seen["rights"]), ("localhost", "0::/\n", ["1", 0]))
+        self.assertNotEqual(seen["session"], 0, "0 is a session that began outside")
+        result = self.inside("""#!/usr/bin/python3 -I
+import ctypes, errno
+libc = ctypes.CDLL(None, use_errno=True)
+print(libc.unshare(0x10000000), errno.errorcode[ctypes.get_errno()])
+""")
+        self.assertEqual(result.stdout, "-1 ENOSPC\n", "a session made a user namespace of its own, or something else stopped it")
+
+    def test_nothing_of_the_caller_comes_along(self):
+        """A variable, an open file and the caller's own output."""
+        planted = dict(PLANTED="planted-by-test", ANTHROPIC_API_KEY="planted-by-test", LANG="C.UTF-8")
+        with (self.root / "canary").open("w+") as canary:
+            seen = self.look(options=dict(capture_output=True, pass_fds=(canary.fileno(),)), env=planted)
+        self.assertEqual((seen["task"], seen["planted"]), ("the task", []))
+        self.assertLessEqual(set(seen["env"]), {
+            "LANG", "LC_ALL", "TZ", "USER", "LOGNAME", "PATH", "HOME", "HERMES_HOME", "PYTHONPATH", "CLAUDE_FLEET_BRIDGE_KEY", "PWD",
+            "HERMES_INSTALL_STATE_DIR", "HERMES_DISABLE_LAZY_INSTALLS", "GIT_OPTIONAL_LOCKS", "GIT_PAGER", "PAGER", "NO_COLOR",
+            "TERMINAL_MAX_FOREGROUND_TIMEOUT", "FLEET_TMP"})
+        self.assertEqual(seen["env"]["CLAUDE_FLEET_BRIDGE_KEY"], self.session.fleet_key("main-secret"))
+        first, relay, own = seen["handles"]
+        self.assertEqual((relay, own), (["pipe"] * 3 + ["socket"], ["pipe"] * 3))
+        self.assertLessEqual(set(first), {"pipe", "anon_inode"})
+
+    def test_a_session_cannot_read_or_cut_the_log_of_its_caller(self):
+        log = self.root / "log"
+        log.write_text("canary\n")
+        with log.open("a+") as out:
+            result = self.inside("""#!/usr/bin/python3 -I
+import os
+for n in (1, 2):
+    handle = os.open(f"/proc/self/fd/{n}", os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        os.write(1, b"READ " + os.read(handle, 100))
+    except BlockingIOError:  # an empty pipe
+        pass
+    os.close(handle)
+    os.close(os.open(f"/proc/self/fd/{n}", os.O_WRONLY | os.O_TRUNC))
+for n in range(1000):
+    os.write(1 + n % 2, f"{n}\\n".encode())
+""", options=dict(stdout=out, stderr=out))
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(log.read_text().split(), ["canary", *map(str, range(1000))], "every line, in its order")
+
+    def test_the_end_of_a_session(self):
+        for body, code in (("exit 7", 7), ("kill -9 $$", 137), ("exec 0<&- 1>&- 2>&-; sleep 1; exit 3", 3)):
+            with self.subTest(body):
+                self.assertEqual(self.inside(body).returncode, code)
+        result = self.inside("cat; echo problem >&2")
+        self.assertEqual((result.stdout, result.stderr), ("the task", "problem\n"), "a reviewer's two outputs stay apart")
+        self.task = "x" * 3_000_000
+        self.assertEqual(self.inside("wc -c").stdout, "3000000\n")
+        self.assertEqual(self.inside("exit 5").returncode, 5, "a task that nobody reads")
+
+    def test_a_detached_program_ends_with_its_session(self):
+        talk(self.model)
+        began = time.time()
+        result = self.inside("setsid bash -c 'exec -a fleet-test-detached sleep 120' & sleep 1; pgrep -f ^fleet-test-detached >&2")
+        self.assertEqual(result.returncode, 0, "it ran inside")
+        self.assertLess(time.time() - began, 60)
+        self.assertNotIn(b"fleet-test-detached", [path.read_bytes().split(b"\0")[0] for path in Path("/proc").glob("[0-9]*/cmdline")
+                                                  if path.exists()])
+
+    def test_no_session_outlives_its_time_or_its_launcher(self):
+        """The connection to the model ends with the sandbox. opus-worker becomes the launcher, so its number stays."""
+        self.build("--apply")
+        script(self.venv / "bin/python3", "#!/bin/bash\nexec 3<>/dev/tcp/127.0.0.1/3458\necho up >&3\nsleep 120\n")
+        self.model.settimeout(60)
+        for seconds, kill, code in ((3, False, 124), (600, True, -9)):
+            with self.subTest(kill=kill):
+                self.settings(runner="hermes", run_seconds=seconds)
+                launcher = subprocess.Popen(["/usr/bin/python3", "-I", str(self.project / "opus-worker"), *ARGS[:-1], str(seconds)],
+                                            cwd=self.tree, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+                self.addCleanup(launcher.wait)
+                self.addCleanup(launcher.kill)
+                peer, _ = self.model.accept()
+                with peer:
+                    peer.settimeout(20)
+                    self.assertEqual(peer.recv(3), b"up\n")
+                    if kill:
+                        launcher.kill()
+                    self.assertEqual(peer.recv(1), b"")
+                self.assertEqual(launcher.wait(20), code)
+
+    def test_a_reviewer_sees_less(self):
+        """review-patch itself: no checkout, no tools and no box, and the model as its only way out."""
+        box, inside = self.home / ".local/share/agent-ops-kit/box", "/run/agent-ops-kit"
+        for folder in (box, self.home / "go", self.home / ".local/bin", self.home / ".local/share/fnm"):
+            folder.mkdir(parents=True)
+        ask = dict(there=[*map(str, (self.root / "code", self.root / "fleet", box)), "/dev/kvm", "/run/docker.sock", "/var"],
+                   folders=[str(self.home), "/run", inside], reach=[(int(socket.AF_INET), ("127.0.0.1", 3458))])
+        self.build("--apply")
+        script(self.venv / "bin/python3", LOOK.replace("ASK", repr(ask)))
+        shutil.copy(SCRIPTS / "fleet_review.py", self.project / "review-patch")
+        result = subprocess.run(["/usr/bin/python3", "-I", str(self.project / "review-patch")], input='{"diff": "+ x"}', text=True,
+                                env=dict(self.env, PLANTED="planted-by-test"), capture_output=True, timeout=300)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        seen = json.loads(json.loads(result.stdout)["reason"])
+        self.assertEqual((seen["there"], seen["planted"], seen["networks"], seen["reach"]), ([], [], ["lo"], ["reached"]))
+        self.assertEqual(seen["folders"], {str(self.home): [".hermes"], "/run": ["agent-ops-kit"], inside: ["bridge", "fleet_session.py"]})
+        self.assertEqual((seen["rights"], seen["host"], "FLEET_TMP" in seen["env"]), (["1", 0], "localhost", False))
+
+    def test_a_worker_gets_the_box_when_it_is_installed(self):
+        box, marker = self.home / ".local/share/agent-ops-kit/box", "/run/agent-ops-kit/session-sandbox"
+        trio = [str(box), "/dev/kvm", marker]
+        self.assertEqual(self.look(there=trio)["there"], [])
+        script(box / "run", "the box")
+        if not Path("/dev/kvm").exists():  # then there is no session, and not one without it
+            result = self.inside("touch ran")
+            self.assertIn("/dev/kvm", result.stderr)
+            return self.assertFalse((self.tree / "ran").exists())
+        seen = self.look(there=trio, writable=[str(box), str(box / "run"), marker], texts=[str(box / "run"), marker])
+        self.assertEqual((seen["there"], seen["writable"], seen["texts"]), (trio, [], ["the box", ""]))
+        opened = "exec 3<>/dev/kvm && echo opened"  # the same question outside and inside
+        self.assertEqual(self.inside(opened).stdout, subprocess.run(["bash", "-c", opened], capture_output=True, text=True).stdout)
+
+    def test_doors_of_the_kernel_that_no_namespace_closes(self):
+        """The key store of the caller's login, sockets to virtual machines and to this computer, and ways around the filter."""
+        result = self.inside("""#!/usr/bin/python3 -I
+import ctypes, mmap, os, socket
+libc = ctypes.CDLL(None, use_errno=True)
+
+def call(*args):
+    return 0 if libc.syscall(*args) >= 0 else ctypes.get_errno()
+
+def opened(family):
+    try:
+        socket.socket(family, socket.SOCK_STREAM).close()
+        return 0
+    except OSError as error:
+        return error.errno
+
+add, request, key = {"x86_64": (248, 249, 250), "aarch64": (217, 218, 219)}[os.uname().machine]
+seen = dict(add_key=call(add, b"user", b"fleet-test", b"x", 1, -2), request_key=call(request, b"user", b"fleet-test", None, 0),
+            keyctl=call(key, 0, -3, 0), io_uring=call(425, 1, None), x32=call(0x40000000 + 39),
+            vsock=opened(40), unknown_family=opened(60))
+if os.uname().machine == "x86_64":
+    code = mmap.mmap(-1, 4096, prot=7)
+    code.write(bytes.fromhex("b814000000cd80c3"))  # getpid, called like a 32-bit program
+    seen["32-bit"] = -ctypes.CFUNCTYPE(ctypes.c_int)(ctypes.addressof(ctypes.c_char.from_buffer(code)))()
+print({name: code for name, code in seen.items() if code != 1})
+""")
+        self.assertEqual((result.returncode, result.stdout), (0, "{}\n"), result.stderr)
+
+    def test_a_hole_in_the_sandbox_ends_the_start(self):
+        """The start asks the sandbox of this very session. Each change stands for a mistake in a later version."""
+        self.build("--apply")
+        self.settings(runner="hermes")
+        script(self.venv / "bin/python3", "#!/bin/sh\ntouch ran\n")
+        installed = self.coder / "fleet_session.py"
+        good = installed.read_text()
+        for old, new, says in (('"--unshare-net", ', "", "a port of this computer"),
+                               ('"/usr/bin/env", "-i"', '"/usr/bin/env"', "a variable of the caller"),
+                               ('"/run/docker.sock"', '"/run/agent-ops-kit/bridge/bridge.sock"', "bridge/bridge.sock"),
+                               ('"--unshare-ipc"', '"--no-such-flag"', "--no-such-flag"),
+                               ('"/usr/bin/bwrap"', '"/nowhere/bwrap"', "/nowhere/bwrap")):
+            with self.subTest(says):
+                self.replace(installed, old, new)
+                result = self.worker()
+                installed.write_text(good)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("No sandbox, so no worker", result.stderr)
+                self.assertIn(says, result.stderr)
+                self.assertFalse((self.tree / "ran").exists())
+        self.assertEqual(self.worker().returncode, 0)
+        self.assertTrue((self.tree / "ran").exists())
 
 
 if __name__ == "__main__":
