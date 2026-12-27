@@ -406,15 +406,21 @@ test "$(cat partial)" = preserved
             (root / "packages/own").mkdir(parents=True)
         subprocess.run(["git", "init", "-q", str(tree)], check=True)
         (tree / ".gitignore").write_text("node_modules/\n")
-        for name in ("lib", ".bin", ".vite", "@org", "@vendor/x"):
+        for name in ("lib", ".bin", ".vite", ".pnpm/dep", "@org", "@vendor/x"):
             (repo / "node_modules" / name).mkdir(parents=True)
-        (repo / "node_modules/@org/own").symlink_to("../../packages/own")
+        for name, leads in (("@org/own", "../../packages/own"), ("own", "../packages/own"), (".bin/own", "../own/cli"),
+                            (".bin/lib", "../lib/cli"), ("dep", ".pnpm/dep")):
+            (repo / "node_modules" / name).symlink_to(leads)
         for _ in range(2):
             fleet_opus.link_dependencies(repo, tree)
         links = tree / "node_modules"
         self.assertEqual((links / "lib").resolve(), repo / "node_modules/lib")
         self.assertEqual((links / "@vendor").resolve(), repo / "node_modules/@vendor")
-        self.assertEqual((links / "@org/own").resolve(), tree / "packages/own")
+        # The sandbox hides the main checkout's own packages, so no link may lead there.
+        for name, own in (("@org/own", "packages/own"), ("own", "packages/own"), (".bin/own", "packages/own/cli")):
+            self.assertEqual((links / name).resolve(), tree / own)
+        self.assertEqual((links / ".bin/lib").resolve(), repo / "node_modules/lib/cli")
+        self.assertEqual((links / "dep").resolve(), repo / "node_modules/.pnpm/dep")
         self.assertFalse((links / ".vite").exists())
         self.assertFalse(subprocess.check_output(["git", "-C", str(tree), "status", "--porcelain", "node_modules"]))
 

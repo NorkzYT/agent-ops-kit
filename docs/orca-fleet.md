@@ -501,10 +501,12 @@ install -m 700 scripts/fleet_opus.py "$folder/opus-worker"
 `cache_folders` are existing folders below `~/.cache` that tests may write. The
 workers get a cache of their own in that place, kept in `fleet-coder/caches/`, so
 the first run builds everything once. Your home folder and the folder around the repository are hidden. The
-sandbox shows the repository, `~/go`, `~/.local/bin`, `~/.local/share/fnm`, and
-what `worker-tests.json` names: folders as `Read(//path/**)` and programs as
-`Bash(/path/program:*)`. Add a `Read` entry for any other tool folder. Queue one
-small task and read its log before you leave it alone.
+sandbox shows the worker's own checkout, `~/go`, `~/.local/bin`, `~/.local/share/fnm`,
+and what `worker-tests.json` names: folders as `Read(//path/**)` and programs as
+`Bash(/path/program:*)`. Of the main checkout it shows only `.git` and the root
+`node_modules`. For any other folder, there or elsewhere, add a `Read` entry. It
+shows everything in that folder, `.env` files too. Queue one small task and read
+its log before you leave it alone.
 
 Docker runs outside the sandbox and sees the real disk. A test that mounts a file
 into a container must keep it in the worktree or in `$FLEET_TMP`, a folder with the

@@ -84,12 +84,6 @@ def visible(path):
     return path
 
 
-def masked(repo):
-    """Untracked .env files of the main checkout. They are readable there, and the worker does not need them."""
-    names = subprocess.check_output(["git", "-C", str(repo), "ls-files", "-z", "--others", "--", ":(glob)**/.env*"])
-    return [repo / os.fsdecode(name) for name in names.split(b"\0") if name]
-
-
 def guard_works(run):
     """The copy this run will use has to refuse a chained command and allow git status."""
     for command, expected in (("git status; id", 2), ("git status", 0)):
@@ -146,11 +140,18 @@ def mounts(run, kit, venv, tree=None, repo=None, allow=(), read=(), caches=(), t
                 show(visible(HOME / name))
         programs = [re.match(r"Bash\((/[^\s:)]+)", entry) for entry in allow]
         folders = [re.fullmatch(r"Read\(/(/[^*?\[\]]+?)(?:/\*\*)?\)", entry) for entry in allow]
-        for path in [found[1] for found in [*folders, *programs] if found] + list(read):
-            show(visible(path))
-        show(repo)
-        for path in masked(repo):
-            show("/dev/null", path)
+        named = [visible(path) for path in [found[1] for found in [*folders, *programs] if found] + list(read)]
+        for path in named:
+            show(path)
+        # The worktree has every tracked file. Of the main checkout it needs only Git's data and the installed packages.
+        # Hidden here, because a folder above may lie around the main checkout. What is named inside it comes back.
+        args += ["--tmpfs", str(repo)]
+        show(repo / ".git")
+        if (repo / "node_modules").is_dir():
+            show(repo / "node_modules")
+        for path in named:
+            if inside(path, repo):
+                show(path)
         for path in caches:
             if not inside(Path(path), HOME / ".cache") or Path(path) == HOME / ".cache" or not Path(path).is_dir():
                 raise ValueError("cache_folders: name existing folders below ~/.cache")
@@ -165,6 +166,8 @@ def mounts(run, kit, venv, tree=None, repo=None, allow=(), read=(), caches=(), t
         show(tree / ".git")
         if (tree / ".claude").is_dir():
             show(tree / ".claude")
+        # A write to the main checkout has to fail. Last, because bwrap adds folders to it for the mounts above.
+        args += ["--remount-ro", str(repo)]
     show(run, HERMES, "--bind")
     show(CODER / "refusals.jsonl", HERMES / "refusals.jsonl", "--bind")
     show(CODER / "config.yaml", HERMES / "config.yaml")

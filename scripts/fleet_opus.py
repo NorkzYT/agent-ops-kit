@@ -42,18 +42,24 @@ def link_dependencies(repo, path):
         return
     subprocess.run([*GIT, "-C", str(path), "check-ignore", "-q", "--", "node_modules/x"], check=True)
     target.mkdir(mode=0o700)
+
+    def local(entry):
+        """A link to the repository's own package leads to the worktree's copy. The sandbox hides the other one."""
+        own = entry.resolve()
+        if own.is_relative_to(repo) and "node_modules" not in own.relative_to(repo).parts:
+            return path / own.relative_to(repo)
+        return entry
+
     for entry in sorted(source.iterdir()):
         if entry.name.startswith(".") and entry.name != ".bin":
             continue
-        scoped = list(entry.iterdir()) if entry.name.startswith("@") else []
-        if any(p.is_symlink() for p in scoped):
+        group = list(entry.iterdir()) if entry.name == ".bin" or entry.name.startswith("@") else []
+        if any(local(p) != p for p in group):
             (target / entry.name).mkdir()
-            for package in scoped:
-                own = package.resolve()
-                local = path / own.relative_to(repo) if own.is_relative_to(repo) and package.is_symlink() else package
-                (target / entry.name / package.name).symlink_to(local)
+            for package in group:
+                (target / entry.name / package.name).symlink_to(local(package))
         else:
-            (target / entry.name).symlink_to(entry)
+            (target / entry.name).symlink_to(local(entry))
 
 
 def hermes_session():

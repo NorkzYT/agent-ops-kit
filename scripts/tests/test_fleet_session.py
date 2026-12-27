@@ -101,6 +101,13 @@ class Home(unittest.TestCase):
         self.config = dict(repo=str(self.repo), model="opus", effort="medium", max_turns=150, run_seconds=7200)
         shutil.copy(SCRIPTS / "fleet_opus.py", self.project / "opus-worker")
 
+    def inner_tree(self):
+        """A worker's checkout inside the main checkout."""
+        inner = self.repo / "trees/inner"
+        subprocess.run(["git", "-C", str(self.repo), "worktree", "add", "-qb", "fleet/inner", str(inner)], check=True,
+                       capture_output=True)
+        return inner
+
     def build(self, *args):
         return subprocess.run([sys.executable, str(SCRIPTS / "fleet_coder.py"), *args], env=self.env, check=True,
                               capture_output=True, text=True).stdout
@@ -290,15 +297,13 @@ class Runner(Home):
         self.assertEqual(left, {"new/.disk_reserve", "new/state.db", "old/state.db"})
 
     def test_what_the_sandbox_shows(self):
-        inner = self.repo / "trees/inner"
-        subprocess.run(["git", "-C", str(self.repo), "worktree", "add", "-qb", "fleet/inner", str(inner)], check=True,
-                       capture_output=True)
-        for folder in ("go", ".local/bin", ".cache"):
-            (self.home / folder).mkdir(parents=True)
+        shared = self.repo / "apps/shared"
+        for folder in (self.home / "go", self.home / ".local/bin", self.home / ".cache", shared):
+            folder.mkdir(parents=True)
         suite = self.home / ".config/kit/suite"
         script(suite, "#!/bin/sh\n")
-        self.settings(dict(allow=[f"Bash({suite}:*)"], note=""), runner="hermes")
-        for tree in (self.tree, inner):
+        self.settings(dict(allow=[f"Bash({suite}:*)", f"Read(/{shared}/**)"], note=""), runner="hermes")
+        for tree in (self.tree, self.inner_tree()):
             self.tree = tree
             result = self.worker()
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -310,17 +315,27 @@ class Runner(Home):
             for path in (self.root / "code/other/.env", SCRIPTS.parent / ".env", Path("/tmp/x"), Path("/run/user/1000/bus"),
                          Path("/mnt/share/x")):
                 self.assertIn(view(args, path), [("tmpfs", None)], path)
-            self.assertEqual(view(args, self.repo / ".env"), ("ro-bind", Path("/dev/null")))
+            # The main checkout is hidden, tracked files too, except what the worktree or worker-tests.json points to.
+            for name in (".env", "a.txt", "cert.pem", "notes/plan.md", ".docker/env/app/api.env", "apps/App.xcconfig"):
+                self.assertEqual(view(args, self.repo / name), ("tmpfs", None), name)
+            for path in (self.repo / ".git/config", self.repo / "node_modules/x", shared / "x"):
+                self.assertEqual(view(args, path), ("ro-bind", path))
             # ~/.hermes is the folder of this run. The owner's files there do not exist inside.
             run = view(args, self.hermes / ".env")
             self.assertEqual((run[0], run[1].parent.parent), ("bind", self.coder / "runs"))
             self.assertFalse(run[1].exists() or (run[1].parent / "profiles").exists())
-            for path in (Path("/etc/passwd"), self.repo / "a.txt", self.repo / ".git/config", tree / ".git", suite,
+            for path in (Path("/etc/passwd"), tree / ".git", suite,
                          self.home / "go/x", self.hermes / "config.yaml", self.hermes / "SOUL.md",
                          self.hermes / "fleet_guard.py", self.hermes / "rules.json", self.hermes / "hermes-agent/x",
                          self.hermes / "tools/x", self.hermes / "skills/knowledge/library", self.venv / "bin/python3"):
                 self.assertEqual(view(args, path)[0], "ro-bind", path)
             self.assertEqual(view(args, tree / "src/x"), ("bind", tree / "src/x"))
+        # Nothing else hides a main checkout directly below / or in the Go folder. These two have no node_modules.
+        for repo in (Path("/main"), self.home / "go/src/main"):
+            args = self.session.mounts(self.root, dict(root="/kit"), self.venv, self.tree, repo)
+            self.assertEqual(view(args, repo / "cert.pem"), ("tmpfs", None))
+            self.assertEqual(view(args, repo / ".git/config"), ("ro-bind", repo / ".git/config"))
+            self.assertNotIn(str(repo / "node_modules"), args)
 
     def test_limits_and_time_are_kept(self):
         self.settings(runner="hermes", run_seconds=60)
@@ -394,10 +409,10 @@ class Runner(Home):
 class Sandbox(Home):
     """The real bwrap with the real mounts. The program inside is a shell script in place of Hermes."""
 
-    def inside(self, body, **config):
+    def inside(self, body, tests=None, **config):
         self.build("--apply")
         script(self.venv / "bin/python3", "#!/bin/bash\n" + body)
-        self.settings(runner="hermes", **config)
+        self.settings(tests, runner="hermes", **config)
         return self.worker()
 
     def test_writes_stay_in_the_worktree(self):
@@ -441,9 +456,28 @@ git status --short
 cat {' '.join(map(str, secrets))} 2>/dev/null
 grep -rs synthetic-'secret' {self.root} /proc/[0-9]*/environ /tmp
 ls /proc | grep -c '^[0-9]' | awk '$1 > 12 {{print "SEES HOST PROCESSES"}}'
-cat {self.repo}/a.txt
+cat {self.tree}/a.txt
 """)
         self.assertEqual(result.stdout, "a\n", result.stderr)
+
+    def test_main_checkout_is_hidden(self):
+        self.tree = self.inner_tree()
+        lib, shared, own = self.repo / "node_modules/lib/x", self.repo / "shared/x", self.tree / "packages/own/x"
+        hidden = [self.repo / name for name in ("a.txt", "cert.pem", ".docker/env/app/api.env", "packages/own/x")]
+        for path in (lib, shared, own, *hidden):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"{path}\n")
+        (self.repo / "node_modules/own").symlink_to("../packages/own")
+        # The folder around the main checkout is shown here, so nothing but its own cover hides what is in it.
+        result = self.inside(f"""
+cat {' '.join(map(str, hidden))} 2>/dev/null
+ls -A {self.repo}
+cat node_modules/lib/x node_modules/own/x {shared}
+echo good > new.txt
+git status --short
+""", dict(allow=[f"Read(/{shared.parent}/**)", f"Read(/{self.repo.parent}/**)"], note=""))
+        self.assertEqual(result.stdout.split("\n"), [".git", "node_modules", "shared", "trees", str(lib), str(own),
+                                                     str(shared), "?? new.txt", "?? packages/", ""], result.stderr)
 
 
 if __name__ == "__main__":
