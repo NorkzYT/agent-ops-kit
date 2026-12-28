@@ -581,11 +581,41 @@ the model behind both Claude bridges.
 **Run from a read-only copy.** An agent that may change your kit checkout could also
 change what starts the next worker. So the operator can keep a clean copy that nobody
 writes to, and install from it. `KIT_CHECKOUT` names the checkout with your `.env` and
-`data/`, which the copy does not have:
+`data/`, which the copy does not have.
+
+First make the new copy beside the place where it will run. Name the commit you reviewed by its full ID:
 
 ```bash
-copy="$HOME/.local/share/agent-ops-kit/kit-copy"    # a fresh clone
-chmod -R a-w "$copy"                                # nobody writes to it. Before you delete it: chmod -R u+w
+copy="$HOME/.local/share/agent-ops-kit/kit-copy"
+commit=0000000000000000000000000000000000000000     # the full ID of the commit you reviewed
+ready=
+git clone -q https://github.com/NorkzYT/agent-ops-kit.git "$copy.new" &&
+  git -C "$copy.new" checkout -q --detach "$commit" &&
+  [ "$(git -C "$copy.new" rev-parse HEAD)" = "$commit" ] &&
+  git -C "$copy.new" log -1 &&
+  chmod -R a-w "$copy.new" &&                       # nobody writes to it
+  ready=yes && echo "The new copy is ready."
+```
+
+Go on only if it says that the copy is ready and shows the commit you reviewed. If not, nothing has changed for the
+copy in use. Remove the new one with `chmod -R u+w "$copy.new"; rm -rf "$copy.new"`, correct `commit` and start again.
+
+Then put it in place, in the same shell. This does nothing if the new copy is not ready. The old copy, if there is one,
+is deleted only after the new one has its name:
+
+```bash
+if [ -n "$ready" ]; then
+  ready=
+  if [ -e "$copy" ]; then mv -T "$copy" "$copy.old"; fi &&
+    { mv -T "$copy.new" "$copy" || mv -T "$copy.old" "$copy"; } &&
+    if [ -e "$copy.old" ]; then chmod -R u+w "$copy.old" && rm -rf "$copy.old"; fi
+  git -C "$copy" log -1                             # the copy that runs from now on
+fi
+```
+
+Install from it:
+
+```bash
 export KIT_CHECKOUT=/full/path/of/your/checkout
 make -C "$copy" fleet-bridge-install                # the workers' bridge runs the copy's code
 make -C "$copy" fleet-coder APPLY=1                 # sandbox, guard and rules come from the copy
@@ -610,15 +640,8 @@ fails and names the log.
 running bridge keeps the old code. A restart of a bridge ends the answers that are being written.
 
 If you run from a read-only copy, renew the copy first. A plain `make` in your checkout would install from the
-checkout again, which agents can change. Then run all commands of the block above with the new copy:
-
-```bash
-chmod -R u+w "$copy" && rm -rf "$copy"
-git clone https://github.com/NorkzYT/agent-ops-kit.git "$copy"
-git -C "$copy" log -1                               # the commit you reviewed?
-chmod -R a-w "$copy"
-export KIT_CHECKOUT=/full/path/of/your/checkout     # then make -C "$copy" ... as above
-```
+checkout again, which agents can change. So run the three blocks of "Run from a read-only copy" above again, with the ID
+of the new commit.
 
 Without a copy, run `make fleet-coder APPLY=1`, `make fleet-bridge-install` and `make claude-proxy-restart`.
 If you use the Kanban workflow, run `make hermes-dev-workflow-apply` too: an older checkout lease
