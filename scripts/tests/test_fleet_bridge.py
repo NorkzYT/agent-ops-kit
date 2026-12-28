@@ -30,10 +30,10 @@ class Bridge(unittest.TestCase):
         script(self.root / "bin/systemctl", f'#!/bin/sh\necho "$@" >> {self.calls}\n')
         self.data = self.kit / "data/claude-max-proxy"
 
-    def install(self, mode, extra="", pin=PIN):
+    def install(self, mode, extra="", pin=PIN, kit=None, **more):
         (self.kit / ".env").write_text(f"REPOS_DIR={self.root}/repos\nCLAUDE_MAX_PROXY_API_KEY=main-secret\n{pin}{extra}")
-        env = dict(HOME=str(self.root / "home"), PATH=f"{self.root}/bin:/usr/bin:/bin", TMPDIR=str(self.root))
-        return subprocess.run(["bash", str(self.kit / "scripts/claude-max-proxy/install.sh"), mode], env=env,
+        env = dict(HOME=str(self.root / "home"), PATH=f"{self.root}/bin:/usr/bin:/bin", TMPDIR=str(self.root), **more)
+        return subprocess.run(["bash", str((kit or self.kit) / "scripts/claude-max-proxy/install.sh"), mode], env=env,
                               capture_output=True, text=True, timeout=120)
 
     def settings(self):
@@ -96,6 +96,28 @@ class Bridge(unittest.TestCase):
         result = self.install("--render-only", pin="")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("must name one tested claude", result.stderr + result.stdout)
+
+    def test_a_read_only_copy_installs_for_the_checkout(self):
+        """Behind a link, as an operator changes to the next copy. Only the code comes from there."""
+        copy, link = self.root / "copies/one", self.root / "copies/current"
+        shutil.copytree(self.kit / "scripts", copy / "scripts")
+        link.symlink_to("one")
+        folders = [copy, *(path for path in copy.rglob("*") if path.is_dir())]
+        for folder in folders:
+            folder.chmod(0o500)
+            self.addCleanup(folder.chmod, 0o700)
+        self.assertIn("one/.env not found", self.install("--fleet-bridge", kit=copy).stderr)
+        self.assertIn("must be a full path", self.install("--fleet-bridge", kit=copy, KIT_CHECKOUT="kit").stderr)
+        self.assertFalse(self.calls.exists())
+        for mode, names in (("--fleet-bridge", ("-fleet",)), ("--render-only", ("", "-fleet"))):
+            result = self.install(mode, kit=link, KIT_CHECKOUT=str(self.kit))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for name in names:
+                unit = (self.units / f"claude-hermes-bridge{name}.service").read_text()
+                self.assertIn(f"ExecStart=/usr/bin/env python3 {link}/scripts/claude-max-proxy/hermes_bridge.py\n", unit)
+                self.assertIn(f"EnvironmentFile={self.data}/{'fleet' if name else 'proxy'}.env\n", unit)
+        self.assertIn(f"{link}/scripts/claude-max-proxy/run.sh {self.kit}/vendor/", (self.units / "claude-max-proxy.service").read_text())
+        self.assertEqual({path.name for path in copy.iterdir()}, {"scripts"})
 
     def test_no_key_no_bridge(self):
         result = self.install("--fleet-bridge", "CLAUDE_MAX_PROXY_API_KEY=\n")

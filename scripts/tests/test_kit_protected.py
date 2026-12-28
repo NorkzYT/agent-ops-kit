@@ -101,8 +101,11 @@ class Protected(unittest.TestCase):
                      "scripts/git-hooks/commit-msg-no-coauthors.sh", "scripts/fleet_session.py", "scripts/fleet_coder.py",
                      "scripts/fleet_opus.py", "scripts/fleet_review.py",
                      "scripts/fleet_supervisor.py", "scripts/fleet_quota.py", "hermes/SOUL.md", "AGENTS.md",
-                     "examples/orca-fleet/company/DECIDE.md", ".github/workflows/ci.yml", "scripts/fleet.py"):
+                     "examples/orca-fleet/company/DECIDE.md", ".github/workflows/ci.yml", "scripts/fleet.py",
+                     *(f"scripts/claude-max-proxy/{name}" for name in (
+                         "hermes_bridge.py", "bridge_check.py", "install.sh", "claude-hermes-bridge.service.tmpl"))):
             self.assertEqual(kit.protected([path]), [path])
+            self.assertTrue(path.startswith("evals/") or (REPO / path).exists(), "a renamed file leaves the list without a word")
 
 
 if __name__ == "__main__":

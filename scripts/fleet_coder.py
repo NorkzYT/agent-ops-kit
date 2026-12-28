@@ -55,13 +55,27 @@ def bridge_port(env):
     return int(found[-1]) if found else 3458
 
 
-def files(hermes, port):
+def checkout():
+    """The folder with the kit's .env and data/, which no session may see. A read-only copy of the kit has neither, so
+    KIT_CHECKOUT names it there."""
+    named = os.getenv("KIT_CHECKOUT")
+    if named:
+        if not os.path.isabs(named) or not Path(named, ".env").is_file():
+            raise SystemExit("KIT_CHECKOUT must be the full path of the kit checkout with your .env. Nothing was changed.")
+        return Path(named).resolve()
+    if not os.access(ROOT, os.W_OK):
+        raise SystemExit("This is a read-only copy of the kit. Name your checkout with KIT_CHECKOUT. Nothing was changed.")
+    return ROOT
+
+
+def files(hermes, kit_root):
     """What the home holds: file contents by name."""
+    port = bridge_port(kit_root / ".env")
     source = (hermes / "hermes-agent/hermes_cli/config_defaults.py").read_text()
     version = int(re.search(r'"_config_version": (\d+)', source)[1])
     settings = (json.dumps(config(port, version), indent=2) + "\n").encode()
     guard = (ROOT / "scripts/fleet_guard.py").read_bytes()
-    kit = dict(format=1, root=str(ROOT), guard_sha256=hashlib.sha256(guard).hexdigest(),
+    kit = dict(format=1, root=str(kit_root), guard_sha256=hashlib.sha256(guard).hexdigest(),
                config_sha256=hashlib.sha256(settings).hexdigest())
     return {"config.yaml": settings, "fleet_guard.py": guard, "kit.json": (json.dumps(kit, indent=2) + "\n").encode(),
             "SOUL.md": (ROOT / "hermes/profiles/software-engineering/SOUL.md").read_bytes()
@@ -70,7 +84,7 @@ def files(hermes, port):
             "git_sign_in.py": (ROOT / "scripts/git_sign_in.py").read_bytes(), ".no-bundled-skills": b""}
 
 
-def build(hermes, port, apply):
+def build(hermes, kit_root, apply):
     home, source = fleet_session.CODER, hermes / "profiles/software-engineering"
     if home.exists() and any(home.iterdir()) and not (home / "kit.json").is_file():
         raise SystemExit(f"{home} exists and was not built by this command. Nothing was changed.")
@@ -106,7 +120,7 @@ def build(hermes, port, apply):
             change(name, link(target))
     if not (home / "refusals.jsonl").exists():
         change("refusals.jsonl", write(b""))
-    for name, content in files(hermes, port).items():
+    for name, content in files(hermes, kit_root).items():
         if not (home / name).is_file() or (home / name).read_bytes() != content:
             change(name, write(content))
     return changes
@@ -117,7 +131,7 @@ def main():
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     hermes = Path.home() / ".hermes"
-    changes = build(hermes, bridge_port(ROOT / ".env"), args.apply)
+    changes = build(hermes, checkout(), args.apply)
     for name in changes:
         print(f"{'wrote' if args.apply else 'would write'}  {fleet_session.CODER / name}")
     print("fleet-coder: " + ("nothing to change" if not changes else "ready" if args.apply else

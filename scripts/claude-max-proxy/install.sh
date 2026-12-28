@@ -21,6 +21,8 @@
 #   --render-only   steps 3-5 without systemd (CI / dry run). It also makes the empty folder
 #                   ~/.local/share/agent-ops-kit/no-github-sign-in, and stops if a file is in it
 #   --fleet-bridge  step 5 only, then start that one service (make fleet-bridge-install)
+# KIT_CHECKOUT=/full/path lets a read-only copy of the kit do this for the checkout with .env and data/.
+# The services then run the copy's code (docs/proxies.md).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -29,13 +31,16 @@ cd "$ROOT"
 . "$ROOT/scripts/lib.sh"
 
 MODE="${1:-}"
-[[ -f .env ]] || die ".env not found. Run: make init"
-getenv() { env_file_get "$1" .env 2>/dev/null || printf '%s' "${2:-}"; }
+# From a read-only copy of the kit, KIT_CHECKOUT names the checkout that has .env, data/ and the built proxy.
+CHECKOUT="${KIT_CHECKOUT:-$ROOT}"
+[[ "$CHECKOUT" == /* ]] || die "KIT_CHECKOUT must be a full path"
+[[ -f "$CHECKOUT/.env" ]] || die "$CHECKOUT/.env not found. Run: make init"
+getenv() { env_file_get "$1" "$CHECKOUT/.env" 2>/dev/null || printf '%s' "${2:-}"; }
 
 export PATH="$HOME/.local/bin:$PATH"
 PROXY_DIR="$(getenv CLAUDE_MAX_PROXY_DIR ./vendor/claude-max-api-proxy)"
-case "$PROXY_DIR" in /*) ;; *) PROXY_DIR="$ROOT/${PROXY_DIR#./}" ;; esac
-DATA_DIR="$ROOT/data/claude-max-proxy"
+case "$PROXY_DIR" in /*) ;; *) PROXY_DIR="$CHECKOUT/${PROXY_DIR#./}" ;; esac
+DATA_DIR="$CHECKOUT/data/claude-max-proxy"
 ENV_FILE="$DATA_DIR/proxy.env"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 UNIT="$UNIT_DIR/claude-max-proxy.service"

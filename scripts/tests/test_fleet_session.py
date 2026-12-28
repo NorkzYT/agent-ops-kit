@@ -291,6 +291,31 @@ class WorkerHome(Home):
         self.assertEqual((self.coder / "fleet_guard.py").read_bytes(), (SCRIPTS / "fleet_guard.py").read_bytes())
         self.assertEqual((self.coder / "refusals.jsonl").read_text(), "{}\n")
 
+    def test_a_read_only_copy_names_the_checkout(self):
+        """Its .env and data stay hidden from sessions, and the copy has neither."""
+        copy, checkout = self.root / "copy", self.root / "checkout"
+        for name in ("scripts", "hermes/profiles/software-engineering"):
+            shutil.copytree(SCRIPTS.parent / name, copy / name, ignore=shutil.ignore_patterns("__pycache__", "tests"))
+        shutil.copy(SCRIPTS.parent / "hermes/fleet-coder.md", copy / "hermes")
+        checkout.mkdir()
+        copy.chmod(0o500)
+        self.addCleanup(copy.chmod, 0o700)
+
+        def build(**env):
+            return subprocess.run([sys.executable, "-B", str(copy / "scripts/fleet_coder.py"), "--apply"], capture_output=True, text=True,
+                                  env=dict(self.env, **env))
+
+        for env, says in (({}, "Name your checkout with KIT_CHECKOUT"), (dict(KIT_CHECKOUT=str(checkout)), "with your .env"),
+                          (dict(KIT_CHECKOUT="checkout"), "full path")):
+            result = build(**env)
+            self.assertIn(says, result.stderr)
+            self.assertFalse(self.coder.exists())
+        (checkout / ".env").write_text("CLAUDE_FLEET_BRIDGE_PORT=4000\n")
+        result = build(KIT_CHECKOUT=str(checkout))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads((self.coder / "kit.json").read_text())["root"], str(checkout))
+        self.assertIn("http://127.0.0.1:4000/v1", (self.coder / "config.yaml").read_text())
+
     def test_a_profile_someone_else_made_is_left_alone(self):
         self.coder.mkdir(parents=True)
         (self.coder / "config.yaml").write_text("model: mine\n")

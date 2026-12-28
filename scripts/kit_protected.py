@@ -14,6 +14,8 @@ PROTECTED = (
     "scripts/honcho_env.py", "scripts/tests/test_fleet_git_block.py",  # what carries the block of the sign-in
     "scripts/fleet_session.py", "scripts/fleet_coder.py",  # the sandbox and the locked worker home
     "scripts/fleet_opus.py", "scripts/fleet_review.py",  # adapters
+    *(f"scripts/claude-max-proxy/{name}" for name in (  # the bridge runs outside every sandbox, and its check
+        "hermes_bridge.py", "bridge_check.py", "install.sh", "claude-hermes-bridge.service.tmpl")),
     "scripts/fleet_supervisor.py", "scripts/fleet_quota.py",  # limits
     "hermes/SOUL.md", "AGENTS.md", "examples/orca-fleet/company/DECIDE.md", ".github/")
 

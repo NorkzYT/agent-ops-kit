@@ -576,6 +576,27 @@ It covers coding workers, reviewers, specialists, company roles, `check-patch`, 
 of `staging-runner`, `make knowledge-learn`, `make understand-update`, `make kit-eval` and
 the model behind both Claude bridges.
 
+**Run from a read-only copy.** An agent that may change your kit checkout could also
+change what starts the next worker. So the operator can keep a clean copy that nobody
+writes to, and install from it. `KIT_CHECKOUT` names the checkout with your `.env` and
+`data/`, which the copy does not have:
+
+```bash
+copy="$HOME/.local/share/agent-ops-kit/kit-copy"    # a fresh clone, made read-only
+export KIT_CHECKOUT=/full/path/of/your/checkout
+make -C "$copy" fleet-bridge-install                # the workers' bridge runs the copy's code
+make -C "$copy" fleet-coder APPLY=1                 # sandbox, guard and rules come from the copy
+install -m 700 "$copy/scripts/fleet_opus.py" "$HOME/.config/agent-ops-kit/fleet/sample/opus-worker"
+install -m 700 "$copy/scripts/fleet_review.py" "$HOME/.config/agent-ops-kit/fleet/sample/review-patch"
+PROJECT=sample make -C "$copy" fleet-handoff-install
+```
+
+`make -C "$copy" claude-proxy-install` does the same for your own bridge. The full-shell
+proxy itself stays in the checkout, because it is built there. A worker also starts
+through whatever calls `fleet-dispatch`: a schedule, a bot or your own `make`. Use the
+path of the copy there too, because the supervisor of that worker is the
+`fleet_supervisor.py` beside it.
+
 **After an update of the kit** run `make fleet-coder APPLY=1`, or worker and reviewer sandboxes keep the
 old version. Restart both bridges with `make fleet-bridge-install` and `make claude-proxy-restart`,
 because a running one keeps the old code. A restart ends the answers that are being written.
