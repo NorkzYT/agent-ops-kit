@@ -606,9 +606,21 @@ path of the copy there too, because the supervisor of that worker is the
 `fleet-bridge-install` says that the bridge started only after it answers. Otherwise it
 fails and names the log.
 
-**After an update of the kit** run `make fleet-coder APPLY=1`, or worker and reviewer sandboxes keep the
-old version. Restart both bridges with `make fleet-bridge-install` and `make claude-proxy-restart`,
-because a running one keeps the old code. A restart ends the answers that are being written.
+**After an update of the kit** install again, or worker and reviewer sandboxes keep the old version and a
+running bridge keeps the old code. A restart of a bridge ends the answers that are being written.
+
+If you run from a read-only copy, renew the copy first. A plain `make` in your checkout would install from the
+checkout again, which agents can change. Then run all commands of the block above with the new copy:
+
+```bash
+chmod -R u+w "$copy" && rm -rf "$copy"
+git clone https://github.com/NorkzYT/agent-ops-kit.git "$copy"
+git -C "$copy" log -1                               # the commit you reviewed?
+chmod -R a-w "$copy"
+export KIT_CHECKOUT=/full/path/of/your/checkout     # then make -C "$copy" ... as above
+```
+
+Without a copy, run `make fleet-coder APPLY=1`, `make fleet-bridge-install` and `make claude-proxy-restart`.
 If you use the Kanban workflow, run `make hermes-dev-workflow-apply` too: an older checkout lease
 takes these runs for possible writers and refuses.
 
@@ -869,7 +881,8 @@ repository's settings can name a program and Git would start it outside the sand
 at it yourself before you remove it. Submodules and bare repositories that the project itself has are no fault.
 Some build tools leave clones in the checkout, for example CMake in `_deps`, SwiftPM in `.build`, Terraform in
 `.terraform/modules` or pip in `src`. Such a checkout is refused too, also if Git ignores the folder. Let the tool work
-in the session's `/tmp`, or in a folder of `cache_folders`.
+in `$FLEET_TMP`, which is on the disk, or in a folder of `cache_folders`. Not in `/tmp`: that is memory and counts
+against the limit of the session.
 A checkout that cannot be searched is refused in the same way. If the search takes more than 15 seconds, or a Git call
 takes too long, the task waits for the next pass and is refused the third time in a row. Other tasks go on.
 Changes inside a submodule of the integration checkout are not seen, because Git would start what its settings name.
