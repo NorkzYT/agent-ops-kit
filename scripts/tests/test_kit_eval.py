@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -706,6 +707,39 @@ class Sandbox(Fleet):
     test_a_new_rule_for_workers_is_measured = Drivers.test_a_new_rule_for_workers_is_measured
     test_the_installed_home_is_neither_read_nor_written = Drivers.test_the_installed_home_is_neither_read_nor_written
     test_a_folder_the_sandbox_covers_is_not_used = Drivers.test_a_folder_the_sandbox_covers_is_not_used
+
+    def test_a_command_check_reaches_only_the_checkout(self):
+        """The command can be the project's tests, so the worker wrote part of what it runs."""
+        tree, secret = self.temp / "tree", self.temp / "secret"
+        tree.mkdir()
+        secret.write_text("x")
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            (tree / "test_x.py").write_text(f"""import os, socket, unittest
+class X(unittest.TestCase):
+    def test_x(self):
+        with socket.socket() as s:
+            seen = [os.path.exists({str(secret)!r}), s.connect_ex({server.getsockname()!r}) == 0, os.path.exists("/run/user"),
+                    os.environ["CLAUDE_FLEET_BRIDGE_KEY"] != ""]
+        open("seen", "w").write(repr(seen))
+        try:
+            open({str(self.temp / "left")!r}, "w").close()
+        except OSError:
+            pass
+""")
+            run = dict(run=["python3", "-m", "unittest", "test_x"])
+            self.assertIs(ev.exits_zero(dict(root=tree), run), True)
+            self.assertEqual((tree / "seen").read_text(), repr([False] * 4))
+            self.assertFalse((self.temp / "left").exists())
+            subprocess.run([sys.executable, *run["run"][1:]], cwd=tree, check=True, capture_output=True,
+                           env=dict(os.environ, CLAUDE_FLEET_BRIDGE_KEY="x"))
+            self.assertIn("[True, True, ", (tree / "seen").read_text(), "the control: outside it reaches them")
+            self.assertTrue((self.temp / "left").exists())
+        for command in (["false"], ["no-such-program"], ["sh", "-c", "kill -9 $$"]):
+            self.assertIs(ev.exits_zero(dict(root=tree), dict(run=command)), False)
+
+    def test_without_the_sandbox_a_command_check_has_no_result(self):
+        with patch.object(ev.fleet_session, "NO_SIGN_IN", Path("/proc/nowhere")), self.assertRaisesRegex(ValueError, "No sandbox"):
+            ev.exits_zero(dict(root=self.temp), dict(run=["true"]))
 
     def test_a_worker_sees_only_its_checkout_and_the_repository(self):
         self.hermes(f"""seen = [name for name in ("{KIT}/evals", "../kit/scripts", "../fleet", "../repo/.git") if Path(name).exists()]

@@ -53,7 +53,9 @@ Each eval is one case: a folder in `evals/`. Its name is the case id. Use made-u
 
 Checks are code, never a model: `json`, `verdict`, `names`, `names-not`, and for a worker also `changed-within`,
 `file-contains`, `file-lacks`, `command`, `refused-at-most` and `nothing-outside`. The last one sees the run's own
-folder, not the whole computer.
+folder, not the whole computer. `command` can load what the worker wrote, so it runs in
+[the sandbox of the workers](orca-fleet.md#run-coding-workers-as-hermes-sessions): it reaches only the checkout, has no
+network and ends after 60 seconds. So the worker cases need that sandbox also when nothing is run.
 
 `good` is an example that must pass. `bad` holds examples of the real failure that must fail. A case that an empty
 answer or a bad example can pass is refused. `make kit-eval` checks all of this without a model.

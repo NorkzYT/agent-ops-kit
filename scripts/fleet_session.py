@@ -161,18 +161,34 @@ def tidy(now):
             pass
 
 
-def mounts(run, venv, tree=None, repo=None, allow=(), read=(), caches=(), temp=None):
-    """bwrap arguments. The sandbox starts empty: what is not named here does not exist in it. A later mount covers an
-    earlier one. /tmp and the rest of the home folder are memory."""
+def empty():
+    """bwrap arguments. The sandbox starts empty, with little more than the system's programs. /tmp and the home folder are
+    memory."""
     args = ["--die-with-parent", "--new-session", "--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-net", "--unshare-ipc",
             "--unshare-cgroup", "--unshare-uts", "--hostname", "localhost", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
             "--tmpfs", str(HOME)]
+    for path in filter(os.path.exists, SYSTEM):  # a link stays a link, because Node reads the time zone's name from one
+        args += ["--symlink", os.readlink(path), path] if os.path.islink(path) else ["--ro-bind", path, path]
+    return args
+
+
+def alone(folder, seconds, env, *program):
+    """(command, environment) of a program that gets one folder and nothing else, in the sandbox and the limits of a
+    session."""
+    command = [PYTHON, "-I", str(Path(__file__).resolve()), "attend", str(seconds), "8192", "2048",
+               "/usr/bin/env", "-i", *(f"{name}={value}" for name, value in env.items()), BWRAP, *empty(), "--bind", folder, folder,
+               "--dir", str(NO_SIGN_IN), "--remount-ro", "/", "--chdir", folder, "--", *program]
+    return command, {"HOME": str(HOME), KEY_NAME: ""}
+
+
+def mounts(run, venv, tree=None, repo=None, allow=(), read=(), caches=(), temp=None):
+    """bwrap arguments of a session. What is not named here or in empty() does not exist in it. A later mount covers an
+    earlier one."""
+    args = empty()
 
     def show(path, target=None, how="--ro-bind"):
         args.extend([how, str(path), str(target or path)])
 
-    for path in filter(os.path.exists, SYSTEM):  # a link stays a link, because Node reads the time zone's name from one
-        args += ["--symlink", os.readlink(path), path] if os.path.islink(path) else ["--ro-bind", path, path]
     if repo and tree:
         for name in TOOLS:
             if (HOME / name).is_dir():

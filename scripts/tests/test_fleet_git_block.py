@@ -316,8 +316,12 @@ class Starts(Fixture):
         case = dict(target="role", input={}, seconds=30, checks=[])
         target = dict(command=[str(self.dump("target", '{"answer": "yes"}'))], model="none")
         self.assertIs(kit_eval.attempt(case, kit.getvalue(), target)["passed"], True)
+        self.blocked()
+        self.seen.unlink()
         self.assertTrue(kit_eval.exits_zero(dict(root=self.root), dict(run=target["command"])))
-        self.blocked(2)
+        env = json.loads(self.seen.read_text())  # its empty folder for gh is in the sandbox
+        self.assertEqual(env["GH_CONFIG_DIR"], str(kit_eval.fleet_session.NO_SIGN_IN))
+        self.assertEqual(self.fill(dict(env, HOME=str(self.home), PATH=self.plain["PATH"])), (False, []))
 
     def test_the_publisher_keeps_its_own_sign_in(self):
         """It is approved to push. Only it gets the sign-in, after the agents and tests of its batch have ended."""

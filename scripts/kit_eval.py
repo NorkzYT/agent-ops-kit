@@ -16,6 +16,7 @@ import time
 
 import fleet
 import fleet_company
+import fleet_session
 from fleet import require
 from git_sign_in import without_sign_in
 import kit_incidents
@@ -61,12 +62,15 @@ def within(path, allowed):
 
 
 def exits_zero(seen, spec):
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(seen["root"]), "PYTHONDONTWRITEBYTECODE": "1"}
-    try:
-        return subprocess.run(spec["run"], cwd=seen["root"], env=without_sign_in(env), stdin=subprocess.DEVNULL,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    """Whether this command ends well in the checkout. It can load what the worker wrote, so it runs in the sandbox."""
+    root = str(Path(seen["root"]).resolve())
+    env = {"PATH": "/usr/bin:/bin", "HOME": root, "PYTHONDONTWRITEBYTECODE": "1"}
+    command, own = fleet_session.alone(root, 60, without_sign_in(env, fleet_session.NO_SIGN_IN), "/bin/sh", "-c",
+                                       'echo started; exec "$@" > /dev/null 2>&1', "sh", *spec["run"])
+    done = subprocess.run(command, env=own, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    require(done.stdout == "started\n", "No sandbox for the command check, so there is no result. See 'Allow the sandbox' in "
+                                        f"docs/orca-fleet.md: {done.stderr.strip()[-300:]}")
+    return done.returncode == 0
 
 
 def names(seen, spec):
