@@ -108,7 +108,8 @@ class Protected(unittest.TestCase):
                          "sync-upstream.sh", "claude-max-proxy.service.tmpl")),
                      "vendor/claude-max-api-proxy/package.json", "Makefile", "scripts/envval.sh", "scripts/lib.sh",
                      "scripts/fleet_hints.py", "scripts/fleet_candidate.py", "scripts/fleet_ci.py", "scripts/fleet_roadmap.py",
-                     "scripts/work_push.py", "scripts/fleet-handoff-install.sh", "scripts/git_sign_in.py", "scripts/disk_care.py"):
+                     "scripts/work_push.py", "scripts/fleet-handoff-install.sh", "scripts/git_sign_in.py", "scripts/disk_care.py",
+                     "scripts/tests/test_fleet_session.py", "scripts/tests/test_fleet_nested.py", ".github/sandbox.sh"):
             self.assertEqual(kit.protected([path]), [path])
             self.assertTrue(path.startswith("evals/") or (REPO / path).exists(), "a renamed file leaves the list without a word")
 

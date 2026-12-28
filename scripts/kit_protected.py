@@ -13,6 +13,7 @@ PROTECTED = (
     "scripts/claude_guard.py", "scripts/fleet_guard.py", "scripts/git_sign_in.py", "scripts/git-hooks/",  # guards
     "scripts/honcho_env.py", "scripts/tests/test_fleet_git_block.py",  # what carries the block of the sign-in
     "scripts/fleet_session.py", "scripts/fleet_coder.py",  # the sandbox and the locked worker home
+    "scripts/tests/test_fleet_session.py", "scripts/tests/test_fleet_nested.py",  # what proves the sandbox and the search
     "scripts/fleet_opus.py", "scripts/fleet_review.py",  # adapters
     # What else runs outside every sandbox: both bridges and all that installs them, then what starts and merges workers.
     "scripts/claude-max-proxy/", "vendor/claude-max-api-proxy/", "Makefile", "scripts/envval.sh", "scripts/lib.sh",
