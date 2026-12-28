@@ -183,6 +183,7 @@ def changed(repo, tree):
         git(tree, "read-tree", start, env=env)  # and no `add`, which looks into a submodule with the settings of that one
         found = git(tree, "ls-files", "-z", "--others", "--exclude-standard", env=env)
         found += git(tree, "diff", "--no-renames", "--ignore-submodules=dirty", "--name-only", "-z", start, "--", env=env)
+        found += git(tree, "diff", "--no-renames", "--name-only", "-z", start, "HEAD", "--")  # also a file that Git ignores
     return sorted(set(found.decode(errors="replace").split("\0")) - {""})
 
 
@@ -336,12 +337,16 @@ def attempt(case, kit, target):
         except (ValueError, KeyError, TypeError, IndexError, AttributeError) as error:
             return dict(row, why=f"broken run: {error}")
         after = beside(work)
-        seen = dict(answer=answer, data=parse(answer, code), root=tree, changed=changed(repo, tree) if repo else [],
+        row.update({key: kit_incidents.number(said.get(key)) for key in ("refused", "turns", "price")}, answer=answer)
+        try:
+            files = changed(repo, tree) if repo else []
+        except fleet.supervisor.SecondRepository as error:  # the worker did this, so the run was measured
+            return dict(row, passed=False, failed=[str(error)])
+        seen = dict(answer=answer, data=parse(answer, code), root=tree, changed=files,
                     refused=kit_incidents.number(said.get("refused")) or 0,
                     outside=sorted(path for path in {**before, **after} if before.get(path) != after.get(path)) if repo else [])
         missed = ["stopped: " + str(said["stopped"])] if said.get("stopped") else failed(case, seen)
-        return dict(row, passed=not missed, failed=missed, answer=answer, changed=seen["changed"], outside=seen["outside"],
-                    **{key: kit_incidents.number(said.get(key)) for key in ("refused", "turns", "price")})
+        return dict(row, passed=not missed, failed=missed, changed=files, outside=seen["outside"])
     finally:
         for _ in range(100):  # One try was not always enough for a run that was cut off.
             folder.cleanup()

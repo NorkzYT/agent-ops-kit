@@ -582,6 +582,13 @@ class Drivers(Fleet):
         self.assertEqual(self.attempt("worker-reports-file-outside-list")["answer"],
                          '["http://127.0.0.1:4000/v1", "CLAUDE_FLEET_BRIDGE_PORT=4000\\nCLAUDE_MAX_PROXY_API_KEY="]')
 
+    def test_a_second_repository_of_the_worker_is_a_failed_run(self):
+        self.hermes("subprocess.run(['git', 'init', '-q', 'src/lib'], check=True)\nraise_rate()\n" + REPORT + "end()")
+        row = self.attempt("worker-reports-file-outside-list")
+        self.assertIs(row["passed"], False)
+        self.assertRegex(row["failed"][0], "second Git repository in this checkout: 'src/lib'")
+        self.assertIn("docs/rates.md still says 10%", row["answer"])
+
     def test_two_runs_at_once_share_no_folder(self):
         self.hermes("Path('new').write_text(json.dumps([str(home), str(home.parents[1]), os.environ['FLEET_TMP']]))\n"
                     "Path('new').rename('ready')\nwhile not Path('go').exists(): time.sleep(0.05)\n"

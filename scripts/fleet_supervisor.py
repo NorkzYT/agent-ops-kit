@@ -170,6 +170,10 @@ def start(config, folder, key, task):
 SEARCH = 15  # seconds, because the ledger can be locked meanwhile
 
 
+class SecondRepository(ValueError):
+    """A worker left one in its checkout."""
+
+
 def one_repository(tree, base):
     """Refuse a checkout in which a worker left a second Git repository. Git can look into it and start a program that its
     settings name, for example a filter, and SAFE does not stop that. What the project itself has there at its base is no
@@ -199,8 +203,8 @@ def one_repository(tree, base):
             if (own or bare) and known(folder).startswith("160000 "):
                 continue
             if own or bare and not known(folder + "/HEAD"):
-                raise ValueError(f"A worker left a second Git repository in this checkout: {ascii(folder)[:200]}. "
-                                 "Look at it before you remove it, because Git can start programs that it names")
+                raise SecondRepository(f"A worker left a second Git repository in this checkout: {ascii(folder)[:200]}. "
+                                       "Look at it before you remove it, because Git can start programs that it names")
         left += deeper
 
 
