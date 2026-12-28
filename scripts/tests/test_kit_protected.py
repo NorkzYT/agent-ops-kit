@@ -103,7 +103,11 @@ class Protected(unittest.TestCase):
                      "scripts/fleet_supervisor.py", "scripts/fleet_quota.py", "hermes/SOUL.md", "AGENTS.md",
                      "examples/orca-fleet/company/DECIDE.md", ".github/workflows/ci.yml", "scripts/fleet.py",
                      *(f"scripts/claude-max-proxy/{name}" for name in (
-                         "hermes_bridge.py", "bridge_check.py", "install.sh", "claude-hermes-bridge.service.tmpl"))):
+                         "hermes_bridge.py", "bridge_check.py", "install.sh", "claude-hermes-bridge.service.tmpl", "run.sh",
+                         "sync-upstream.sh", "claude-max-proxy.service.tmpl")),
+                     "vendor/claude-max-api-proxy/package.json", "Makefile", "scripts/envval.sh", "scripts/lib.sh",
+                     "scripts/fleet_hints.py", "scripts/fleet_candidate.py", "scripts/fleet_ci.py", "scripts/fleet_roadmap.py",
+                     "scripts/work_push.py", "scripts/fleet-handoff-install.sh", "scripts/git_sign_in.py"):
             self.assertEqual(kit.protected([path]), [path])
             self.assertTrue(path.startswith("evals/") or (REPO / path).exists(), "a renamed file leaves the list without a word")
 
