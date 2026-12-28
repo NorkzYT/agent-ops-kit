@@ -146,8 +146,9 @@ def parse(answer, code):
 
 
 def failed(case, seen):
-    """The names of the checks this outcome does not meet."""
-    return [spec["check"] for spec in case["checks"] if not CHECKS[spec["check"]](seen, spec)]
+    """The names of the checks this outcome does not meet. A command can change files, so it runs after all that read them."""
+    checks = sorted(case["checks"], key=lambda spec: spec["check"] == "command")
+    return [spec["check"] for spec in checks if not CHECKS[spec["check"]](seen, spec)]
 
 
 # Fixtures

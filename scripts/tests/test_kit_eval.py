@@ -737,6 +737,13 @@ class X(unittest.TestCase):
         for command in (["false"], ["no-such-program"], ["sh", "-c", "kill -9 $$"]):
             self.assertIs(ev.exits_zero(dict(root=tree), dict(run=command)), False)
 
+    def test_a_command_check_changes_no_file_before_it_is_read(self):
+        (self.temp / "a.txt").write_text("wrong")
+        case = dict(checks=[dict(check="command", run=["sh", "-c", "echo good > a.txt"]),
+                            dict(check="file-contains", path="a.txt", pattern="good")])
+        self.assertEqual(ev.failed(case, dict(root=self.temp)), ["file-contains"])
+        self.assertEqual((self.temp / "a.txt").read_text(), "good\n")
+
     def test_extra_output_of_a_command_check_changes_nothing(self):
         kept, head = [], ev.head
         flood = "head -c 20000000 /dev/zero > /proc/1/fd/%d || exit 0; exit 3"
