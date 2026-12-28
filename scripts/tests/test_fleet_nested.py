@@ -1,4 +1,5 @@
 """A second Git repository that a worker leaves in its checkout. Its settings only name a harmless canary."""
+import contextlib
 import os
 from pathlib import Path
 import shutil
@@ -247,6 +248,45 @@ class Pass(unittest.TestCase):
     def setUp(self):
         test_fleet_handoff.Handoff.setUp(self)
 
+    def test_a_slow_checkout_waits_and_is_refused_the_third_time_in_a_row(self):
+        real, supervisor = subprocess.run, h.fleet.supervisor
+
+        def slow_git(command, **more):
+            if command[:3] == ["git", "-C", str(self.u)]:
+                raise subprocess.TimeoutExpired("git", 15)
+            return real(command, **more)
+
+        def slow_search(tree, base):
+            with patch.object(supervisor, "SEARCH", 0):
+                search(tree, base)
+
+        search = supervisor.one_repository
+        git, looking = patch.object(subprocess, "run", slow_git), patch.object(supervisor, "one_repository", slow_search)
+        self.script("review-patch", """echo '{"accept":false,"reason":"wrong"}'""")
+        for slow, count in ((git, 1), (looking, 2), (None, None), (looking, 1), (git, 2), (looking, None)):
+            with slow or contextlib.nullcontext():
+                h.run(self.p)
+            self.assertFalse((self.p / "handoff-alert.json").exists())
+            self.assertEqual(self.ledger().get("slow"), count)
+            if not slow:
+                self.assertEqual((self.status(), self.ledger()["evidence"][-5:]), ("blocked", "wrong"))
+                self.task(state="review", evidence="Exit 0. Inspect test-" + "c" * 24 + ".log")
+            elif count:
+                self.assertEqual(self.status(), "review")
+        self.assertEqual(self.status(), "blocked")
+        self.assertRegex(self.ledger()["evidence"], "Too slow in 3 passes in a row. This checkout cannot be searched")
+
+    def test_a_slow_checkout_merges_in_the_next_pass(self):
+        self.task(slow=2)
+        h.run(self.p)
+        self.assertEqual((self.status(), self.ledger().get("slow")), ("done", None))
+
+    def test_a_new_attempt_starts_the_count_again(self):
+        self.task(state="ready", slow=2, depends=[])
+        with patch.object(h.fleet.supervisor, "start", return_value="term"):
+            self.assertEqual(h.fleet.run(self.p, "dispatch", apply=True)["dispatched"], ["test"])
+        self.assertNotIn("slow", self.ledger())
+
     def test_one_bad_checkout_does_not_end_the_pass_for_other_tasks(self):
         good, supervisor = self.p / "good", h.fleet.supervisor
         self.git(self.repo, "worktree", "add", "-b", "fleet/good-dddddddd", str(good))
@@ -272,14 +312,20 @@ class Pass(unittest.TestCase):
             return rejected["test"]
 
         with patch.object(supervisor, "one_repository", slow_search):
-            self.assertRegex(collected()[1], "cannot be searched .*longer than 0 seconds")
+            repairable, reason = collected()
+            self.assertIsNone(repairable, "it waits for the next pass")
+            self.assertRegex(reason, "cannot be searched .*longer than 0 seconds")
         with patch.object(supervisor, "git", slow_git):
-            self.assertIn("timed out after 15 seconds", collected()[1])
+            repairable, reason = collected()
+            self.assertIsNone(repairable)
+            self.assertIn("timed out after 15 seconds", reason)
         closed = self.u / "src/closed"
         closed.mkdir(mode=0o000)
         self.addCleanup(lambda: closed.exists() and closed.chmod(0o700))
         if not os.access(closed, os.R_OK):  # not for a user who can read everything
-            self.assertRegex(collected()[1], "cannot be searched .*'src/closed': Permission denied")
+            repairable, reason = collected()
+            self.assertIs(repairable, False, "refused at once")
+            self.assertRegex(reason, "cannot be searched .*'src/closed': Permission denied")
         closed.chmod(0o700)
         shutil.rmtree(self.u)
         self.assertIn("exit status 128", collected()[1])

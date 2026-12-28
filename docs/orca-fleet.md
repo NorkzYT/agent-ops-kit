@@ -870,7 +870,8 @@ at it yourself before you remove it. Submodules and bare repositories that the p
 Some build tools leave clones in the checkout, for example CMake in `_deps`, SwiftPM in `.build`, Terraform in
 `.terraform/modules` or pip in `src`. Such a checkout is refused too, also if Git ignores the folder. Let the tool work
 in the session's `/tmp`, or in a folder of `cache_folders`.
-A checkout that cannot be searched, or not within 15 seconds, is refused in the same way. Other tasks go on.
+A checkout that cannot be searched is refused in the same way. If the search takes more than 15 seconds, or a Git call
+takes too long, the task waits for the next pass and is refused the third time in a row. Other tasks go on.
 Changes inside a submodule of the integration checkout are not seen, because Git would start what its settings name.
 Edits that collide, and changes outside the allowed files, are never integrated
 and get the same single correction. To allow exact extra

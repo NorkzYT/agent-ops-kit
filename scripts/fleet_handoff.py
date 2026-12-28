@@ -38,6 +38,7 @@ SIZE, LISTED = 512000, 2000000  # bytes of a file, and of a file that the operat
 CHECKS_FAILED = "Operator checks failed: "  # starts the reason when check-patch refused a change
 # A session loads these by itself, as its instructions or settings.
 LOADED = re.compile(r"(.*/)?(\.claude/.*|(agents|claude|hermes|soul)(\.\w+)?\.md)", re.I)
+SLOW = 3  # passes in a row in which a checkout took too long, and then its task is blocked
 PARTLY = dict(why="The earlier change may be here only in part")
 
 
@@ -419,9 +420,27 @@ def collect(folder, config, policy, tasks):
             patches.append(patch)
         except Unchanged as exc:
             rejected[key] = (False, f"{exc} {claim(folder, key, task)}")
-        except (ValueError, subprocess.SubprocessError, OSError) as exc:  # also a Git call that took too long
-            rejected[key] = (isinstance(exc, Correctable), str(exc)[:600])
+        except (ValueError, subprocess.SubprocessError, OSError) as exc:
+            slow = isinstance(exc, subprocess.TimeoutExpired) or isinstance(exc.__cause__, TimeoutError)
+            rejected[key] = (None if slow else isinstance(exc, Correctable), str(exc)[:600])  # None: see put_off()
     return b"".join(patches), accepted, rejected
+
+
+def put_off(state, tasks, rejected):
+    """A search or a Git call that took too long can be the load of one moment. So the task stays for the next pass, and is
+    refused in the third one in a row. Return whether the ledger changed."""
+    changed = False
+    for key, task in tasks.items():
+        repairable, reason = rejected.get(key, (False, ""))
+        count = task.get("slow", 0) + 1 if repairable is None else 0
+        if count == SLOW:
+            rejected[key], count = (False, f"Too slow in {SLOW} passes in a row. {reason}"), 0
+        elif count:
+            del rejected[key]
+        for row in (task, state["tasks"][key]):  # this pass goes on to compare the two
+            changed |= row.pop("slow", 0) != count
+            row.update(dict(slow=count) if count else {})
+    return changed
 
 
 def active(folder, config, tasks):
@@ -567,9 +586,10 @@ def integrate(folder, config, policy, tasks, base):
     patch, accepted, rejected = collect(folder, config, policy, tasks)
     with locked(folder) as state:
         active(folder, config, tasks)
+        changed = put_off(state, tasks, rejected)
         for key, (repairable, reason) in rejected.items():
             reject(state, key, policy, repairable, reason)
-        if rejected:
+        if rejected or changed:
             save(folder / "state.json", state)
     if not accepted:
         return

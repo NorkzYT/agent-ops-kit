@@ -228,7 +228,7 @@ def run(folder, action, item=None, apply=False, workers=None):
                     now = int(time.time())
                     state["usage"] = supervisor.usage(state, now)
                     state["usage"]["workers"] += 1
-                    for field in ("handle", "pid", "worktree", "branch", "base", "evidence", "phase", "logs", "carried"):
+                    for field in ("handle", "pid", "worktree", "branch", "base", "evidence", "phase", "logs", "carried", "slow"):
                         task.pop(field, None)
                     task.update(attempt=secrets.token_hex(12), model=config["model"], effort=config["effort"])
                 task.update(state="launching", updated=int(time.time()))
