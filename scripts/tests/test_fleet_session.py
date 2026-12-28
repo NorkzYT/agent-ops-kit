@@ -852,7 +852,7 @@ print(ask(b"two"))
         bridge = load("test_hermes_bridge", SCRIPTS / "tests/test_hermes_bridge.py")
         self.model.close()
         (self.bridge / "bridge.sock").unlink()
-        script(self.root / "claude", bridge.FAKE)
+        bridge.native(self.root / "claude", bridge.FAKE)
         with socket.create_server(("127.0.0.1", 0)) as free:
             port = free.getsockname()[1]
         process = subprocess.Popen([sys.executable, str(bridge.BRIDGE)], cwd=self.bridge, stdout=subprocess.DEVNULL, env=dict(

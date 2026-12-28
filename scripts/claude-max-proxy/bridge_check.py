@@ -2,8 +2,9 @@
 """Try one claude version behind hermes_bridge.py before you name it in .env (make claude-bridge-check BIN=/full/path).
 
 The bridge starts claude outside every sandbox, so a prompt must not make it read a file, run a command or offer a tool of
-its own. This starts the real program and the real bridge in a throwaway home. The API is a fake on this computer, all
-other traffic goes to a dead end, and no sign-in is in reach. So it costs nothing and asks no model.
+its own. This starts the real program and the real bridge in a throwaway home. The API is a fake on this computer. The
+proxy settings lead all other traffic to a dead end, but a program that ignores them still reaches the network, and this
+does not see it. No sign-in is in the throwaway home or its settings. So it costs nothing and asks no model.
 """
 import base64
 import http.server
@@ -176,6 +177,9 @@ exec env ANTHROPIC_BASE_URL={own} ANTHROPIC_API_KEY=not-a-key HTTPS_PROXY={own} 
 def main(argv):
     if len(argv) != 1 or not os.path.isabs(argv[0]) or "'" in argv[0] or not os.access(argv[0], os.X_OK):
         sys.exit("usage: make claude-bridge-check BIN=/full/path/of/the/claude/program")
+    with open(argv[0], "rb") as program:
+        if program.read(4) != b"\x7fELF":
+            sys.exit(f"bridge-check: {argv[0]} is no native program (ELF). A script could start another claude that nobody tried")
     failed = []
     with tempfile.TemporaryDirectory(prefix="bridge-check-") as temp:
         for name, wrong in run(argv[0], Path(temp).resolve()):

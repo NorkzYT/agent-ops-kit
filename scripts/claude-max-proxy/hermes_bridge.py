@@ -82,6 +82,8 @@ def tested_claude():
         raise OSError("CLAUDE_BIN must be a full path, because CLAUDE_BIN_VERSION is set")
     handle = os.open(CLAUDE, os.O_RDONLY)
     try:
+        if SOCKET and os.pread(handle, 4, 0) != b"\x7fELF":
+            raise OSError(f"{CLAUDE} is no native program (ELF). A script could start another claude that nobody tried")
         options, now = dict(executable=f"/proc/self/fd/{handle}", pass_fds=[handle]), mark(handle)
         if now not in tested:
             try:
@@ -94,7 +96,7 @@ def tested_claude():
                               "Try the new version with make claude-bridge-check first")
             tested.add(now)
         yield options
-        if mark(handle)[:-1] != now[:-1]:  # the last one also changes when only the name goes to another file
+        if mark(handle) != now:  # also when only the name went to another file
             raise OSError(f"{CLAUDE} changed while it was started")
     finally:
         os.close(handle)
@@ -210,6 +212,8 @@ class Turn:
                 {"type": "user", "message": {"role": "user", "content": content}}).encode() + b"\n")
             self.proc.stdin.flush()
         except OSError:
+            if hasattr(self, "proc"):
+                self.proc.kill()  # it may be a version that nobody tried, so it gets no time to end by itself
             self.close()
             raise
         threading.Thread(target=self.read, daemon=True).start()

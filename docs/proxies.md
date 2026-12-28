@@ -79,10 +79,14 @@ install -D -m 500 "$(readlink -f "$(command -v claude)")" "$bin"
 make claude-bridge-check BIN="$bin"    # a fake API and an empty home: no sign-in, no cost
 ```
 
+The program must be a native one (ELF), like the installed Claude Code. The check and the
+workers' bridge refuse a script, because it could start another `claude` that nobody tried.
+
 If each line says `ok`, put the two lines it prints, `CLAUDE_BIN` and
 `CLAUDE_BIN_VERSION`, into `.env` and install both bridges again. The bridge checks the
 version at its start and again before each turn if the file changed. It starts exactly
-the file it checked, and that program does not update itself. Another or a missing
+the file it checked, and that program does not update itself. If the file changes during
+the start, the new program is ended at once. Another or a missing
 version is refused, and the answer and the log say why.
 
 Without the two settings the workers' bridge does not start. Your own bridge still takes

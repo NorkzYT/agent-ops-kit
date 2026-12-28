@@ -1,4 +1,6 @@
 """The Hermes bridge with a fake claude CLI: no network, no subscription use."""
+import functools
+import hashlib
 import http.client
 import importlib.util
 import json
@@ -66,13 +68,36 @@ TOOL = {"type": "function", "function": {"name": "skill_view", "description": "x
                                          "parameters": {"type": "object", "properties": {"n": {"type": "integer"}}}}}
 
 
+START = """#include <unistd.h>
+char script[300] = "@";
+int main(int count, char **words, char **env) { return execve(script, words, env); }
+"""
+SCRIPTS = tempfile.TemporaryDirectory()
+
+
+@functools.cache
+def compiled():
+    program = Path(SCRIPTS.name) / "start"
+    subprocess.run(["cc", "-x", "c", "-", "-o", program], input=START, check=True, text=True)
+    return program.read_bytes()
+
+
+def native(path, text):
+    """A native program, as the bridge of the workers wants it, that becomes a script which lies elsewhere."""
+    script = Path(SCRIPTS.name) / hashlib.sha256(text.encode()).hexdigest()
+    script.write_text(text)
+    script.chmod(0o755)
+    name = os.fsencode(script)
+    path.write_bytes(compiled().replace(b"@" + bytes(len(name)), name + b"\0"))
+    path.chmod(0o755)
+    return path
+
+
 class HermesBridge(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        fake = Path(cls.tmp.name) / "claude"
-        fake.write_text(FAKE)
-        fake.chmod(0o755)
+        fake = native(Path(cls.tmp.name) / "claude", FAKE)
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             cls.port = s.getsockname()[1]
@@ -251,9 +276,7 @@ class OneVersion(unittest.TestCase):
         self.install(self.claude)
 
     def install(self, path, version="1.2.3"):
-        path.write_text(FAKE.replace("1.2.3", version).replace('"args": args', f'"args": args, "version": "{version}"'))
-        path.chmod(0o755)
-        return path
+        return native(path, FAKE.replace("1.2.3", version).replace('"args": args', f'"args": args, "version": "{version}"'))
 
     def env(self, **more):
         clean = {name: value for name, value in os.environ.items() if not name.startswith("CLAUDE")}
@@ -282,9 +305,13 @@ class OneVersion(unittest.TestCase):
         self.assertEqual((bridge.turns, list(self.root.glob("claude-hermes-*"))), ({}, []))
 
     def test_a_bridge_ends_at_its_start_without_the_named_version(self):
+        script = self.root / "script"  # says the right version, and could start any other one
+        script.write_text(FAKE)
+        script.chmod(0o755)
         for more, says in ((dict(CLAUDE_BIN_VERSION="1.2.4"), "says 1.2.3 and CLAUDE_BIN_VERSION names 1.2.4"),
                            (dict(CLAUDE_BIN_VERSION="1.2"), "says 1.2.3 and CLAUDE_BIN_VERSION names 1.2"),
                            (dict(CLAUDE_BIN=str(self.root / "gone")), "No such file.*gone"),
+                           (dict(CLAUDE_BIN=str(script)), "script is no native program"),
                            (dict(CLAUDE_BIN="claude"), "CLAUDE_BIN must be a full path"),
                            (dict(CLAUDE_BIN=""), "CLAUDE_BIN must be a full path"),
                            (dict(CLAUDE_BIN_VERSION=""), "CLAUDE_BIN_VERSION is empty")):
@@ -326,18 +353,32 @@ class OneVersion(unittest.TestCase):
         self.assertEqual(self.ask(bridge), "1.2.3")
         start = subprocess.Popen
 
-        def late(change):
-            def run(*args, **options):
-                change()
-                return start(*args, **options)
-            return patch.object(bridge.subprocess, "Popen", run)
+        def new_name():
+            os.replace(self.install(self.root / "new", "1.2.4"), self.claude)
 
-        with late(lambda: os.replace(self.install(self.root / "new", "1.2.4"), self.claude)):
-            self.assertEqual(self.ask(bridge), "1.2.3", "the checked file is the one that starts")
-        os.replace(self.install(self.root / "new"), self.claude)
-        self.assertEqual(self.ask(bridge), "1.2.3")
-        with late(lambda: self.install(self.claude, "1.2.4")):  # written into the checked file itself
-            self.refused(bridge, "changed while it was started")
+        def same_file():
+            """Written into the checked file itself, with the size and the date of before."""
+            before = self.claude.stat()
+            self.install(self.claude, "1.2.4")
+            os.utime(self.claude, ns=(before.st_atime_ns, before.st_mtime_ns))
+            self.assertEqual((self.claude.stat().st_ino, self.claude.stat().st_size), (before.st_ino, before.st_size))
+
+        for change in (new_name, same_file):
+            with self.subTest(change.__name__):
+                os.replace(self.install(self.root / "new"), self.claude)
+                self.assertEqual(self.ask(bridge), "1.2.3")
+                checked, started = self.claude.stat().st_ino, []
+
+                def late(*args, **options):
+                    change()
+                    self.assertEqual(os.stat(options["executable"]).st_ino, checked, "the checked file is the one that starts")
+                    started.append(start(*args, **options))
+                    return started[0]
+
+                with patch.object(bridge.subprocess, "Popen", late):
+                    self.refused(bridge, "changed while it was started")
+                self.assertEqual(started[0].returncode, -9, "it ends at once")
+                self.refused(bridge, "says 1.2.4")
 
 
 # Asks the API that its environment names and passes each event on, like the real one.
@@ -380,8 +421,7 @@ class CheckByHand(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         claude = Path(temp.name) / "program"
-        claude.write_text(program.replace("WRONG", wrong))
-        claude.chmod(0o700)
+        native(claude, program.replace("WRONG", wrong))
         result = subprocess.run([sys.executable, "-IB", str(BRIDGE.with_name("bridge_check.py")), str(claude)], capture_output=True,
                                 text=True, timeout=120, env=dict(os.environ, TMPDIR=temp.name, CLAUDE_CODE_OAUTH_TOKEN="not-for-a-check"))
         self.assertEqual(list(Path(temp.name).iterdir()), [claude], "the throwaway home is gone")
@@ -413,6 +453,15 @@ class CheckByHand(unittest.TestCase):
     urllib.request.urlopen("http://example.invalid/")
 except OSError:
     pass"""), ["no address but the API's"])
+
+    def test_a_script_is_refused(self):
+        with tempfile.NamedTemporaryFile("w", suffix="-script") as script:
+            script.write(ASKS)
+            script.flush()
+            os.chmod(script.name, 0o700)
+            result = subprocess.run([sys.executable, "-IB", str(BRIDGE.with_name("bridge_check.py")), script.name], capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("-script is no native program (ELF)", result.stderr)
 
     def test_a_program_that_does_not_start_fails(self):
         self.assertEqual(self.check(program="#!/bin/sh\nexit 3\n")[0], "version ")
