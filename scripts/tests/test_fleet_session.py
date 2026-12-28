@@ -21,7 +21,10 @@ sys.path.insert(0, str(SCRIPTS))
 import fleet_opus
 
 BWRAP = "/usr/bin/bwrap"
-PROBE = [BWRAP, "--ro-bind", "/", "/", "--unshare-pid", "--unshare-net", "--proc", "/proc", "/usr/bin/true"]
+SYSTEMD_RUN = "/usr/bin/systemd-run"
+PROBE = [SYSTEMD_RUN, "--user", "--scope", "--quiet", "--collect", "--property=MemoryMax=64M", "--property=TasksMax=32", BWRAP, "--ro-bind", "/", "/", "--unshare-pid", "--unshare-net", "--proc", "/proc", "/usr/bin/true"]
+CAN = Path(BWRAP).exists() and Path(SYSTEMD_RUN).exists() and subprocess.run(PROBE, capture_output=True, env=dict(
+    os.environ, DBUS_SESSION_BUS_ADDRESS=f"unix:path=/run/user/{os.getuid()}/bus")).returncode == 0
 ARGS = ("chat --oneshot --query-file - --model opus --reasoning medium --max-turns 150 --run-budget 7200").split()
 # Stands in for the Python of the Hermes install: prints what it was given.
 HERMES = """#!/usr/bin/python3 -I
@@ -39,6 +42,12 @@ if verb == "probe":
 _, name, key, _ = os.read(int(args[args.index("--args") + 1]), 4096).decode().split("\\0")
 os.environ[name] = key
 command = Path(f"/proc/{os.getppid()}/cmdline").read_text().split("\\0")[:-1]
+"""
+# Stands in for systemd-run and `limited`: no scope and no limits, and it becomes the program after them.
+FAKE_SCOPE = """#!/bin/sh
+while [ "$1" != limited ]; do shift; done
+shift 4
+exec "$@"
 """
 # Notes its arguments and the command line of the launcher, which every user of the computer can read.
 FAKE_BWRAP = FAKE_START + """
@@ -221,6 +230,12 @@ class Home(unittest.TestCase):
         self.assertIn(old, text)
         path.write_text(text.replace(old, new))
 
+    def stand_ins(self, bwrap, text=FAKE_BWRAP):
+        """The installed fleet_session.py starts these instead of bwrap and systemd-run."""
+        for real, fake, body in ((BWRAP, bwrap, text), (SYSTEMD_RUN, bwrap.with_name("systemd-run"), FAKE_SCOPE)):
+            script(fake, body)
+            self.replace(self.coder / "fleet_session.py", f'"{real}"', f'"{fake}"')
+
     task = "the task"
 
     def worker(self, args=ARGS, options=None, **env):
@@ -289,8 +304,7 @@ class Runner(Home):
         super().setUp()
         self.build("--apply")
         self.bwrap = self.root / "bin/bwrap"
-        script(self.bwrap, FAKE_BWRAP)
-        self.replace(self.coder / "fleet_session.py", f'BWRAP = "{BWRAP}"', f'BWRAP = "{self.bwrap}"')
+        self.stand_ins(self.bwrap)
 
     def refused(self, says, **env):
         result = self.worker(**env)
@@ -447,6 +461,28 @@ class Runner(Home):
         script(self.venv / "bin/python3", "#!/usr/bin/python3 -I\nimport time\ntime.sleep(60)\n")
         self.assertEqual(self.worker(args).returncode, 124)
 
+    def test_the_limits_come_from_the_settings(self):
+        for config, expected in (({}, ["8192", "2048"]), (dict(session_memory_mb=1024, session_tasks=64), ["1024", "64"])):
+            self.settings(runner="hermes", **config)
+            result = self.worker()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            command = json.loads((self.bwrap.parent / "command.json").read_text())
+            self.assertEqual(command[command.index("attend") + 1:][:3], ["7200", *expected])
+        (self.bwrap.parent / "bwrap.json").unlink()
+        for name in ("session_memory_mb", "session_tasks"):
+            for value in (0, 10, -1, 10 ** 9, True, 4096.0, "4096", None):
+                with self.subTest(name, value=value):
+                    self.settings(runner="hermes", **{name: value})
+                    self.refused(f"{name} must be a whole number")
+
+    def test_no_session_without_its_limits(self):
+        """`limited` in the group of this test, which has other limits or none."""
+        result = subprocess.run([sys.executable, "-I", str(SCRIPTS / "fleet_session.py"), "limited", "77", "33", str(os.getpid()),
+                                 "/usr/bin/touch", str(self.root / "ran")], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertRegex(result.stderr, "limits of this session are not set|No such file")
+        self.assertFalse((self.root / "ran").exists())
+
     def test_no_start_without_sandbox_hook_or_guard(self):
         self.settings(runner="hermes")
         self.assertEqual(self.worker().returncode, 0)
@@ -475,8 +511,7 @@ class Runner(Home):
         (self.coder / "kit.json").write_text(json.dumps(kit))
         self.refused("guard does not work")
         self.build("--apply")
-        self.replace(self.coder / "fleet_session.py", f'BWRAP = "{BWRAP}"', f'BWRAP = "{self.bwrap}"')
-        script(self.bwrap, "#!/bin/sh\necho 'setting up uid map: Permission denied' >&2\nexit 1\n")
+        self.stand_ins(self.bwrap, "#!/bin/sh\necho 'setting up uid map: Permission denied' >&2\nexit 1\n")
         self.refused("uid map")
         self.bwrap.unlink()
         self.refused("No sandbox, so no worker")
@@ -543,18 +578,18 @@ class Runner(Home):
         """A program that keeps the output open after the end. The wait for the last lines is cut short here."""
         run = """import sys, threading; sys.path.insert(0, sys.argv[1]); import fleet_session as session
 join = threading.Thread.join; threading.Thread.join = lambda thread, limit=None: join(thread, 1)
-session.BWRAP = sys.argv[2]; sys.exit(session.attend(10, session.BWRAP))"""
+session.BWRAP, session.SYSTEMD_RUN = sys.argv[2:]; sys.exit(session.attend("10", "64", "32", session.BWRAP))"""
+        script(self.root / "scope", FAKE_SCOPE)
         for text, code in (("echo done", 0), ("sleep 4 &", 125)):
             with self.subTest(text=text):
                 script(self.root / "ends", f"#!/bin/sh\n{text}\n")
-                result = subprocess.run([sys.executable, "-c", run, str(SCRIPTS), str(self.root / "ends")], stdin=subprocess.DEVNULL,
+                result = subprocess.run([sys.executable, "-c", run, str(SCRIPTS), str(self.root / "ends"),
+                                         str(self.root / "scope")], stdin=subprocess.DEVNULL,
                                         env=dict(self.env, **{self.session.KEY_NAME: "synthetic"}), capture_output=True, text=True)
                 self.assertEqual(result.returncode, code, result.stderr)
 
 
-@unittest.skipUnless(os.getenv("REQUIRE_SANDBOX") or Path(BWRAP).exists() and
-                     subprocess.run(PROBE, capture_output=True).returncode == 0,
-                     "bwrap is missing or may not create a sandbox on this computer")
+@unittest.skipUnless(os.getenv("REQUIRE_SANDBOX") or CAN, "bwrap or systemd-run is missing or may not start a sandbox with limits here")
 class Sandbox(Home):
     """The real bwrap with the real mounts. The program inside is a script in place of Hermes."""
 
@@ -877,6 +912,53 @@ for n in range(1000):
                     self.assertEqual(peer.recv(1), b"")
                 self.assertEqual(launcher.wait(20), code)
 
+    def test_the_limits_of_a_session(self):
+        """The programs here want little more than they may have. One that is stopped does not end the session."""
+        result = self.inside("""
+/usr/bin/python3 -c 'print(len(bytes(b"x") * 100_000_000))'; echo "memory $?"
+/usr/bin/python3 - <<'EOF'
+import subprocess
+started = []
+try:
+    for n in range(40):
+        started.append(subprocess.Popen(["/usr/bin/sleep", "20"]))
+except BlockingIOError:
+    print("processes", 5 < len(started) < 32)
+for process in started:
+    process.kill()
+EOF
+exit 6
+""", session_memory_mb=64, session_tasks=32)
+        self.assertEqual((result.returncode, result.stdout), (6, "memory 137\nprocesses True\n"), result.stderr)
+
+    def test_a_full_tmp_ends_the_session(self):
+        """It is memory that no stopped program gives back."""
+        result = self.inside("while true; do head -c 10000000 /dev/zero >> /tmp/x; done", session_memory_mb=64)
+        self.assertEqual(result.returncode, 137, result.stderr)
+
+    def test_a_scope_of_its_own_that_ends_with_the_session(self):
+        self.build("--apply")
+        script(self.venv / "bin/python3", "#!/bin/bash\nexec 3<>/dev/tcp/127.0.0.1/3458\necho up >&3\nsleep 60\n")
+        self.settings(runner="hermes", session_memory_mb=300, session_tasks=100)
+        self.model.settimeout(60)
+        launcher = subprocess.Popen(["/usr/bin/python3", "-I", str(self.project / "opus-worker"), *ARGS], cwd=self.tree, env=self.env,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        self.addCleanup(launcher.wait)
+        self.addCleanup(launcher.kill)
+        self.model.accept()[0].close()
+        group = lambda pid: Path("/sys/fs/cgroup" + Path(f"/proc/{pid}/cgroup").read_text().strip().removeprefix("0::"))
+        sandbox, = Path(f"/proc/{launcher.pid}/task/{launcher.pid}/children").read_text().split()
+        scope = group(sandbox)
+        self.assertRegex(str(scope), r"/agents\.slice/fleet-session-[0-9a-f]{16}\.scope$")
+        self.assertNotEqual(group(launcher.pid), scope, "the launcher keeps the time, so it is not in there")
+        self.assertEqual([(scope / name).read_text().strip() for name in ("memory.max", "memory.swap.max", "pids.max")],
+                         [str(300 * 1024 * 1024), "0", "100"])
+        launcher.kill()
+        until = time.monotonic() + 20
+        while scope.exists() and time.monotonic() < until:
+            time.sleep(0.05)
+        self.assertFalse(scope.exists())
+
     def test_a_reviewer_sees_less(self):
         """review-patch itself: no checkout, no tools and no box, and the model as its only way out."""
         box, inside = self.home / ".local/share/agent-ops-kit/box", "/run/agent-ops-kit"
@@ -962,7 +1044,12 @@ print({name: code for name, code in seen.items() if code != 1})
                                ('"/usr/bin/env", "-i"', '"/usr/bin/env"', "a variable of the caller"),
                                ('"/run/docker.sock"', '"/run/agent-ops-kit/bridge/bridge.sock"', "bridge/bridge.sock"),
                                ('"--unshare-ipc"', '"--no-such-flag"', "--no-such-flag"),
-                               ('"/usr/bin/bwrap"', '"/nowhere/bwrap"', "/nowhere/bwrap")):
+                               ('"/usr/bin/bwrap"', '"/nowhere/bwrap"', "/nowhere/bwrap"),
+                               ('"/usr/bin/systemd-run"', '"/nowhere/systemd-run"', "/nowhere/systemd-run"),
+                               ("/run/user/{os.getuid()}/bus", "/nowhere/bus", "Failed to"),
+                               ('"--property=MemorySwapMax=0", ', "", "The limits of this session are not set"),
+                               ("--property=TasksMax={tasks}", "--property=TasksMax=99", "The limits of this session are not set"),
+                               ("MemoryMax={memory_mb}M", "MemoryHigh={memory_mb}M", "The limits of this session are not set")):
             with self.subTest(says):
                 self.replace(installed, old, new)
                 result = self.worker()

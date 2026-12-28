@@ -5,10 +5,11 @@ home, so runs that shared a home would also share the first run's sandbox. Nothi
 sandbox, hook, key or setting ends the start.
 
 The sandbox starts empty and has no network. This file is also the programs around it: `attend` starts bwrap and keeps
-the caller's files outside, `relay` leads the address of the model to the socket of the workers' bridge, and `probe`
-looks for a hole before each session.
+the caller's files outside, `limited` goes on only within the memory and process limits, `relay` leads the address of
+the model to the socket of the workers' bridge, and `probe` looks for a hole before each session.
 """
 import contextlib
+import ctypes
 import hashlib
 import json
 import os
@@ -17,6 +18,7 @@ import re
 import runpy
 import secrets
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -39,6 +41,7 @@ INSIDE = Path("/run/agent-ops-kit")  # what the sandbox gets from this file
 NO_SIGN_IN = INSIDE / "no-github-sign-in"  # empty, and nobody inside can write to it
 PYTHON = "/usr/bin/python3"
 BWRAP = "/usr/bin/bwrap"
+SYSTEMD_RUN = "/usr/bin/systemd-run"
 KEY_NAME = "CLAUDE_FLEET_BRIDGE_KEY"
 # Hermes expands ~ only at the start of the command, so the guard is started by its own first line.
 HOOKS = {"pre_tool_call": [{"command": "~/.hermes/fleet_guard.py", "timeout": 30, "fail_closed": True}]}
@@ -227,8 +230,12 @@ def mounts(run, venv, tree=None, repo=None, allow=(), read=(), caches=(), temp=N
 
 
 def start(turns, seconds, toolsets, effort="medium", tree=None, repo=None, allow=(), note="", read=(), caches=(),
-          quiet=False):
+          quiet=False, session_memory_mb=8192, session_tasks=2048):
     """(command, environment) of one fresh session. The question goes to its standard input."""
+    for name, value, low, high in (("session_memory_mb", session_memory_mb, 64, 1048576),
+                                   ("session_tasks", session_tasks, 32, 65536)):
+        if type(value) is not int or not low <= value <= high:
+            raise ValueError(f"{name} must be a whole number from {low} to {high}")
     config, guard = locked_home()
     venv, key = dependencies(), saved_key()
     if not (BRIDGE / "bridge.sock").is_socket():
@@ -278,7 +285,8 @@ def start(turns, seconds, toolsets, effort="medium", tree=None, repo=None, allow
                PYTHON, "-I", str(INSIDE / "fleet_session.py")]
 
     def launch(limit, *words):
-        return [PYTHON, "-I", str(Path(__file__).resolve()), "attend", str(limit), *sandbox, *words]
+        return [PYTHON, "-I", str(Path(__file__).resolve()), "attend", str(limit), str(session_memory_mb), str(session_tasks),
+                *sandbox, *words]
 
     own = {"HOME": str(HOME), KEY_NAME: key}
     sandbox_works(launch, own)
@@ -317,9 +325,15 @@ def ended(code):
     return code if code >= 0 else 128 - code
 
 
-def attend(limit, *command):
+def attend(limit, memory_mb, tasks, *command):
     """Outside, in place of `timeout`: the parent of bwrap, so the sandbox ends with it. The session gets three pipes and no
-    file of the caller, because it could read its own log back, or cut it."""
+    file of the caller, because it could read its own log back, or cut it. systemd puts it into a scope of its own, which
+    has the limits, and becomes `limited`. Only systemd-run gets the address of the service manager. A program that wants too
+    much memory is stopped alone (OOMPolicy)."""
+    scope = [SYSTEMD_RUN, "--user", "--scope", "--quiet", "--collect", "--expand-environment=no", "--slice=agents.slice",
+             f"--unit=fleet-session-{secrets.token_hex(8)}", "--description=Fleet session", f"--property=MemoryMax={memory_mb}M",
+             "--property=MemorySwapMax=0", f"--property=TasksMax={tasks}", "--property=OOMPolicy=continue", PYTHON,
+             "-I", str(Path(__file__).resolve()), "limited", memory_mb, tasks, str(os.getpid())]
     handles = []
     for data in (f"--setenv\0{KEY_NAME}\0{os.environ[KEY_NAME]}\0".encode(), seccomp()):
         source, target = os.pipe()
@@ -328,7 +342,8 @@ def attend(limit, *command):
         handles.append(source)
     at = command.index(BWRAP) + 1
     one = os.path.sameopenfile(1, 2)  # one log gets one pipe, which keeps its lines in order
-    process = subprocess.Popen([*command[:at], "--args", str(handles[0]), "--seccomp", str(handles[1]), *command[at:]],
+    process = subprocess.Popen([*scope, *command[:at], "--args", str(handles[0]), "--seccomp", str(handles[1]), *command[at:]],
+                               env=dict(os.environ, DBUS_SESSION_BUS_ADDRESS=f"unix:path=/run/user/{os.getuid()}/bus"),
                                pass_fds=handles, bufsize=0, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT if one else subprocess.PIPE)
     threading.Thread(target=copy, args=(0, process.stdin.fileno(), process.stdin.close), daemon=True).start()
@@ -344,6 +359,18 @@ def attend(limit, *command):
     for output in outputs:
         output.join(15)  # the last lines
     return code or 125 * any(output.is_alive() for output in outputs)  # without them the session did not end well
+
+
+def limited(memory_mb, tasks, parent, *program):
+    """Outside, in the scope that systemd made for this process: become the sandbox if the kernel holds the limits."""
+    group = Path("/sys/fs/cgroup" + Path("/proc/self/cgroup").read_text().strip().removeprefix("0::"))
+    found = [(group / name).read_text().strip() for name in ("memory.max", "memory.swap.max", "pids.max")]
+    if found != [str(int(memory_mb) * 1024 * 1024), "0", tasks]:
+        sys.exit(f"The limits of this session are not set. Its group {group.name} has {found}")
+    ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # end with `attend`, as bwrap does later
+    if os.getppid() != int(parent):
+        sys.exit("The launcher of this session has ended")
+    os.execv(program[0], program)
 
 
 def relay(port, *program):
@@ -386,4 +413,4 @@ def probe(port, planted):
 
 
 if __name__ == "__main__":
-    sys.exit({"attend": attend, "relay": relay, "probe": probe}[sys.argv[1]](*sys.argv[2:]))
+    sys.exit({"attend": attend, "limited": limited, "relay": relay, "probe": probe}[sys.argv[1]](*sys.argv[2:]))

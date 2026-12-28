@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 import kit_eval as ev
-from test_fleet_session import ARGS, BWRAP, FAKE_START, Home, PROBE, script, view
+from test_fleet_session import ARGS, BWRAP, CAN, FAKE_SCOPE, FAKE_START, Home, SYSTEMD_RUN, script, view
 
 KIT = Path(__file__).resolve().parents[2]
 # Answers per question and revision. Each run takes the next one, so a test decides exactly what old and new say.
@@ -376,8 +376,10 @@ class Fleet(Base):
             shutil.copy(path, self.repo / path.relative_to(KIT))
         (self.repo / ".git/info/exclude").write_text(".env\n")
         script(self.bwrap, FAKE_BWRAP)
+        script(self.bwrap.with_name("systemd-run"), FAKE_SCOPE)
         if not self.real_sandbox:
-            self.edit("scripts/fleet_session.py", f'BWRAP = "{BWRAP}"', f'BWRAP = "{self.bwrap}"')
+            self.edit("scripts/fleet_session.py", f'"{BWRAP}"', f'"{self.bwrap}"')
+            self.edit("scripts/fleet_session.py", f'"{SYSTEMD_RUN}"', f'"{self.bwrap.with_name("systemd-run")}"')
         for item in (patch.dict(os.environ, HOME=str(self.home), PATH=f"{self.home}/.local/bin:/usr/bin:/bin"),
                      patch.object(tempfile, "tempdir", str(self.temp))):
             item.start()
@@ -566,7 +568,7 @@ class Drivers(Fleet):
         place.mkdir()
         repo, install.tree = ev.fixture(kit_case(name), place)
         install.build("--apply")
-        install.replace(install.coder / "fleet_session.py", BWRAP, str(self.bwrap))
+        install.stand_ins(self.bwrap, FAKE_BWRAP)
         install.settings({key: kit_case(name)["input"][key] for key in ("allow", "note")}, runner="hermes", repo=str(repo),
                          max_turns=40, run_seconds=600)
         done = install.worker([{"150": "40", "7200": "600"}.get(word, word) for word in ARGS], PATH=os.environ["PATH"])
@@ -689,9 +691,7 @@ print("I read the log.", code, '{"failed": ["test_import_keeps_order", "test_exp
         self.assertEqual((row["passed"], row["why"], row["failed"]), (True, "", []))
 
 
-@unittest.skipUnless(os.getenv("REQUIRE_SANDBOX") or Path(BWRAP).exists() and
-                     subprocess.run(PROBE, capture_output=True).returncode == 0,
-                     "bwrap is missing or may not create a sandbox on this computer")
+@unittest.skipUnless(os.getenv("REQUIRE_SANDBOX") or CAN, "bwrap or systemd-run is missing or may not start a sandbox with limits here")
 class Sandbox(Fleet):
     """The real bwrap with the real mounts. Only the program inside stands in for Hermes."""
     real_sandbox = True

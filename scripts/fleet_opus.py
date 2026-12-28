@@ -114,7 +114,8 @@ def command(args, path, config, tests=None):
     return hermes_session().start(
         turns, seconds, "file,terminal,skills", tree=path, repo=repo,
         allow=tests["allow"] if tests else [], note=tests["note"] if tests else "",
-        read=previous_checkout(Path(__file__).resolve().parent, path), caches=config.get("cache_folders", []))
+        read=previous_checkout(Path(__file__).resolve().parent, path), caches=config.get("cache_folders", []),
+        **{name: config[name] for name in ("session_memory_mb", "session_tasks") if name in config})
 
 
 if __name__ == "__main__":

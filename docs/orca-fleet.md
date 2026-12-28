@@ -503,6 +503,9 @@ install -m 700 scripts/fleet_opus.py "$folder/opus-worker"
 {"runner": "hermes", "cache_folders": ["/home/me/.cache/go-build"]}
 ```
 
+Copy the launcher again after each kit update that changes it. An older copy leaves out
+newer settings.
+
 `cache_folders` are existing folders below `~/.cache` that tests may write, none inside another. The
 workers get a cache of their own in that place, kept in `fleet-coder/caches/`, so
 the first run builds everything once.
@@ -534,8 +537,16 @@ Every session stays in `fleet-coder/runs/<time>-<task>-<process>/` for 30 days.
 
 Limits to know:
 
-- All sessions share the kernel, the memory and the processors of this computer. The
-  sandbox does not stop an attack on the kernel, and it sets no limits of its own.
+- All sessions share the kernel and the processors of this computer. The sandbox does
+  not stop an attack on the kernel.
+- Each session may use 8192 MB of memory, no swap, and 2048 processes and threads. Set
+  other numbers with `session_memory_mb` and `session_tasks` in `config.json`. Reviewers
+  always have the numbers above. The limit is for one session, so plan for as many as you
+  run at once. A program that wants more memory is stopped, and the session goes on.
+  `/tmp` counts too, so a session that fills it ends.
+- The limits come from your own systemd (version 254 or later, `systemctl --user`). A
+  session without them does not start. While it runs, it is `fleet-session-<number>.scope`
+  in `agents.slice` ([resource limits](resource-limits.md)).
 - Test code can read the worker's bridge key and use the model with it. That key
   opens only the workers' bridge.
 - A worker can read `.git/config`. Keep no token in the address of a remote. A socket
