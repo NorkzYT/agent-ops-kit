@@ -281,9 +281,11 @@ def own_home(work):
     for script in (work / "kit/scripts").glob("fleet_*.py"):
         text = script.read_text().replace(INSTALLED, f'"{work}/fleet/home')
         script.write_text(text.replace(SHARED, f'"{work}/tmp'))
-    if (ROOT / ".env").is_file():  # The builder looks there for the port of the workers' bridge. No key is copied.
-        ports = re.findall(r"(?m)^CLAUDE_FLEET_BRIDGE_PORT=.*$", (ROOT / ".env").read_text())
-        (work / "kit/.env").write_text("\n".join(ports))
+    # The builder looks there for the port of the workers' bridge, and takes only a checkout that names a key. None is copied.
+    env = ROOT / ".env"
+    ports = re.findall(r"(?m)^CLAUDE_FLEET_BRIDGE_PORT=.*$", env.read_text()) if env.is_file() else []
+    (work / "kit").mkdir(exist_ok=True)
+    (work / "kit/.env").write_text("\n".join([*ports, "CLAUDE_MAX_PROXY_API_KEY="]))
 
 
 def end(process):

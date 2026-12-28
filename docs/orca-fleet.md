@@ -547,6 +547,8 @@ Limits to know:
 - The limits come from your own systemd (version 254 or later, `systemctl --user`). A
   session without them does not start. While it runs, it is `fleet-session-<number>.scope`
   in `agents.slice` ([resource limits](resource-limits.md)).
+- Lingering must be on for your account ([how](proxies.md)). Without it your systemd ends
+  when you log out, and every session ends with it.
 - Test code can read the worker's bridge key and use the model with it. That key
   opens only the workers' bridge.
 - A worker can read `.git/config`. Keep no token in the address of a remote. A socket
@@ -582,7 +584,8 @@ writes to, and install from it. `KIT_CHECKOUT` names the checkout with your `.en
 `data/`, which the copy does not have:
 
 ```bash
-copy="$HOME/.local/share/agent-ops-kit/kit-copy"    # a fresh clone, made read-only
+copy="$HOME/.local/share/agent-ops-kit/kit-copy"    # a fresh clone
+chmod -R a-w "$copy"                                # nobody writes to it. Before you delete it: chmod -R u+w
 export KIT_CHECKOUT=/full/path/of/your/checkout
 make -C "$copy" fleet-bridge-install                # the workers' bridge runs the copy's code
 make -C "$copy" fleet-coder APPLY=1                 # sandbox, guard and rules come from the copy
@@ -591,11 +594,17 @@ install -m 700 "$copy/scripts/fleet_review.py" "$HOME/.config/agent-ops-kit/flee
 PROJECT=sample make -C "$copy" fleet-handoff-install
 ```
 
+Both installs refuse a folder without the kit's scripts or without a `CLAUDE_MAX_PROXY_API_KEY`
+line in its `.env`, so secrets do not go into a wrong one.
+
 `make -C "$copy" claude-proxy-install` does the same for your own bridge. The full-shell
 proxy itself stays in the checkout, because it is built there. A worker also starts
 through whatever calls `fleet-dispatch`: a schedule, a bot or your own `make`. Use the
 path of the copy there too, because the supervisor of that worker is the
 `fleet_supervisor.py` beside it.
+
+`fleet-bridge-install` says that the bridge started only after it answers. Otherwise it
+fails and names the log.
 
 **After an update of the kit** run `make fleet-coder APPLY=1`, or worker and reviewer sandboxes keep the
 old version. Restart both bridges with `make fleet-bridge-install` and `make claude-proxy-restart`,
@@ -858,6 +867,11 @@ Only the files on disk in the worker's checkout count, not what its commits hold
 A checkout in which a worker left a second Git repository is refused before Git looks at its files, because that
 repository's settings can name a program and Git would start it outside the sandbox. The reason names the folder. Look
 at it yourself before you remove it. Submodules and bare repositories that the project itself has are no fault.
+Some build tools leave clones in the checkout, for example CMake in `_deps`, SwiftPM in `.build`, Terraform in
+`.terraform/modules` or pip in `src`. Such a checkout is refused too, also if Git ignores the folder. Let the tool work
+in the session's `/tmp`, or in a folder of `cache_folders`.
+A checkout that cannot be searched, or not within 15 seconds, is refused in the same way. Other tasks go on.
+Changes inside a submodule of the integration checkout are not seen, because Git would start what its settings name.
 Edits that collide, and changes outside the allowed files, are never integrated
 and get the same single correction. To allow exact extra
 files for one task, list them in handoff.json as `"files": {"task-id": ["path"]}`.

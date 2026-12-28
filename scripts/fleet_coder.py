@@ -56,16 +56,15 @@ def bridge_port(env):
 
 
 def checkout():
-    """The folder with the kit's .env and data/, which no session may see. A read-only copy of the kit has neither, so
-    KIT_CHECKOUT names it there."""
-    named = os.getenv("KIT_CHECKOUT")
-    if named:
-        if not os.path.isabs(named) or not Path(named, ".env").is_file():
-            raise SystemExit("KIT_CHECKOUT must be the full path of the kit checkout with your .env. Nothing was changed.")
-        return Path(named).resolve()
-    if not os.access(ROOT, os.W_OK):
-        raise SystemExit("This is a read-only copy of the kit. Name your checkout with KIT_CHECKOUT. Nothing was changed.")
-    return ROOT
+    """The folder with the kit's .env and data/, which no session may see. A copy of the kit has neither, so KIT_CHECKOUT
+    names it there. install.sh asks for the same signs of it."""
+    named = os.getenv("KIT_CHECKOUT") or str(ROOT)
+    root, env = Path(named), Path(named, ".env")
+    if not (root.is_absolute() and (root / "scripts/claude-max-proxy/install.sh").is_file() and env.is_file()
+            and re.search(r"(?m)^\s*(export\s+)?CLAUDE_MAX_PROXY_API_KEY=", env.read_text())):
+        raise SystemExit(f"{named} is not your kit checkout: it needs a full path, the kit's scripts and a .env with "
+                         "CLAUDE_MAX_PROXY_API_KEY (make init). In a copy of the kit, name yours with KIT_CHECKOUT. Nothing was changed.")
+    return root.resolve()
 
 
 def files(hermes, kit_root):

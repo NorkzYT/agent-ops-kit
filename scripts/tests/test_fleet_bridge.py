@@ -28,6 +28,10 @@ class Bridge(unittest.TestCase):
             shutil.copy(SCRIPTS / name, self.kit / "scripts" / name)
         self.calls = self.root / "calls"
         script(self.root / "bin/systemctl", f'#!/bin/sh\necho "$@" >> {self.calls}\n')
+        # The bridge answers the second question, so nothing asks a real one.
+        self.asked = self.root / "asked"
+        script(self.root / "bin/curl", f'#!/bin/sh\necho "$@" >> {self.asked}\ntest "$(wc -l < {self.asked})" = 2\n')
+        script(self.root / "bin/sleep", "#!/bin/sh\n")
         self.data = self.kit / "data/claude-max-proxy"
 
     def install(self, mode, extra="", pin=PIN, kit=None, **more):
@@ -80,6 +84,32 @@ class Bridge(unittest.TestCase):
         self.assertEqual(self.calls.read_text().splitlines(), [
             "--user daemon-reload", "--user enable claude-hermes-bridge-fleet.service",
             "--user restart claude-hermes-bridge-fleet.service"])
+
+    def test_it_says_started_only_after_the_bridge_answers(self):
+        result = self.install("--fleet-bridge")
+        self.assertIn("fleet bridge started", result.stdout)
+        self.assertEqual(self.asked.read_text().splitlines(), [
+            f"-fsS -m 3 --noproxy * --unix-socket {self.settings()['CLAUDE_HERMES_BRIDGE_SOCKET']} http://bridge/health"] * 2)
+        script(self.root / "bin/curl", "#!/bin/sh\nexit 7\n")
+        result = self.install("--fleet-bridge")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("started", result.stdout + result.stderr)
+        self.assertIn("the fleet bridge does not answer. Logs: journalctl --user -u claude-hermes-bridge-fleet.service", result.stderr)
+
+    def test_only_the_operators_checkout_will_do(self):
+        other = self.root / "other"
+        other.mkdir()
+        (other / ".env").write_text("CLAUDE_MAX_PROXY_API_KEY=other-secret\n")  # some project of the operator
+        clone = self.root / "clone"
+        shutil.copytree(self.kit / "scripts", clone / "scripts")
+        (clone / ".env").write_text("# CLAUDE_MAX_PROXY_API_KEY=other-secret\nA=b\n")
+        for folder in (other, clone):
+            for mode in ("--fleet-bridge", "--render-only"):
+                result = self.install(mode, KIT_CHECKOUT=str(folder))
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"{folder} is not your kit checkout", result.stderr)
+                self.assertNotIn("secret", result.stdout + result.stderr)
+                self.assertFalse(self.calls.exists() or self.units.exists() or (folder / "data").exists())
 
     def test_both_bridges_get_the_one_claude_version(self):
         self.assertEqual(self.install("--render-only").returncode, 0)

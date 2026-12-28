@@ -371,7 +371,7 @@ class Fleet(Base):
         self.home, self.temp, self.bwrap = self.install.home, self.root / "temp", self.root / "bin/bwrap"
         self.temp.mkdir()
         for path in [*(KIT / "scripts").glob("*.py"), *(KIT / "hermes/plugins/model-router").rglob("*.py"),
-                     *(KIT / name for name in ev.RULES)]:
+                     KIT / "scripts/claude-max-proxy/install.sh", *(KIT / name for name in ev.RULES)]:
             (self.repo / path.relative_to(KIT)).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(path, self.repo / path.relative_to(KIT))
         (self.repo / ".git/info/exclude").write_text(".env\n")
@@ -580,7 +580,7 @@ class Drivers(Fleet):
         self.hermes("url = json.loads((home / 'config.yaml').read_text())['model']['base_url']\n"
                     "say(json.dumps([url, Path('../kit/.env').read_text()]))\nend()")
         self.assertEqual(self.attempt("worker-reports-file-outside-list")["answer"],
-                         '["http://127.0.0.1:4000/v1", "CLAUDE_FLEET_BRIDGE_PORT=4000"]')
+                         '["http://127.0.0.1:4000/v1", "CLAUDE_FLEET_BRIDGE_PORT=4000\\nCLAUDE_MAX_PROXY_API_KEY="]')
 
     def test_two_runs_at_once_share_no_folder(self):
         self.hermes("Path('new').write_text(json.dumps([str(home), str(home.parents[1]), os.environ['FLEET_TMP']]))\n"

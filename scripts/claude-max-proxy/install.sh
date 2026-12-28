@@ -35,6 +35,10 @@ MODE="${1:-}"
 CHECKOUT="${KIT_CHECKOUT:-$ROOT}"
 [[ "$CHECKOUT" == /* ]] || die "KIT_CHECKOUT must be a full path"
 [[ -f "$CHECKOUT/.env" ]] || die "$CHECKOUT/.env not found. Run: make init"
+# The secrets go into its data/, so another folder with some .env will not do. checkout() in fleet_coder.py asks for the same.
+[[ -f "$CHECKOUT/scripts/claude-max-proxy/install.sh" ]] \
+  && grep -qE '^[[:space:]]*(export[[:space:]]+)?CLAUDE_MAX_PROXY_API_KEY=' "$CHECKOUT/.env" \
+  || die "$CHECKOUT is not your kit checkout: it needs the kit's scripts and a .env with CLAUDE_MAX_PROXY_API_KEY (make init)"
 getenv() { env_file_get "$1" "$CHECKOUT/.env" 2>/dev/null || printf '%s' "${2:-}"; }
 
 export PATH="$HOME/.local/bin:$PATH"
@@ -47,6 +51,7 @@ UNIT="$UNIT_DIR/claude-max-proxy.service"
 BRIDGE_UNIT="$UNIT_DIR/claude-hermes-bridge.service"
 FLEET_ENV_FILE="$DATA_DIR/fleet.env"
 FLEET_UNIT="$UNIT_DIR/claude-hermes-bridge-fleet.service"
+FLEET_SOCKET="$HOME/.local/share/agent-ops-kit/fleet-bridge/bridge.sock"
 PORT="$(getenv CLAUDE_MAX_PROXY_PORT 3456)"
 
 # ------------------------------------------------------------- 1. deps ---
@@ -175,7 +180,7 @@ render_fleet() {
 CLAUDE_HERMES_BRIDGE_PORT=$(getenv CLAUDE_FLEET_BRIDGE_PORT 3458)
 CLAUDE_HERMES_BRIDGE_MAX_TURNS=$(getenv CLAUDE_FLEET_BRIDGE_MAX_TURNS 24)
 # The workers' sandbox has no network. It shows this folder: BRIDGE in scripts/fleet_session.py.
-CLAUDE_HERMES_BRIDGE_SOCKET=$HOME/.local/share/agent-ops-kit/fleet-bridge/bridge.sock
+CLAUDE_HERMES_BRIDGE_SOCKET=$FLEET_SOCKET
 # The only claude version that the bridge starts (make claude-bridge-check, docs/proxies.md).
 CLAUDE_BIN=$(getenv CLAUDE_BIN)
 CLAUDE_BIN_VERSION=$(getenv CLAUDE_BIN_VERSION)
@@ -193,7 +198,15 @@ start_fleet() {
   systemctl --user daemon-reload
   systemctl --user enable claude-hermes-bridge-fleet.service
   systemctl --user restart claude-hermes-bridge-fleet.service
-  log "fleet bridge started. Logs: journalctl --user -u claude-hermes-bridge-fleet.service"
+  local logs="Logs: journalctl --user -u claude-hermes-bridge-fleet.service"
+  for _ in $(seq 60); do  # it asks claude for its version first
+    # The socket that the workers use. Another program could answer on the port.
+    if curl -fsS -m 3 --noproxy '*' --unix-socket "$FLEET_SOCKET" http://bridge/health >/dev/null 2>&1; then
+      log "fleet bridge started. $logs"; return 0
+    fi
+    sleep 1
+  done
+  die "the fleet bridge does not answer. $logs"
 }
 
 start_unit() {

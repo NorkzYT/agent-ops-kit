@@ -167,7 +167,10 @@ class Home(unittest.TestCase):
         self.home = self.root / "home"
         self.hermes = self.home / ".hermes"
         self.coder = self.home / ".local/share/agent-ops-kit/fleet-coder"
-        self.env = dict(os.environ, HOME=str(self.home), PYTHONDONTWRITEBYTECODE="1")
+        checkout = self.root / "kit"  # the operator's, because the kit under test has no .env
+        script(checkout / "scripts/claude-max-proxy/install.sh", "")
+        (checkout / ".env").write_text("CLAUDE_MAX_PROXY_API_KEY='main-secret'\n")
+        self.env = dict(os.environ, HOME=str(self.home), PYTHONDONTWRITEBYTECODE="1", KIT_CHECKOUT=str(checkout))
         for name in ("tools", "hermes-agent/hermes_cli", "profiles/software-engineering/knowledge/book",
                      "profiles/software-engineering/skills/knowledge/library"):
             (self.hermes / name).mkdir(parents=True)
@@ -298,19 +301,31 @@ class WorkerHome(Home):
             shutil.copytree(SCRIPTS.parent / name, copy / name, ignore=shutil.ignore_patterns("__pycache__", "tests"))
         shutil.copy(SCRIPTS.parent / "hermes/fleet-coder.md", copy / "hermes")
         checkout.mkdir()
-        copy.chmod(0o500)
-        self.addCleanup(copy.chmod, 0o700)
 
         def build(**env):
             return subprocess.run([sys.executable, "-B", str(copy / "scripts/fleet_coder.py"), "--apply"], capture_output=True, text=True,
-                                  env=dict(self.env, **env))
+                                  cwd=self.root, env=dict(self.env, **{"KIT_CHECKOUT": "", **env}))
 
-        for env, says in (({}, "Name your checkout with KIT_CHECKOUT"), (dict(KIT_CHECKOUT=str(checkout)), "with your .env"),
-                          (dict(KIT_CHECKOUT="checkout"), "full path")):
+        def refused(name, **env):
             result = build(**env)
-            self.assertIn(says, result.stderr)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(f"{name} is not your kit checkout", result.stderr)
+            self.assertNotIn("secret", result.stdout + result.stderr)
             self.assertFalse(self.coder.exists())
-        (checkout / ".env").write_text("CLAUDE_FLEET_BRIDGE_PORT=4000\n")
+
+        refused(copy)  # also while somebody can still write to it
+        copy.chmod(0o500)
+        self.addCleanup(copy.chmod, 0o700)
+        refused(copy)
+        key, program = "CLAUDE_MAX_PROXY_API_KEY=other-secret\n", checkout / "scripts/claude-max-proxy/install.sh"
+        refused(checkout, KIT_CHECKOUT=str(checkout))
+        (checkout / ".env").write_text(key)  # some other project
+        refused(checkout, KIT_CHECKOUT=str(checkout))
+        script(program, "")
+        (checkout / ".env").write_text("#" + key + "CLAUDE_FLEET_BRIDGE_PORT=4000\n")
+        refused(checkout, KIT_CHECKOUT=str(checkout))
+        (checkout / ".env").write_text(key + "CLAUDE_FLEET_BRIDGE_PORT=4000\n")
+        refused("checkout", KIT_CHECKOUT="checkout")
         result = build(KIT_CHECKOUT=str(checkout))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads((self.coder / "kit.json").read_text())["root"], str(checkout))
@@ -567,7 +582,8 @@ class Runner(Home):
             with self.subTest(folder=folder), patch.object(Path, "resolve", lambda path, strict=False: path):
                 with self.assertRaisesRegex(ValueError, "Not allowed in the worker sandbox"):
                     self.session.visible(folder)
-        self.assertEqual(self.session.visible(kit / "scripts/fleet_opus.py"), kit / "scripts/fleet_opus.py")
+        program = kit / "scripts/claude-max-proxy/install.sh"
+        self.assertEqual(self.session.visible(program), program)
         (self.home / ".cache/a/b").mkdir(parents=True)
         self.settings(dict(allow=[], note=""), runner="hermes", cache_folders=[f"{self.home}/.cache/a", f"{self.home}/.cache/a/b"])
         self.refused("one lies in another")
