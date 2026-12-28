@@ -759,6 +759,49 @@ git status --short
         self.assertEqual(seen["reach"], ["ECONNREFUSED", "ECONNREFUSED", "ENOENT", "ENETUNREACH", "ENETUNREACH", "reached"])
         self.assertEqual((seen["networks"], seen["listening"]), (["lo"], [3458]))
 
+    def test_the_service_manager_is_out_of_reach(self):
+        """It could start a program outside. The same questions are answered outside, and these are its usual addresses."""
+        ask = f"""
+export XDG_RUNTIME_DIR=/run/user/{os.getuid()} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{os.getuid()}/bus
+for who in --system --user; do
+  systemctl $who show --property=Version > /dev/null 2>&1; echo "$who $?"
+done
+"""
+        outside = subprocess.run(["bash", "-c", ask], capture_output=True, text=True).stdout
+        self.assertEqual(outside, "--system 0\n--user 0\n")
+        result = self.inside(ask + """
+systemd-run --user --scope --quiet --collect true > /dev/null 2>&1; echo "start $?"
+ls -d /run/systemd /run/user /run/dbus /sys/fs/cgroup 2>/dev/null
+exit 0
+""")
+        self.assertEqual((result.returncode, result.stdout), (0, "--system 1\n--user 1\nstart 1\n"), result.stderr)
+
+    def test_the_socket_of_docker_is_out_of_reach(self):
+        """Real attempts at its two paths, but never at the real one: the program connects only if the path is absent or leads
+        to the made-up socket of this test. With that one in the sandbox the same program reaches it."""
+        self.listen(self.root)
+        made_up = self.root / "bridge.sock"
+        info = made_up.stat()
+        body = f"""#!/usr/bin/python3 -I
+import errno, os, socket
+
+{inspect.getsource(connect)}
+for path in ("/run/docker.sock", "/var/run/docker.sock"):
+    there = os.path.lexists(path) and os.stat(path)
+    if there and (there.st_dev, there.st_ino) != {(info.st_dev, info.st_ino)}:
+        print("another socket")
+    else:
+        print(connect(socket.AF_UNIX, path))
+"""
+        self.assertEqual(self.inside(body).stdout, "ENOENT\nENOENT\n")
+        installed = self.coder / "fleet_session.py"
+        self.replace(installed, 'return args + ["--dir",', f'return args + ["--ro-bind", "{made_up}", "/run/docker.sock", "--dir",')
+        result = self.worker()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("in reach: /run/docker.sock", result.stderr)
+        self.replace(installed, 'DOCKER = ("/run/docker.sock", "/var/run/docker.sock")', "DOCKER = ()")
+        self.assertEqual(self.worker().stdout, "reached\nENOENT\n")
+
     def test_the_way_to_the_model(self):
         """Long, parallel and slow connections, and a bridge that is started again while a session runs."""
         talk(self.model)
