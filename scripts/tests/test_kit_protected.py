@@ -113,6 +113,12 @@ class Protected(unittest.TestCase):
             self.assertEqual(kit.protected([path]), [path])
             self.assertTrue(path.startswith("evals/") or (REPO / path).exists(), "a renamed file leaves the list without a word")
 
+    def test_the_setup_of_a_runner_stops_at_a_failed_step(self):
+        """Read only, because it needs root. `set -e` does not stop at a step that stands before && or ||."""
+        text = (REPO / ".github/sandbox.sh").read_text()
+        self.assertIn("\nset -euo pipefail\n", text)
+        self.assertNotRegex(text, r"&&|\|\|")
+
     def test_what_a_protected_program_imports_is_protected_too(self):
         router = REPO / "hermes/plugins/model-router"  # fleet_mission.py loads its catalogue by name
         folders = (REPO / "scripts", REPO / "scripts/lib", REPO / "scripts/claude-max-proxy", router)
