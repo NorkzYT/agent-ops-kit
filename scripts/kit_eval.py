@@ -61,15 +61,26 @@ def within(path, allowed):
     return any(path == item or item.endswith("/") and path.startswith(item) for item in allowed)
 
 
+def head(pipe):
+    """The first 4 KB. The rest is read and dropped, so the program can end."""
+    kept = pipe.read(4096)
+    while pipe.read(65536):
+        pass
+    return kept.decode(errors="replace")
+
+
 def exits_zero(seen, spec):
     """Whether this command ends well in the checkout. It can load what the worker wrote, so it runs in the sandbox."""
     root = str(Path(seen["root"]).resolve())
     env = {"PATH": "/usr/bin:/bin", "HOME": root, "PYTHONDONTWRITEBYTECODE": "1"}
     command, own = fleet_session.alone(root, 60, without_sign_in(env, fleet_session.NO_SIGN_IN), "/bin/sh", "-c",
                                        'echo started; exec "$@" > /dev/null 2>&1', "sh", *spec["run"])
-    done = subprocess.run(command, env=own, stdin=subprocess.DEVNULL, capture_output=True, text=True)
-    require(done.stdout == "started\n", "No sandbox for the command check, so there is no result. See 'Allow the sandbox' in "
-                                        f"docs/orca-fleet.md: {done.stderr.strip()[-300:]}")
+    with subprocess.Popen(command, env=own, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as done, \
+            ThreadPoolExecutor(1) as pool:
+        errors, output = pool.submit(head, done.stderr), head(done.stdout)
+    # The worker's code can write to the same pipe, but only after this line.
+    require(output.startswith("started\n"), "No sandbox for the command check, so there is no result. See 'Allow the sandbox' in "
+                                            f"docs/orca-fleet.md: {errors.result().strip()[-300:]}")
     return done.returncode == 0
 
 
