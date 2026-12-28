@@ -17,7 +17,9 @@ PROTECTED = (
     # What else runs outside every sandbox: both bridges and all that installs them, then what starts and merges workers.
     "scripts/claude-max-proxy/", "vendor/claude-max-api-proxy/", "Makefile", "scripts/envval.sh", "scripts/lib.sh",
     *(f"scripts/{name}" for name in ("fleet_hints.py", "fleet_candidate.py", "fleet_ci.py", "fleet_roadmap.py", "work_push.py",
-                                     "fleet-handoff-install.sh")),
+                                     "fleet-handoff-install.sh", "fleet_team.py", "fleet_mission.py", "fleet_checks.py",
+                                     "paperclip_bridge.py", "lib/model_floor.py", "disk_care.py")),
+    *(f"hermes/plugins/model-router/{name}.py" for name in ("specialists", "attachments", "task_intent")),  # for fleet_mission.py
     "scripts/fleet_supervisor.py", "scripts/fleet_quota.py",  # limits
     "hermes/SOUL.md", "AGENTS.md", "examples/orca-fleet/company/DECIDE.md", ".github/")
 

@@ -1,3 +1,4 @@
+import ast
 import contextlib
 import io
 from pathlib import Path
@@ -107,9 +108,29 @@ class Protected(unittest.TestCase):
                          "sync-upstream.sh", "claude-max-proxy.service.tmpl")),
                      "vendor/claude-max-api-proxy/package.json", "Makefile", "scripts/envval.sh", "scripts/lib.sh",
                      "scripts/fleet_hints.py", "scripts/fleet_candidate.py", "scripts/fleet_ci.py", "scripts/fleet_roadmap.py",
-                     "scripts/work_push.py", "scripts/fleet-handoff-install.sh", "scripts/git_sign_in.py"):
+                     "scripts/work_push.py", "scripts/fleet-handoff-install.sh", "scripts/git_sign_in.py", "scripts/disk_care.py"):
             self.assertEqual(kit.protected([path]), [path])
             self.assertTrue(path.startswith("evals/") or (REPO / path).exists(), "a renamed file leaves the list without a word")
+
+    def test_what_a_protected_program_imports_is_protected_too(self):
+        router = REPO / "hermes/plugins/model-router"  # fleet_mission.py loads its catalogue by name
+        folders = (REPO / "scripts", REPO / "scripts/lib", REPO / "scripts/claude-max-proxy", router)
+        paths = [path for folder in folders for path in folder.glob("*.py")]
+        self.assertIn('import_module("model_router.specialists")', (REPO / "scripts/fleet_mission.py").read_text())
+        left, seen = [path for path in paths if kit.protected([str(path.relative_to(REPO))])] + [router / "specialists.py"], set()
+        while left:
+            path = left.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            names = set()
+            for node in ast.walk(ast.parse(path.read_text())):
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    names |= {alias.name for alias in node.names} | {getattr(node, "module", None)}
+            left += [other for other in paths if other.stem in names and (path.parent == router) == (other.parent == router)]
+        self.assertGreater(len(seen), 20)
+        seen = sorted(str(path.relative_to(REPO)) for path in seen)
+        self.assertEqual([path for path in seen if not kit.protected([path])], [])
 
 
 if __name__ == "__main__":
