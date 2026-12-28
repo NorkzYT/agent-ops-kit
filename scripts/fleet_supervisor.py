@@ -166,8 +166,34 @@ def start(config, folder, key, task):
     return handle
 
 
+def one_repository(tree, base):
+    """Refuse a checkout in which a worker left a second Git repository. Git can look into it and start a program that its
+    settings name, for example a filter, and SAFE does not stop that. What the project itself has there at its base is no
+    fault: a submodule, into which this does not look either, or a bare repository among its test files."""
+    left = [""]
+    while left:
+        folder = left.pop()
+        with os.scandir(os.path.join(tree, folder)) as rows:
+            rows = {row.name: row for row in rows}
+        if folder:
+            own = any(name.lower() == ".git" for name in rows)
+            bare = "HEAD" in rows and (rows.keys() >= {"objects", "refs"} or "commondir" in rows)
+
+            def known(name):
+                return git(tree, "--literal-pathspecs", "ls-tree", base, "--", name)
+
+            if (own or bare) and known(folder).startswith("160000 "):
+                continue
+            if own or bare and not known(folder + "/HEAD"):
+                raise ValueError(f"A worker left a second Git repository in this checkout: {ascii(folder)[:200]}. "
+                                 "Look at it before you remove it, because Git can start programs that it names")
+        left += [os.path.join(folder, name) for name, row in rows.items()
+                 if name != ".git" and row.is_dir(follow_symlinks=False)]
+
+
 def verify(config, task, *, continuing=False):
     path = Path(task["worktree"])
+    one_repository(path, task["base"])
     repo = Path(config["repo"]).resolve()
     if (path.resolve() == repo or git(path, "branch", "--show-current") != task["branch"]
             or Path(git(path, "rev-parse", "--show-toplevel")).resolve() != path

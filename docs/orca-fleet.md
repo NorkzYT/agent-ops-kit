@@ -822,6 +822,9 @@ check stays in `handoff-check.failed.log`.
 When another release has since changed the same files, Git combines edits in
 different places, and the review and all checks run on the combined change.
 Only the files on disk in the worker's checkout count, not what its commits hold.
+A checkout in which a worker left a second Git repository is refused before Git looks at its files, because that
+repository's settings can name a program and Git would start it outside the sandbox. The reason names the folder. Look
+at it yourself before you remove it. Submodules and bare repositories that the project itself has are no fault.
 Edits that collide, and changes outside the allowed files, are never integrated
 and get the same single correction. To allow exact extra
 files for one task, list them in handoff.json as `"files": {"task-id": ["path"]}`.

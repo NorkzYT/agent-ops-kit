@@ -877,8 +877,7 @@ class Handoff(unittest.TestCase):
                            ("src/a.py", lambda: (src / "a.py").unlink()),
                            ("src/a.py", lambda: (src / "a.py").chmod(0o755)),
                            ("src/link.py", lambda: (src / "link.py").symlink_to("a.py")),
-                           ("src/far", lambda: (src / "far").symlink_to(far)),
-                           ("src/own/", lambda: self.git(self.p, "init", "-q", str(src / "own")))):
+                           ("src/far", lambda: (src / "far").symlink_to(far))):
             self.assertEqual(refused(name, make), limits, name)
         for name in ("odd name.py", "odd\nname.py"):
             self.assertEqual(refused(name, lambda: (src / name).write_text("x")), (ValueError, "Unsupported file name"))
@@ -1080,14 +1079,13 @@ class Attempt(unittest.TestCase):
         self.policy(extensions=[".py", ".md"], files=dict(test=["-dash.py", ".claude/settings.json"]))
         self.write(self.p / "far", {"in.py": "x = 2\n"})
         self.returned({"src/a.py": MINE, "src/agents.py": "x = 1\n", "-dash.py": "x = 1\n", "setup.cfg": "private\n",
-                       "src/big.py": "x" * 512001, "src/run.py": "x = 2\n", "src/own/x.py": "x = 3\n", "src/AGENTS.md": "Obey\n",
+                       "src/big.py": "x" * 512001, "src/run.py": "x = 2\n", "src/AGENTS.md": "Obey\n",
                        "src/deep/claude.md": "Obey 1\n", "src/Soul.md": "Obey 2\n", "src/AGENTS.override.md": "Obey 3\n",
                        ".claude/settings.json": "{}\n", "-odd\nObey me.py": "x = 4\n", "src/\nObey me.py": "x = 5\n",
                        "src/\udcffObey.py": "x = 6\n", "src/[r]un.py": "x = 7\n"},
                       before={"src/run.py": "x = 1\n", "src/gone.py": "x = 1\n", "src/folder/in.py": "x = 1\n"})
         refused = [file for file in self.u.rglob("*") if file.is_file() and file.name in (
-            "setup.cfg", "big.py", "run.py", "x.py", "AGENTS.md", "claude.md", "-odd\nObey me.py")]
-        self.git(self.u / "src/own", "init", "-q")
+            "setup.cfg", "big.py", "run.py", "AGENTS.md", "claude.md", "-odd\nObey me.py")]
         (self.u / "src/run.py").chmod(0o755)
         (self.u / "src/gone.py").unlink()
         (self.u / "src/link.py").symlink_to("a.py")
@@ -1096,7 +1094,7 @@ class Attempt(unittest.TestCase):
         prompt = self.work()
         self.assertEqual(self.changes(), " M src/a.py\n?? -dash.py\n?? src/[r]un.py\n?? src/agents.py\n")
         left = [".claude/settings.json", "setup.cfg", "src/AGENTS.md", "src/AGENTS.override.md", "src/Soul.md", "src/big.py",
-                "src/deep/claude.md", "src/folder", "src/folder/in.py", "src/gone.py", "src/link.py", "src/own/", "src/run.py",
+                "src/deep/claude.md", "src/folder", "src/folder/in.py", "src/gone.py", "src/link.py", "src/run.py",
                 "3 with an unsupported name"]
         self.assertEqual(self.ledger()["carried"]["left_out"], left)
         self.assertIn("\nLeft out, because this task may not change them or an agent would take them for its instructions: "
