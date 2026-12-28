@@ -328,8 +328,8 @@ def ended(code):
 def attend(limit, memory_mb, tasks, *command):
     """Outside, in place of `timeout`: the parent of bwrap, so the sandbox ends with it. The session gets three pipes and no
     file of the caller, because it could read its own log back, or cut it. systemd puts it into a scope of its own, which
-    has the limits, and becomes `limited`. Only systemd-run gets the address of the service manager. A program that wants too
-    much memory is stopped alone (OOMPolicy)."""
+    has the limits, and becomes `limited`. Both get the address of the service manager, and `env -i` takes it away before
+    bwrap starts. A program that wants too much memory is stopped alone (OOMPolicy)."""
     scope = [SYSTEMD_RUN, "--user", "--scope", "--quiet", "--collect", "--expand-environment=no", "--slice=agents.slice",
              f"--unit=fleet-session-{secrets.token_hex(8)}", "--description=Fleet session", f"--property=MemoryMax={memory_mb}M",
              "--property=MemorySwapMax=0", f"--property=TasksMax={tasks}", "--property=OOMPolicy=continue", PYTHON,

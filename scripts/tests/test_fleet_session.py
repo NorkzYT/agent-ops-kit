@@ -1027,6 +1027,45 @@ exit 6
             time.sleep(0.05)
         self.assertFalse(scope.exists())
 
+    def test_before_bwrap_starts_the_launcher_must_live(self):
+        """`limited` in a real scope with small limits, and `sleep` in place of bwrap, which would end with its parent anyway."""
+        env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=f"unix:path=/run/user/{os.getuid()}/bus")
+        name = f"fleet-session-test-{os.getpid()}-"
+
+        def scope(parent, *program):
+            return [SYSTEMD_RUN, "--user", "--scope", "--quiet", "--collect", f"--unit={name}{Path(program[0]).name}{parent}", "--property=MemoryMax=64M",
+                    "--property=MemorySwapMax=0", "--property=TasksMax=32", "/usr/bin/python3", "-I", str(SCRIPTS / "fleet_session.py"),
+                    "limited", "64", "32", parent, *program]
+
+        ran = self.root / "ran"
+        for parent, code in ((str(os.getpid()), 0), ("1", 1)):  # an orphan has another parent than it was told
+            result = subprocess.run(scope(parent, "/usr/bin/touch", str(ran)), env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual((result.returncode, ran.exists()), (code, not code), result.stderr)
+            ran.unlink(missing_ok=True)
+        self.assertIn("The launcher of this session has ended", result.stderr)
+        launcher = subprocess.Popen([sys.executable, "-c", "import os, subprocess, sys\n"
+                                     "subprocess.run([str(os.getpid()) if word == 'PARENT' else word for word in sys.argv[1:]])",
+                                     *scope("PARENT", "/usr/bin/sleep", "60")], env=env)
+        self.addCleanup(subprocess.run, ["systemctl", "--user", "stop", name + "sleepPARENT.scope"], env=env, capture_output=True)
+        self.addCleanup(launcher.wait)
+        self.addCleanup(launcher.kill)
+        children = Path(f"/proc/{launcher.pid}/task/{launcher.pid}/children")
+
+        def wait(done):
+            until = time.monotonic() + 20
+            while not done() and time.monotonic() < until:
+                time.sleep(0.05)
+            self.assertTrue(done())
+
+        def command(pid):
+            with contextlib.suppress(OSError):
+                return Path(f"/proc/{pid}/cmdline").read_text().split("\0")[0]
+
+        wait(lambda: command(children.read_text().strip() or "none") == "/usr/bin/sleep")
+        sleeper = children.read_text().strip()
+        launcher.kill()
+        wait(lambda: command(sleeper) != "/usr/bin/sleep")
+
     def test_a_reviewer_sees_less(self):
         """review-patch itself: no checkout, no tools and no box, and the model as its only way out."""
         box, inside = self.home / ".local/share/agent-ops-kit/box", "/run/agent-ops-kit"
