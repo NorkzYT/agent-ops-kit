@@ -195,18 +195,20 @@ ENV
 }
 
 start_fleet() {
+  have curl || die "curl not found. It asks the new bridge whether it works, so nothing was started"
   systemctl --user daemon-reload
   systemctl --user enable claude-hermes-bridge-fleet.service
   systemctl --user restart claude-hermes-bridge-fleet.service
   local logs="Logs: journalctl --user -u claude-hermes-bridge-fleet.service"
-  for _ in $(seq 60); do  # it asks claude for its version first
+  for _ in $(seq 90); do  # it asks claude for its version first, and waits up to 60 seconds for that
     # The socket that the workers use. Another program could answer on the port.
     if curl -fsS -m 3 --noproxy '*' --unix-socket "$FLEET_SOCKET" http://bridge/health >/dev/null 2>&1; then
       log "fleet bridge started. $logs"; return 0
     fi
     sleep 1
   done
-  die "the fleet bridge does not answer. $logs"
+  die "the fleet bridge does not answer. $logs
+Its unit is still enabled and may still run. To stop it: systemctl --user disable --now claude-hermes-bridge-fleet.service"
 }
 
 start_unit() {

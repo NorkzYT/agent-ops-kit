@@ -36,7 +36,7 @@ class Bridge(unittest.TestCase):
 
     def install(self, mode, extra="", pin=PIN, kit=None, **more):
         (self.kit / ".env").write_text(f"REPOS_DIR={self.root}/repos\nCLAUDE_MAX_PROXY_API_KEY=main-secret\n{pin}{extra}")
-        env = dict(HOME=str(self.root / "home"), PATH=f"{self.root}/bin:/usr/bin:/bin", TMPDIR=str(self.root), **more)
+        env = {"HOME": str(self.root / "home"), "PATH": f"{self.root}/bin:/usr/bin:/bin", "TMPDIR": str(self.root), **more}
         return subprocess.run(["bash", str((kit or self.kit) / "scripts/claude-max-proxy/install.sh"), mode], env=env,
                               capture_output=True, text=True, timeout=120)
 
@@ -90,11 +90,24 @@ class Bridge(unittest.TestCase):
         self.assertIn("fleet bridge started", result.stdout)
         self.assertEqual(self.asked.read_text().splitlines(), [
             f"-fsS -m 3 --noproxy * --unix-socket {self.settings()['CLAUDE_HERMES_BRIDGE_SOCKET']} http://bridge/health"] * 2)
-        script(self.root / "bin/curl", "#!/bin/sh\nexit 7\n")
+        script(self.root / "bin/curl", f"#!/bin/sh\necho >> {self.root}/tries\nexit 7\n")
         result = self.install("--fleet-bridge")
         self.assertEqual(result.returncode, 1)
         self.assertNotIn("started", result.stdout + result.stderr)
         self.assertIn("the fleet bridge does not answer. Logs: journalctl --user -u claude-hermes-bridge-fleet.service", result.stderr)
+        self.assertIn("still enabled and may still run. To stop it: systemctl --user disable --now claude-hermes-bridge-fleet.service",
+                      result.stderr)
+        self.assertEqual(len((self.root / "tries").read_text().splitlines()), 90, "more seconds than claude has for its version")
+
+    def test_without_curl_no_service_is_touched(self):
+        (self.root / "bin/curl").unlink()
+        for path in Path("/usr/bin").iterdir():
+            if path.name not in ("curl", "systemctl", "sleep"):
+                (self.root / "bin" / path.name).symlink_to(path)
+        result = self.install("--fleet-bridge", PATH=str(self.root / "bin"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("curl not found", result.stderr)
+        self.assertFalse(self.calls.exists())
 
     def test_only_the_operators_checkout_will_do(self):
         other = self.root / "other"
