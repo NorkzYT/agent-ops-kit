@@ -28,7 +28,7 @@ def check(folder, revision):
                 git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"), "Wrong repository")
         require(re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", revision)
                 and git(tree, "rev-parse", "HEAD") == revision
-                and not git(tree, "status", "--porcelain"), "Expected clean, pinned integration HEAD")
+                and not git(tree, "status", "--porcelain", "--ignore-submodules=dirty"), "Expected clean, pinned integration HEAD")
         runner = folder / "staging-runner"
         info = runner.lstat()
         require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()

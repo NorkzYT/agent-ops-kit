@@ -419,7 +419,7 @@ def collect(folder, config, policy, tasks):
             patches.append(patch)
         except Unchanged as exc:
             rejected[key] = (False, f"{exc} {claim(folder, key, task)}")
-        except (ValueError, subprocess.CalledProcessError, OSError) as exc:
+        except (ValueError, subprocess.SubprocessError, OSError) as exc:  # also a Git call that took too long
             rejected[key] = (isinstance(exc, Correctable), str(exc)[:600])
     return b"".join(patches), accepted, rejected
 
@@ -537,7 +537,7 @@ def trial(folder, config, policy, rows, base, tree):
         return check_patch(folder, tree, list(rows))
     finally:
         require(git(tree, "write-tree") == expected and git(tree, "rev-parse", "HEAD") == base
-                and not git(tree, "diff", "--name-only"), "Integration changed during tests")
+                and not git(tree, "diff", "--name-only", "--ignore-submodules=dirty"), "Integration changed during tests")
         subprocess.run(["git", "apply", "--index", "--reverse"], cwd=tree, input=patch, check=True)
 
 
@@ -594,7 +594,7 @@ def integrate(folder, config, policy, tasks, base):
         active(folder, config, rows)
         require(git(tree, "write-tree") == expected and git(tree, "rev-parse", "HEAD") == base
                 and git(tree, "branch", "--show-current") == config["base"]
-                and not git(tree, "diff", "--name-only"), "Integration changed during tests")
+                and not git(tree, "diff", "--name-only", "--ignore-submodules=dirty"), "Integration changed during tests")
     except Exception:
         if git(tree, "write-tree") == expected and git(tree, "rev-parse", "HEAD") == base:
             apply("--reverse")

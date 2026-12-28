@@ -10,8 +10,11 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import fleet_handoff
+import fleet_handoff as h
 import fleet_supervisor
+import fleet_team
+import kit_eval
+import test_fleet_handoff
 
 POLICY = dict(prefixes=["src/"], extensions=[".py"])
 
@@ -21,7 +24,8 @@ class Nested(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
-        item = patch.dict(os.environ, HOME=str(self.root), GIT_CONFIG_NOSYSTEM="1")
+        date = "2026-01-01T00:00:00Z"  # so that an armed library has the commit its project names, and Git looks inside
+        item = patch.dict(os.environ, HOME=str(self.root), GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
         item.start()
         self.addCleanup(item.stop)
         self.repo, self.tree, self.fired = self.root / "repo", self.root / "tree", self.root / "fired"
@@ -50,7 +54,7 @@ class Nested(unittest.TestCase):
                          base=self.git(self.tree, "rev-parse", "HEAD"), evidence=f"Exit 0. Inspect test-{'c' * 24}.log")
 
     def snapshot(self):
-        return fleet_handoff.snapshot(dict(repo=str(self.repo), base="main"), "test", self.task, POLICY)[0]
+        return h.snapshot(dict(repo=str(self.repo), base="main"), "test", self.task, POLICY)[0]
 
     def arm(self, path):
         """A repository that starts the canary as soon as Git looks at its files."""
@@ -61,13 +65,14 @@ class Nested(unittest.TestCase):
         (path / "src/a.py").write_text("a = 3\n")
 
     def refused(self, folder):
-        asked = []
-        real = fleet_supervisor.git
-        with patch.object(fleet_supervisor, "git", lambda path, *args: asked.append(args) or real(path, *args)), \
-                self.assertRaises(ValueError) as caught:
+        asked, real = [], subprocess.run
+        with patch.object(subprocess, "run", lambda command, **more: asked.append(command) or real(command, **more)), \
+                self.assertRaises(ValueError) as caught:  # every file of the kit starts Git through this one
             self.snapshot()
         self.assertIn(f"second Git repository in this checkout: {ascii(folder)}", str(caught.exception))
-        self.assertLessEqual({args[1] for args in asked}, {"ls-tree"}, "no Git call that looks at the files came before")
+        looks = {"ls-tree", "config"}  # at a commit and at settings, never at the files of a worker
+        for command in asked:
+            self.assertTrue(looks & set(command), f"this Git call came before the refusal: {command}")
         self.assertFalse(self.fired.exists())
 
     def test_the_canary_fires_when_git_looks_inside(self):
@@ -137,15 +142,43 @@ class Nested(unittest.TestCase):
         new = self.root / "new"
         self.git(self.repo, "worktree", "add", "-qb", "fleet/test-dddddddd", str(new))
         task = dict(self.task, worktree=str(new), branch="fleet/test-dddddddd", review_feedback=dict(previous=str(self.tree), reason="x"))
-        carried, told = fleet_handoff.carry(dict(repo=str(self.repo), base="main"), "test", task, POLICY)
+        carried, told = h.carry(dict(repo=str(self.repo), base="main"), "test", task, POLICY)
         self.assertIsNone(told)
         self.assertIn("second Git repository in this checkout: 'src/lib'", carried["why"])
         self.assertFalse(self.fired.exists())
 
-    def test_a_submodule_and_a_bare_repository_of_the_project_are_no_fault(self):
+    def submodule(self):
         library = self.root / "library"
         self.init(library)
         self.git(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "lib")
+        return library
+
+    def test_an_eval_starts_nothing_that_its_worker_left(self):
+        self.submodule()
+        self.git(self.repo, "config", "-f", ".gitmodules", "submodule.lib.ignore", "none")
+        for name in ("src/old.py", "src/same.py"):
+            (self.repo / name).write_text("x = 1\n")
+        self.commit(self.repo)
+        self.git(self.tree, "checkout", "-q", "--", ".")
+        self.git(self.tree, "merge", "-q", "main")
+        (self.tree / "src/a.py").write_text("a = 2\n")
+        self.commit(self.tree)
+        (self.tree / "src/new.py").write_text("new = 1\n")
+        (self.tree / "src/old.py").unlink()
+        self.assertEqual(kit_eval.changed(self.repo, self.tree), ["src/a.py", "src/new.py", "src/old.py"])
+        self.arm(self.tree / "lib")
+        self.assertEqual(kit_eval.changed(self.repo, self.tree), ["src/a.py", "src/new.py", "src/old.py"])
+        self.assertFalse(self.fired.exists())
+        fleet_supervisor.git(self.tree, "add", "-A")
+        self.assertIn("filter", self.fired.read_text(), "the control: this is how it looked before")
+        self.fired.unlink()
+        self.arm(self.tree / "src/lib")
+        with self.assertRaisesRegex(ValueError, "second Git repository in this checkout: 'src/lib'"):
+            kit_eval.changed(self.repo, self.tree)
+        self.assertFalse(self.fired.exists())
+
+    def test_a_submodule_and_a_bare_repository_of_the_project_are_no_fault(self):
+        library = self.submodule()
         self.git(self.repo, "clone", "-q", "--bare", str(library), str(self.repo / "src/fixture.git"))
         (self.repo / "src/fixture.git/refs/keep").write_text("")  # Git keeps no empty folder
         self.commit(self.repo)
@@ -170,7 +203,29 @@ class Nested(unittest.TestCase):
         self.addCleanup(closed.chmod, 0o700)
         if os.access(closed, os.R_OK):
             self.skipTest("this user can read everything")
-        with self.assertRaisesRegex(OSError, "src/closed"):
+        with self.assertRaisesRegex(ValueError, "cannot be searched .* at 'src/closed': Permission denied"):
+            self.snapshot()
+
+    def test_a_path_that_is_too_long_is_refused(self):
+        folder = os.open(self.tree, os.O_PATH)
+        for _ in range(18):  # 18 * 250 characters. The system takes no path above 4096, but goes there step by step.
+            os.mkdir("x" * 250, dir_fd=folder)
+            folder, above = os.open("x" * 250, os.O_PATH, dir_fd=folder), folder
+            os.close(above)
+        os.close(folder)
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tree)], check=True)
+        with self.assertRaisesRegex(ValueError, "cannot be searched .* at 'x{199}: File name too long"):
+            self.snapshot()
+
+    def test_a_missing_checkout_fails_in_git_as_before(self):
+        shutil.rmtree(self.tree)
+        with self.assertRaisesRegex(subprocess.CalledProcessError, "exit status 128"):
+            self.snapshot()
+
+    def test_the_search_ends_after_its_time(self):
+        self.assertEqual(fleet_supervisor.SEARCH, 15)
+        with patch.object(fleet_supervisor, "SEARCH", 0), self.assertRaisesRegex(
+                ValueError, "cannot be searched .*tree': the search took longer than 0 seconds"):
             self.snapshot()
 
     def test_the_search_is_quick(self):
@@ -182,6 +237,95 @@ class Nested(unittest.TestCase):
         began = time.monotonic()
         fleet_supervisor.one_repository(self.tree, self.task["base"])
         self.assertLess(time.monotonic() - began, 2)
+
+
+class Pass(unittest.TestCase):
+    """A whole pass of the handoff service, in the project of its own tests."""
+    git, script, status, ledger, task = (getattr(test_fleet_handoff.Handoff, name) for name in (
+        "git", "script", "status", "ledger", "task"))
+
+    def setUp(self):
+        test_fleet_handoff.Handoff.setUp(self)
+
+    def test_one_bad_checkout_does_not_end_the_pass_for_other_tasks(self):
+        good, supervisor = self.p / "good", h.fleet.supervisor
+        self.git(self.repo, "worktree", "add", "-b", "fleet/good-dddddddd", str(good))
+        (good / "src/good.py").write_text("good = 1\n")
+        state = h.read(self.p / "state.json")
+        state["tasks"]["good"] = dict(state["tasks"]["test"], branch="fleet/good-dddddddd", worktree=str(good), attempt="d" * 24,
+                                      priority="P1", evidence="Exit 0. Inspect good-" + "d" * 24 + ".log")
+        h.save(self.p / "state.json", state)
+        real_search, real_git = supervisor.one_repository, supervisor.git
+
+        def slow_search(tree, base):
+            with patch.object(supervisor, "SEARCH", 0 if tree == self.u else 15):
+                real_search(tree, base)
+
+        def slow_git(path, *args, **options):
+            if path == self.u:
+                raise subprocess.TimeoutExpired("git", 15)
+            return real_git(path, *args, **options)
+
+        def collected():
+            _, accepted, rejected = h.collect(self.p, h.read(self.p / "config.json"), h.read(self.p / "handoff.json"), state["tasks"])
+            self.assertEqual((list(accepted), list(rejected)), (["good"], ["test"]))
+            return rejected["test"]
+
+        with patch.object(supervisor, "one_repository", slow_search):
+            self.assertRegex(collected()[1], "cannot be searched .*longer than 0 seconds")
+        with patch.object(supervisor, "git", slow_git):
+            self.assertIn("timed out after 15 seconds", collected()[1])
+        closed = self.u / "src/closed"
+        closed.mkdir(mode=0o000)
+        self.addCleanup(lambda: closed.exists() and closed.chmod(0o700))
+        if not os.access(closed, os.R_OK):  # not for a user who can read everything
+            self.assertRegex(collected()[1], "cannot be searched .*'src/closed': Permission denied")
+        closed.chmod(0o700)
+        shutil.rmtree(self.u)
+        self.assertIn("exit status 128", collected()[1])
+        self.script("check-patch", "test -f src/good.py")
+        h.run(self.p)
+        tasks = h.read(self.p / "state.json")["tasks"]
+        self.assertEqual((tasks["test"]["state"], tasks["good"]["state"]), ("blocked", "done"))
+
+    def test_a_merge_starts_nothing_that_a_submodule_names(self):
+        """Tests of a change run in the integration checkout, so they can write the settings of a submodule there."""
+        library, inside, fired = self.p / "library", self.w / "lib", self.p / "fired"
+        shutil.copytree(self.repo / "src", library / "src")
+        for args in (("init", "-q"), ("add", "."), ("-c", "user.name=x", "-c", "user.email=x@example.com", "commit", "-qm", "x")):
+            self.git(library, *args)
+        self.git(self.w, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "lib")
+        self.git(self.w, "config", "-f", ".gitmodules", "submodule.lib.ignore", "none")  # overrules a setting, not an argument
+        self.git(self.w, "add", ".gitmodules")
+        self.git(self.w, "commit", "-qm", "library")
+        base = self.git(self.w, "rev-parse", "HEAD")
+        self.git(self.u, "merge", "-q", "integration/demo")
+        h.save(self.p / "candidate.json", dict(status="verified", revision=base))
+        self.task(base=base)
+        self.git(inside, "config", "filter.own.clean", f"echo filter >> '{fired}'; cat")
+        attributes = Path(self.git(inside, "rev-parse", "--absolute-git-dir"), "info/attributes")
+        attributes.parent.mkdir(exist_ok=True)
+        attributes.write_text("* filter=own\n")
+        (inside / "src/a.py").write_text("a = 3\n")
+        config, policy = h.read(self.p / "config.json"), h.read(self.p / "handoff.json")
+        for name, call in (("candidate", lambda: h.fleet_candidate.check(self.p, base)),
+                           ("baseline", lambda: self.assertEqual(h.fleet.roadmap.baseline(self.p, config), base)),
+                           ("trial", lambda: self.assertIsNone(h.trial(self.p, config, policy, dict(test=self.ledger()), base, self.w))),
+                           ("manager", self.manager), ("whole pass", lambda: h.run(self.p))):
+            with self.subTest(name):
+                call()
+                self.assertFalse(fired.exists())
+        self.assertEqual(self.status(), "done")
+        self.git(self.w, "status", "--porcelain")
+        self.assertIn("filter", fired.read_text(), "the control: without the argument it starts")
+
+    def manager(self):
+        (self.p / "managers").mkdir()
+        h.save(self.p / "managers/team.json", dict(dispatch_verified=True))
+        with patch.object(fleet_team, "check", return_value=dict(wake=True, roadmap=dict(revision=None, eligible=[]))):
+            fleet_team.tick(self.p, "engineering", reserve=True)
+        self.assertIs(h.read(self.p / "review-now.json")["dirty"], False)
+        shutil.rmtree(self.p / "managers")
 
 
 if __name__ == "__main__":

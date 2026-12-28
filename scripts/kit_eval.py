@@ -177,11 +177,12 @@ def fixture(case, work):
 def changed(repo, tree):
     """Files that differ from the start, committed or not."""
     start = git(repo, "rev-parse", "main").decode().strip()
+    fleet.supervisor.one_repository(tree, start)
     with tempfile.TemporaryDirectory() as temp:
         env = dict(GIT_INDEX_FILE=temp + "/index")
-        git(tree, "read-tree", "HEAD", env=env)
-        git(tree, "add", "-A", env=env)
-        found = git(tree, "diff", "--cached", "--no-renames", "--name-only", "-z", start, env=env)
+        git(tree, "read-tree", start, env=env)  # and no `add`, which looks into a submodule with the settings of that one
+        found = git(tree, "ls-files", "-z", "--others", "--exclude-standard", env=env)
+        found += git(tree, "diff", "--no-renames", "--ignore-submodules=dirty", "--name-only", "-z", start, "--", env=env)
     return sorted(set(found.decode(errors="replace").split("\0")) - {""})
 
 
