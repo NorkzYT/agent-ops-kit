@@ -24,12 +24,15 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import ThreadingUnixStreamServer
 
 PORT = int(os.getenv("CLAUDE_HERMES_BRIDGE_PORT") or 3457)
 SOCKET = os.getenv("CLAUDE_HERMES_BRIDGE_SOCKET")  # the workers' bridge has one, because their sandbox has no network
+CLAUDE = os.getenv("CLAUDE_BIN") or "claude"
+VERSION = os.getenv("CLAUDE_BIN_VERSION")  # the one that the operator tried with bridge_check.py
 KEY = os.getenv("CLAUDE_MAX_PROXY_API_KEY", "")
 LIMIT = int(os.getenv("CLAUDE_HERMES_BRIDGE_MAX_TURNS") or 12)
 IDLE = 7200  # seconds a tool may run before its turn is given up
@@ -43,10 +46,58 @@ without_sign_in = runpy.run_path(str(Path(__file__).resolve().parents[1] / "git_
 lock = threading.Lock()
 turns = {}  # MCP path token -> Turn
 calls = {}  # tool call id -> Turn
+tested = set()  # claude programs that have said VERSION
 
 
 def say(text):
     print(f"[claude-hermes-bridge] {text}", flush=True)
+
+
+def own_env():
+    """The environment of the claude program. It must not replace itself with a version that nobody tried."""
+    env = {k: v for k, v in without_sign_in().items()
+           if not k.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_")) and k not in ("CLAUDECODE", "CLAUDE_MAX_PROXY_API_KEY")}
+    env.update(MCP_TOOL_TIMEOUT=str(IDLE * 1000), MAX_MCP_OUTPUT_TOKENS="250000", ENABLE_TOOL_SEARCH="false",
+               DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1",
+               CLAUDE_CODE_DISABLE_ATTACHMENTS="1")  # or it sends any file that a prompt names with @
+    return env
+
+
+def mark(handle):
+    """Another value after each change of an open file, also after one that keeps its size and date."""
+    info = os.fstat(handle)
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@contextmanager
+def tested_claude():
+    """The options with which subprocess starts exactly the version that the operator named, or an OSError. The checked
+    file is open until it has started, so an update in the meantime changes the name but not the program."""
+    if not VERSION:
+        if SOCKET:
+            raise OSError("CLAUDE_BIN_VERSION is empty, and workers get no version that nobody tried. See docs/proxies.md")
+        yield {}
+        return
+    if not os.path.isabs(CLAUDE):
+        raise OSError("CLAUDE_BIN must be a full path, because CLAUDE_BIN_VERSION is set")
+    handle = os.open(CLAUDE, os.O_RDONLY)
+    try:
+        options, now = dict(executable=f"/proc/self/fd/{handle}", pass_fds=[handle]), mark(handle)
+        if now not in tested:
+            try:
+                said = subprocess.run([CLAUDE, "--version"], **options, cwd="/", env=own_env(), stdin=subprocess.DEVNULL,
+                                      capture_output=True, text=True, errors="replace", timeout=60).stdout.split()
+            except subprocess.TimeoutExpired:
+                said = []
+            if said[:1] != [VERSION]:
+                raise OSError(f"{CLAUDE} says {(said or ['nothing'])[0][:40]} and CLAUDE_BIN_VERSION names {VERSION}. "
+                              "Try the new version with make claude-bridge-check first")
+            tested.add(now)
+        yield options
+        if mark(handle)[:-1] != now[:-1]:  # the last one also changes when only the name goes to another file
+            raise OSError(f"{CLAUDE} changed while it was started")
+    finally:
+        os.close(handle)
 
 
 def parts(content):
@@ -134,7 +185,7 @@ class Turn:
         servers = {"hermes": {"type": "http", "url": f"http://127.0.0.1:{PORT}/mcp/{self.token}"}}
         (self.dir / "mcp.json").write_text(json.dumps({"mcpServers": servers if self.tools else {}}))
         (self.dir / "cwd").mkdir()
-        args = [os.getenv("CLAUDE_BIN") or "claude", "-p", "--model", body["model"],
+        args = [CLAUDE, "-p", "--model", body["model"],
                 "--system-prompt-file", str(self.dir / "system.txt"),
                 "--mcp-config", str(self.dir / "mcp.json"), "--strict-mcp-config",
                 "--tools", "", "--allowedTools", PREFIX + "*", "--setting-sources", "",
@@ -142,10 +193,6 @@ class Turn:
                 "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
         if effort in EFFORTS:
             args += ["--effort", EFFORTS[effort]]
-        env = {k: v for k, v in without_sign_in().items()
-               if not k.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_")) and k not in ("CLAUDECODE", "CLAUDE_MAX_PROXY_API_KEY")}
-        env.update(MCP_TOOL_TIMEOUT=str(IDLE * 1000), MAX_MCP_OUTPUT_TOKENS="250000", ENABLE_TOOL_SEARCH="false",
-                   CLAUDE_CODE_DISABLE_ATTACHMENTS="1")  # or it sends any file that a prompt names with @
         with lock:
             if len(turns) >= LIMIT:
                 shutil.rmtree(self.dir, ignore_errors=True)
@@ -154,8 +201,9 @@ class Turn:
         if prompt.startswith("/"):  # or the CLI takes it for a command of its own, asks no model and answers nothing
             prompt = " " + prompt
         try:
-            self.proc = subprocess.Popen(args, cwd=self.dir / "cwd", env=env, stdin=subprocess.PIPE,
-                                         stdout=subprocess.PIPE, stderr=(self.dir / "stderr").open("wb"))
+            with tested_claude() as options:
+                self.proc = subprocess.Popen(args, **options, cwd=self.dir / "cwd", env=own_env(), stdin=subprocess.PIPE,
+                                             stdout=subprocess.PIPE, stderr=(self.dir / "stderr").open("wb"))
             content = [{"type": "image", "source": {"type": "base64", "media_type": mime, "data": data}}
                        for mime, data in images] + [{"type": "text", "text": prompt or "(empty message)"}]
             self.proc.stdin.write(json.dumps(
@@ -476,6 +524,13 @@ def sweep():
 def main():
     os.umask(0o077)
     without_sign_in()  # a fault ends the start here, not each answer later
+    try:
+        with tested_claude():
+            pass
+    except OSError as exc:
+        sys.exit(f"[claude-hermes-bridge] {exc}")
+    if not VERSION:
+        say("warning: this bridge starts any claude version, because CLAUDE_BIN_VERSION is empty. See docs/proxies.md")
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     server.daemon_threads = True
     if SOCKET:  # the same handler, key and limits as the port

@@ -486,6 +486,7 @@ It applies to every program that uses `bwrap`, so try your Flatpak apps once aft
 **Prepare the computer once.** Repeat `fleet-coder` after each kit or Hermes update.
 
 ```bash
+make claude-bridge-check BIN=/full/path/of/claude   # then name it in .env, see proxies.md
 make fleet-bridge-install       # port 3458, a socket for the sandbox, 24 turns; your own chats keep port 3457
 make fleet-coder                # preview
 make fleet-coder APPLY=1

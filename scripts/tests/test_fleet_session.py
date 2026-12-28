@@ -753,8 +753,8 @@ print(ask(b"two"))
         with socket.create_server(("127.0.0.1", 0)) as free:
             port = free.getsockname()[1]
         process = subprocess.Popen([sys.executable, str(bridge.BRIDGE)], cwd=self.bridge, stdout=subprocess.DEVNULL, env=dict(
-            self.env, CLAUDE_BIN=str(self.root / "claude"), CLAUDE_HERMES_BRIDGE_PORT=str(port), TMPDIR=str(self.root),
-            CLAUDE_HERMES_BRIDGE_SOCKET="bridge.sock", CLAUDE_MAX_PROXY_API_KEY=self.session.fleet_key("main-secret")))
+            self.env, CLAUDE_BIN=str(self.root / "claude"), CLAUDE_BIN_VERSION="1.2.3", CLAUDE_HERMES_BRIDGE_PORT=str(port),
+            TMPDIR=str(self.root), CLAUDE_HERMES_BRIDGE_SOCKET="bridge.sock", CLAUDE_MAX_PROXY_API_KEY=self.session.fleet_key("main-secret")))
         self.addCleanup(process.wait)
         self.addCleanup(process.kill)
         until = time.monotonic() + 30

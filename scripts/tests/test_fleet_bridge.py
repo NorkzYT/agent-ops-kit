@@ -12,6 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_fleet_session import SCRIPTS, load, script
 
 
+PIN = "CLAUDE_BIN=/opt/claude/1.2.3/claude\nCLAUDE_BIN_VERSION=1.2.3\n"
+
+
 class Bridge(unittest.TestCase):
     """install.sh from a copied kit with a synthetic .env and a systemctl that only notes its calls."""
 
@@ -27,8 +30,8 @@ class Bridge(unittest.TestCase):
         script(self.root / "bin/systemctl", f'#!/bin/sh\necho "$@" >> {self.calls}\n')
         self.data = self.kit / "data/claude-max-proxy"
 
-    def install(self, mode, extra=""):
-        (self.kit / ".env").write_text(f"REPOS_DIR={self.root}/repos\nCLAUDE_MAX_PROXY_API_KEY=main-secret\n{extra}")
+    def install(self, mode, extra="", pin=PIN):
+        (self.kit / ".env").write_text(f"REPOS_DIR={self.root}/repos\nCLAUDE_MAX_PROXY_API_KEY=main-secret\n{pin}{extra}")
         env = dict(HOME=str(self.root / "home"), PATH=f"{self.root}/bin:/usr/bin:/bin", TMPDIR=str(self.root))
         return subprocess.run(["bash", str(self.kit / "scripts/claude-max-proxy/install.sh"), mode], env=env,
                               capture_output=True, text=True, timeout=120)
@@ -77,6 +80,22 @@ class Bridge(unittest.TestCase):
         self.assertEqual(self.calls.read_text().splitlines(), [
             "--user daemon-reload", "--user enable claude-hermes-bridge-fleet.service",
             "--user restart claude-hermes-bridge-fleet.service"])
+
+    def test_both_bridges_get_the_one_claude_version(self):
+        self.assertEqual(self.install("--render-only").returncode, 0)
+        for name in ("proxy.env", "fleet.env"):
+            self.assertIn("\n" + PIN, (self.data / name).read_text(), name)
+
+    def test_no_claude_version_no_bridge_for_workers(self):
+        for pin in ("", *PIN.splitlines(keepends=True)):
+            with self.subTest(pin):
+                result = self.install("--fleet-bridge", pin=pin)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("CLAUDE_BIN and CLAUDE_BIN_VERSION must name one tested claude", result.stderr)
+                self.assertFalse(self.calls.exists() or any(self.units.iterdir()) or (self.data / "fleet.env").exists())
+        result = self.install("--render-only", pin="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("must name one tested claude", result.stderr + result.stdout)
 
     def test_no_key_no_bridge(self):
         result = self.install("--fleet-bridge", "CLAUDE_MAX_PROXY_API_KEY=\n")

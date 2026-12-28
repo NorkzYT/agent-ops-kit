@@ -70,7 +70,7 @@ endef
 
 .PHONY: help init up down restart pull update ps status logs \
 	    cliproxyapi-logs cliproxyapi-logs-follow router-logs router-logs-follow \
-	    auth-codex auth-claude-proxy claude-proxy-install claude-proxy-update claude-proxy-restart claude-proxy-logs claude-cli-update \
+	    auth-codex auth-claude-proxy claude-proxy-install claude-proxy-update claude-proxy-restart claude-proxy-logs claude-cli-update claude-bridge-check \
 	    models honcho-health doctor route-smoke test-router test-make-ui specialist-route specialist-logs specialist-logs-follow specialist-status specialist-install specialist-enable specialist-disable test-specialists test-specialist-activate \
 	    local-route-status local-models orca-local-install orca-local-ssh hermes-upgrade hermes-upgrade-check hermes-private-update orca-local-specialist-sync orca-local-specialists orca-local-specialist-logs orca-private-recovery-status local-route-readback specialist-classify-probe test-local-route \
 	    windows-vm-network windows-vm-network-status windows-vm-network-off \
@@ -170,6 +170,9 @@ claude-cli-update: ## Update the Claude Code CLI itself (`claude update`); the p
 	@export PATH="$$HOME/.local/bin:$$PATH"; \
 	 command -v claude >/dev/null || { $(UI) fail "claude CLI not found (make claude-proxy-install installs it)"; exit 1; }; \
 	 claude update; claude --version
+
+claude-bridge-check: ## Try one claude program behind the Hermes bridge, with a fake API and no sign-in (BIN=/full/path)
+	@python3 -IB scripts/claude-max-proxy/bridge_check.py "$(BIN)"
 
 models: ## List models exposed by both proxies (distinguishes down from empty)
 	@bash scripts/models.sh

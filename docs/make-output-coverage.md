@@ -6,7 +6,7 @@ coloured today, and which route still owns the rest. Rows are what is on this
 branch; colour work that lives on other, unmerged branches is not counted here
 and stays listed as a gap until it lands.
 
-Basis: the Makefile (204 targets) plus a static read of each producer script
+Basis: the Makefile (205 targets) plus a static read of each producer script
 (stream, use of `scripts/lib.sh` / `scripts/make-ui.py` /
 `scripts/router-log-colour.py`, `scripts/term_style.py`,
 `scripts/lifecycle_term_style.py`, the rule copy embedded in
@@ -483,6 +483,7 @@ that runs.
 | claude-proxy-restart | native | status ✔ (step; verified) | native (systemctl status) | R-3p |
 | claude-proxy-logs | streaming | none | native, `SYSTEMD_COLORS=0` when off | none (native policy, verified) |
 | claude-cli-update | mixed | `fail` when the CLI is missing | native (claude update) | R-3p |
+| claude-bridge-check | human | none | plain | no colour |
 | models | structured + human | none | label ✔ (models.sh: `==` headings bold, reachable/unreachable notes painted; verified by `test_models_route_smoke_colour.py`) | model id lines and copyable `make auth-*` hints protected (verified plain under `COLOR=1`) |
 | cliproxyapi-logs, cliproxyapi-logs-follow | streaming | `fail` on bad LINES | native, `--no-color` when off | none (native policy, verified) |
 

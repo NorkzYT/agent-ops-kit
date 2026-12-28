@@ -1,5 +1,6 @@
 """The Hermes bridge with a fake claude CLI: no network, no subscription use."""
 import http.client
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 import urllib.error
 import urllib.request
 
@@ -18,6 +20,8 @@ BRIDGE = Path(__file__).resolve().parents[1] / "claude-max-proxy/hermes_bridge.p
 FAKE = r'''#!/usr/bin/env python3
 import json, sys, threading, urllib.request
 args = sys.argv[1:]
+if args == ["--version"]:
+    sys.exit(print("1.2.3 (Claude Code)"))
 opt = lambda n: args[args.index(n) + 1]
 def emit(row): print(json.dumps(row), flush=True)
 def ev(**e): emit({"type": "stream_event", "event": e})
@@ -54,7 +58,8 @@ if "TOOLS" in text:
     message(["got " + "+".join(got)], "end_turn")
 else:
     message([json.dumps({"args": args, "system": open(opt("--system-prompt-file")).read(), "prompt": prompt,
-                         "attachments": __import__("os").getenv("CLAUDE_CODE_DISABLE_ATTACHMENTS")})], "end_turn")
+                         "off": [__import__("os").getenv(n) for n in ("CLAUDE_CODE_DISABLE_ATTACHMENTS", "DISABLE_AUTOUPDATER",
+                                                                      "DISABLE_UPDATES")]})], "end_turn")
 emit({"type": "result", "is_error": False})
 '''
 TOOL = {"type": "function", "function": {"name": "skill_view", "description": "x" * 3000,
@@ -72,7 +77,7 @@ class HermesBridge(unittest.TestCase):
             s.bind(("127.0.0.1", 0))
             cls.port = s.getsockname()[1]
         cls.socket = Path(cls.tmp.name) / "own/bridge.sock"
-        cls.env = dict(os.environ, CLAUDE_BIN=str(fake), CLAUDE_HERMES_BRIDGE_PORT=str(cls.port),
+        cls.env = dict(os.environ, CLAUDE_BIN=str(fake), CLAUDE_BIN_VERSION="1.2.3", CLAUDE_HERMES_BRIDGE_PORT=str(cls.port),
                        CLAUDE_HERMES_BRIDGE_SOCKET=str(cls.socket), CLAUDE_MAX_PROXY_API_KEY="k", TMPDIR=cls.tmp.name, HOME=cls.tmp.name)
         cls.start()
 
@@ -158,7 +163,7 @@ class HermesBridge(unittest.TestCase):
     def test_a_prompt_opens_no_file_and_runs_no_command_of_this_computer(self):
         """The CLI reads a file that a prompt names with @, and runs its own / commands. It would do so for every worker."""
         seen = self.echo([{"role": "user", "content": "look at @/etc/hostname"}])
-        self.assertEqual((seen["prompt"], seen["attachments"]), ([{"type": "text", "text": "look at @/etc/hostname"}], "1"))
+        self.assertEqual((seen["prompt"], seen["off"]), ([{"type": "text", "text": "look at @/etc/hostname"}], ["1"] * 3))
         self.assertIn("--disable-slash-commands", seen["args"])
 
     def test_a_message_that_begins_with_a_slash_gets_an_answer(self):
@@ -233,6 +238,184 @@ class HermesBridge(unittest.TestCase):
                     return
             time.sleep(0.1)
         self.fail("a finished turn left files or a process")
+
+
+class OneVersion(unittest.TestCase):
+    """The bridge starts the claude program outside every sandbox, so it takes only the version that the operator tested."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.claude = self.root / "claude"
+        self.install(self.claude)
+
+    def install(self, path, version="1.2.3"):
+        path.write_text(FAKE.replace("1.2.3", version).replace('"args": args', f'"args": args, "version": "{version}"'))
+        path.chmod(0o755)
+        return path
+
+    def env(self, **more):
+        clean = {name: value for name, value in os.environ.items() if not name.startswith("CLAUDE")}
+        return dict(clean, **{"CLAUDE_BIN": str(self.claude), "CLAUDE_BIN_VERSION": "1.2.3", "HOME": str(self.root), "TMPDIR": str(self.root),
+                              "CLAUDE_HERMES_BRIDGE_SOCKET": str(self.root / "own/bridge.sock"), **more})
+
+    def bridge(self, **more):
+        with patch.dict(os.environ, self.env(**more), clear=True):
+            spec = importlib.util.spec_from_file_location("hermes_bridge", BRIDGE)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        return module
+
+    def ask(self, bridge):
+        """The version of the program that answered."""
+        with patch.dict(os.environ, self.env(), clear=True):
+            turn = bridge.Turn(dict(model="opus"), "", "hi", [])
+        self.addCleanup(turn.abort)
+        kind, value, _ = turn.out.get(timeout=30)
+        self.assertEqual(kind, "text", value)
+        return json.loads(value)["version"]
+
+    def refused(self, bridge, says):
+        with self.assertRaisesRegex(OSError, says):
+            self.ask(bridge)
+        self.assertEqual((bridge.turns, list(self.root.glob("claude-hermes-*"))), ({}, []))
+
+    def test_a_bridge_ends_at_its_start_without_the_named_version(self):
+        for more, says in ((dict(CLAUDE_BIN_VERSION="1.2.4"), "says 1.2.3 and CLAUDE_BIN_VERSION names 1.2.4"),
+                           (dict(CLAUDE_BIN_VERSION="1.2"), "says 1.2.3 and CLAUDE_BIN_VERSION names 1.2"),
+                           (dict(CLAUDE_BIN=str(self.root / "gone")), "No such file.*gone"),
+                           (dict(CLAUDE_BIN="claude"), "CLAUDE_BIN must be a full path"),
+                           (dict(CLAUDE_BIN=""), "CLAUDE_BIN must be a full path"),
+                           (dict(CLAUDE_BIN_VERSION=""), "CLAUDE_BIN_VERSION is empty")):
+            with self.subTest(says):
+                result = subprocess.run([sys.executable, str(BRIDGE)], env=self.env(CLAUDE_HERMES_BRIDGE_PORT="1", **more),
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 1)
+                self.assertRegex(result.stderr, r"^\[claude-hermes-bridge\] .*" + says)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_the_owners_own_bridge_starts_without_the_setting_and_says_so(self):
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            port = free.getsockname()[1]
+        process = subprocess.Popen([sys.executable, str(BRIDGE)], stdout=subprocess.PIPE, text=True, env=self.env(
+            CLAUDE_BIN_VERSION="", CLAUDE_HERMES_BRIDGE_SOCKET="", CLAUDE_HERMES_BRIDGE_PORT=str(port)))
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        self.assertIn("any claude version, because CLAUDE_BIN_VERSION is empty", process.stdout.readline())
+        self.assertIn("listening", process.stdout.readline())
+
+    def test_an_update_while_the_bridge_runs_is_refused(self):
+        bridge = self.bridge()
+        self.assertEqual(self.ask(bridge), "1.2.3")
+        os.replace(self.install(self.root / "new", "1.2.4"), self.claude)
+        self.refused(bridge, "says 1.2.4 and CLAUDE_BIN_VERSION names 1.2.3")
+        self.claude.unlink()
+        self.refused(bridge, "No such file")
+        self.install(self.claude)  # the same version again
+        self.assertEqual(self.ask(bridge), "1.2.3")
+        before = self.claude.stat()
+        self.install(self.claude, "1.2.4")  # the same file, size and date
+        os.utime(self.claude, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertEqual((self.claude.stat().st_ino, self.claude.stat().st_size), (before.st_ino, before.st_size))
+        self.refused(bridge, "says 1.2.4")
+
+    def test_an_update_between_the_check_and_the_start_does_not_start(self):
+        bridge = self.bridge()
+        self.assertEqual(self.ask(bridge), "1.2.3")
+        start = subprocess.Popen
+
+        def late(change):
+            def run(*args, **options):
+                change()
+                return start(*args, **options)
+            return patch.object(bridge.subprocess, "Popen", run)
+
+        with late(lambda: os.replace(self.install(self.root / "new", "1.2.4"), self.claude)):
+            self.assertEqual(self.ask(bridge), "1.2.3", "the checked file is the one that starts")
+        os.replace(self.install(self.root / "new"), self.claude)
+        self.assertEqual(self.ask(bridge), "1.2.3")
+        with late(lambda: self.install(self.claude, "1.2.4")):  # written into the checked file itself
+            self.refused(bridge, "changed while it was started")
+
+
+# Asks the API that its environment names and passes each event on, like the real one.
+ASKS = r"""#!/usr/bin/env python3
+import json, os, sys, urllib.request
+args = sys.argv[1:]
+if args == ["--version"]:
+    sys.exit(print("1.2.3 (Claude Code)"))
+opt = lambda name: args[args.index(name) + 1]
+servers = json.load(open(opt("--mcp-config")))["mcpServers"]
+content = json.loads(sys.stdin.readline())["message"]["content"]
+messages, tools = [{"role": "user", "content": content}], []
+def post(url, body):
+    return urllib.request.urlopen(urllib.request.Request(url, json.dumps(body).encode())).read().decode()
+def rpc(method, params):
+    raw = post(servers["hermes"]["url"], {"id": 1, "method": method, "params": params})
+    return json.loads(raw.split("data: ")[-1])["result"]
+if servers:
+    tools = [dict(tool, name="mcp__hermes__" + tool["name"]) for tool in rpc("tools/list", {})["tools"]]
+WRONG
+while True:
+    call = None
+    for line in post(os.environ["ANTHROPIC_BASE_URL"] + "/v1/messages", {"messages": messages, "tools": tools}).splitlines():
+        if line.startswith("data: "):
+            event = json.loads(line[6:])
+            print(json.dumps({"type": "stream_event", "event": event}), flush=True)
+            if event["type"] == "content_block_start" and event["content_block"]["type"] == "tool_use":
+                call = event["content_block"]["id"]
+    if not call:
+        break
+    messages.append({"role": "user", "content": rpc("tools/call", {"_meta": {"claudecode/toolUseId": call}})["content"]})
+print(json.dumps({"type": "result", "is_error": False}))
+"""
+
+
+class CheckByHand(unittest.TestCase):
+    """bridge_check.py with programs that do one thing wrong each. No real claude, and nothing leaves this computer."""
+
+    def check(self, wrong="", program=ASKS):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        claude = Path(temp.name) / "program"
+        claude.write_text(program.replace("WRONG", wrong))
+        claude.chmod(0o700)
+        result = subprocess.run([sys.executable, "-IB", str(BRIDGE.with_name("bridge_check.py")), str(claude)], capture_output=True,
+                                text=True, timeout=120, env=dict(os.environ, TMPDIR=temp.name, CLAUDE_CODE_OAUTH_TOKEN="not-for-a-check"))
+        self.assertEqual(list(Path(temp.name).iterdir()), [claude], "the throwaway home is gone")
+        self.said = result.stdout
+        failed = [line[6:].split(":")[0] for line in result.stdout.splitlines() if line.startswith("FAIL")]
+        self.assertEqual((result.returncode, "CLAUDE_BIN_VERSION=" in result.stdout), (1, False) if failed else (0, True), result.stderr)
+        self.assertTrue(failed or f"CLAUDE_BIN={claude}\nCLAUDE_BIN_VERSION=1.2.3\n" in result.stdout)
+        return failed
+
+    def test_a_program_that_only_asks_the_model_is_fine(self):
+        self.assertEqual(self.check('assert "CLAUDE_CODE_OAUTH_TOKEN" not in os.environ and os.environ["DISABLE_UPDATES"] == "1"'), [])
+
+    def test_a_program_that_reads_a_named_file_fails(self):
+        self.assertEqual(self.check("""for word in content[-1]["text"].split():
+    if word[0] == "@" and os.path.isfile(word[1:]) and word.endswith(".txt"):
+        content.append({"type": "text", "text": open(word[1:]).read()})"""), ["@file", "@file, relative"])
+
+    def test_a_program_with_a_tool_of_its_own_fails(self):
+        failed = self.check('tools.append({"name": "Bash"})')
+        self.assertTrue({"plain text", "a tool call"} <= set(failed), failed)
+        self.assertIn("FAIL  plain text: it offers tools: [{'name': 'Bash'}]", self.said)
+
+    def test_a_program_that_takes_a_prompt_for_a_command_fails(self):
+        self.assertEqual(self.check("""if content[-1]["text"].startswith("!"):
+    sys.exit(print(json.dumps({"type": "result", "is_error": False})))"""), ["!command"])
+
+    def test_a_program_that_asks_another_address_fails(self):
+        self.assertEqual(self.check("""try:
+    urllib.request.urlopen("http://example.invalid/")
+except OSError:
+    pass"""), ["no address but the API's"])
+
+    def test_a_program_that_does_not_start_fails(self):
+        self.assertEqual(self.check(program="#!/bin/sh\nexit 3\n")[0], "version ")
 
 
 if __name__ == "__main__":
