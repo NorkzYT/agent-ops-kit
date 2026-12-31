@@ -220,6 +220,11 @@ def assignment(folder, key, task, patch):
     return payload, hashlib.sha256(payload).hexdigest()
 
 
+def reviewed(folder, digest):
+    """The exact text a reviewer read. Its suffix keeps it apart from the receipts, and out of the pushed notes."""
+    return folder / "reviews" / (digest + ".payload")
+
+
 def review(folder, key, task, patch):
     payload, digest = assignment(folder, key, task, patch)
     receipt = folder / "reviews" / (digest + ".json")
@@ -235,6 +240,7 @@ def review(folder, key, task, patch):
         save(receipt, dict(answer, digest=digest, at=int(time.time())))
     result = read(receipt)
     require(result["digest"] == digest, "Review mismatch")
+    fleet.store(reviewed(folder, digest), payload)  # for the sign-off, which must not start Git
     return digest, result
 
 

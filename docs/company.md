@@ -110,6 +110,9 @@ The secret scan is the one of [work-push](work-push.md#set-up), so this needs gi
 as `sha256:<value>` if the scan takes it for a key.
 All three see the task, the diff, the reason of the independent review, this note and the end of the worker's own
 report. Both count as claims and not as proof.
+They read the exact text that the merge service saved with its review. The sign-off starts no Git, because a worker's
+repository can name programs in its settings. The merge service compares the worktree with that text again before it
+merges. After a kit update, a held change waits until the running service has saved its text.
 Your page then lists only the changes sent to you. Each outcome is in
 `managers/COMPANY.md` and on the board. You can still approve any held change yourself.
 Repeat `make company PROJECT=sample` once, so the managers get the current rules.
