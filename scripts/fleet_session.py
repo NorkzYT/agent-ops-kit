@@ -9,7 +9,6 @@ the caller's files outside, `limited` goes on only within the memory and process
 the model to the socket of the workers' bridge, and `probe` looks for a hole before each session.
 """
 import contextlib
-import ctypes
 import hashlib
 import json
 import os
@@ -379,6 +378,7 @@ def attend(limit, memory_mb, tasks, *command):
 
 def limited(memory_mb, tasks, parent, *program):
     """Outside, in the scope that systemd made for this process: become the sandbox if the kernel holds the limits."""
+    import ctypes  # only here: with libffi 3.5 it keeps a file open, and `relay` has to stay without one
     group = Path("/sys/fs/cgroup" + Path("/proc/self/cgroup").read_text().strip().removeprefix("0::"))
     found = [(group / name).read_text().strip() for name in ("memory.max", "memory.swap.max", "pids.max")]
     if found != [str(int(memory_mb) * 1024 * 1024), "0", tasks]:
