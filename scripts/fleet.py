@@ -139,8 +139,9 @@ def save(path, state):
 
 
 def store(path, data):
-    """Replace a file with exactly these bytes at once. Only the owner can read it."""
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+    """Replace a file with exactly these bytes at once. Only the owner can read it. The dot keeps an unfinished file
+    out of the pushed notes."""
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".", delete=False) as f:
         f.write(data)
         f.flush()
         os.fsync(f.fileno())

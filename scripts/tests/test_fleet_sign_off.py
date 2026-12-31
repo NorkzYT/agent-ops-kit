@@ -547,6 +547,15 @@ class SignOff(unittest.TestCase):
         self.assertEqual((path.stat().st_mode & 0o777, path.parent.stat().st_mode & 0o777), (0o600, 0o700))
         self.assertNotIn(path.suffix, h.work.FOLDER_FILES)  # neither a receipt nor a note that work-push copies
 
+    def test_a_save_that_stops_halfway_leaves_nothing_for_the_pushed_notes(self):
+        folder, copy = self.p / "halfway", self.p / "halfway-copy"
+        folder.mkdir()
+        with patch.object(h.fleet.os, "replace", side_effect=OSError), self.assertRaises(OSError):
+            h.fleet.store(folder / "text.payload", b"diff")
+        self.assertEqual([path.read_bytes() for path in folder.iterdir()], [b"diff"])  # the temporary file stays
+        h.work.copy_folder(folder, copy)
+        self.assertFalse(copy.exists())
+
     def test_a_change_without_its_saved_text_waits_for_the_merge_service(self):
         self.saved().unlink()  # as after an update of the kit: reviewed and held, but not saved yet
         self.assertIs(h.read(self.saved().with_suffix(".json"))["accept"], True)
