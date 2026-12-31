@@ -135,8 +135,13 @@ def launch(config, key, task):
 
 
 def save(path, state):
-    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as f:
-        json.dump(state, f, sort_keys=True)
+    store(path, json.dumps(state, sort_keys=True).encode())
+
+
+def store(path, data):
+    """Replace a file with exactly these bytes at once. Only the owner can read it."""
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        f.write(data)
         f.flush()
         os.fsync(f.fileno())
     os.replace(f.name, path)
