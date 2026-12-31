@@ -7,7 +7,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_fleet_session import BWRAP, FAKE_BWRAP, Home, SCRIPTS, script
+from test_fleet_session import Home, SCRIPTS, script
 
 sys.path.insert(0, str(SCRIPTS))
 import fleet_review
@@ -48,9 +48,7 @@ class Reviewer(Home):
     def setUp(self):
         super().setUp()
         self.build("--apply")
-        bwrap = self.root / "bin/bwrap"
-        script(bwrap, FAKE_BWRAP)
-        self.replace(self.coder / "fleet_session.py", f'BWRAP = "{BWRAP}"', f'BWRAP = "{bwrap}"')
+        self.stand_ins(self.root / "bin/bwrap")
         script(self.venv / "bin/python3", HERMES.replace("FOLDER", str(self.root)))
         shutil.copy(SCRIPTS / "fleet_review.py", self.project / "review-patch")
 

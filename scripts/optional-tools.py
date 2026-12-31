@@ -200,7 +200,8 @@ def main(action):
             return
         if project == Path.home() or project == Path("/"):
             raise SystemExit("Choose a specific project")
-        automated_env = runpy.run_path(str(Path(__file__).with_name("honcho_env.py")))["automated_env"]
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from honcho_env import automated_env
         # Single-query mode sends slash commands literally. Request the skill explicitly.
         subprocess.run(["hermes", "chat", "--oneshot", "-q",
                         "Load the understand skill and run its incremental analysis of the current "

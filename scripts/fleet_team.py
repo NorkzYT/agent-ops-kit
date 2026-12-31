@@ -147,7 +147,7 @@ def tick(folder, role, reserve=False):
     tree = spec["worktree"]
     receipt = dict(at=int(time.time()), worktree=tree, branch=spec["branch"],
                    head=supervisor.git(tree, "rev-parse", "HEAD"),
-                   dirty=bool(supervisor.git(tree, "status", "--porcelain")),
+                   dirty=bool(supervisor.git(tree, "status", "--porcelain", "--ignore-submodules=dirty")),
                    roadmap=report, dispatched=[])
     for name in ("candidate", "published"):
         path = folder / (name + ".json")

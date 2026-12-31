@@ -68,6 +68,30 @@ on port 3458 with its own key and 24 turns (`CLAUDE_FLEET_BRIDGE_*` in `.env`,
 The sandbox of the workers has no network, so this copy also listens on a socket in
 `~/.local/share/agent-ops-kit/fleet-bridge/`, with the same key.
 
+**Name one claude version.** The bridge starts `claude` outside every sandbox, so a new
+version must be tried first. Copy the program to a folder of its own, because the
+updater of Claude Code later deletes old versions. Then try the copy:
+
+```bash
+version="$(claude --version | cut -d' ' -f1)"
+bin="$HOME/.local/share/agent-ops-kit/claude/$version/claude"
+install -D -m 500 "$(readlink -f "$(command -v claude)")" "$bin"
+make claude-bridge-check BIN="$bin"    # a fake API and an empty home: no sign-in, no cost
+```
+
+The program must be a native one (ELF), like the installed Claude Code. The check and the
+workers' bridge refuse a script, because it could start another `claude` that nobody tried.
+
+If each line says `ok`, put the two lines it prints, `CLAUDE_BIN` and
+`CLAUDE_BIN_VERSION`, into `.env` and install both bridges again. The bridge checks the
+version at its start and again before each turn if the file changed. It starts exactly
+the file it checked, and that program does not update itself. If the file changes during
+the start, the new program is ended at once. Another or a missing
+version is refused, and the answer and the log say why.
+
+Without the two settings the workers' bridge does not start. Your own bridge still takes
+any version and says so in its log. `make claude-cli-update` does not change the copy.
+
 ```bash
 make claude-proxy-install    # node 24+ check, claude CLI, build, systemd unit, start
 make auth-claude-proxy       # login URL -> sk-ant-oat01-... token, stored in .env, service restarted

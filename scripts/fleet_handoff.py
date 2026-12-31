@@ -20,6 +20,7 @@ import fleet_ci
 import fleet_hints
 from fleet import require, save, slug
 from fleet_supervisor import SAFE, git, locked, verify
+from git_sign_in import without_sign_in
 import work_push as work
 
 
@@ -37,6 +38,7 @@ SIZE, LISTED = 512000, 2000000  # bytes of a file, and of a file that the operat
 CHECKS_FAILED = "Operator checks failed: "  # starts the reason when check-patch refused a change
 # A session loads these by itself, as its instructions or settings.
 LOADED = re.compile(r"(.*/)?(\.claude/.*|(agents|claude|hermes|soul)(\.\w+)?\.md)", re.I)
+SLOW = 3  # passes in a row in which a checkout took too long, and then its task is blocked
 PARTLY = dict(why="The earlier change may be here only in part")
 
 
@@ -234,7 +236,8 @@ def review(folder, key, task, patch):
         require(reviewer.is_file() and not reviewer.is_symlink() and reviewer.stat().st_uid == os.getuid()
                 and reviewer.stat().st_mode & 0o777 == 0o700, "Check review adapter")
         # 600 seconds for the review itself, and the rest for its optional second route.
-        answer = json.loads(subprocess.check_output([reviewer], input=payload, timeout=780, cwd=folder))
+        answer = json.loads(subprocess.check_output([reviewer], input=payload, timeout=780, cwd=folder,
+                                                    env=without_sign_in()))
         require(type(answer.get("accept")) is bool and isinstance(answer.get("reason"), str)
                 and answer["reason"].strip(), "Invalid review")
         save(receipt, dict(answer, digest=digest, at=int(time.time())))
@@ -423,9 +426,27 @@ def collect(folder, config, policy, tasks):
             patches.append(patch)
         except Unchanged as exc:
             rejected[key] = (False, f"{exc} {claim(folder, key, task)}")
-        except (ValueError, subprocess.CalledProcessError, OSError) as exc:
-            rejected[key] = (isinstance(exc, Correctable), str(exc)[:600])
+        except (ValueError, subprocess.SubprocessError, OSError) as exc:
+            slow = isinstance(exc, subprocess.TimeoutExpired) or isinstance(exc.__cause__, TimeoutError)
+            rejected[key] = (None if slow else isinstance(exc, Correctable), str(exc)[:600])  # None: see put_off()
     return b"".join(patches), accepted, rejected
+
+
+def put_off(state, tasks, rejected):
+    """A search or a Git call that took too long can be the load of one moment. So the task stays for the next pass, and is
+    refused in the third one in a row. Return whether the ledger changed."""
+    changed = False
+    for key, task in tasks.items():
+        repairable, reason = rejected.get(key, (False, ""))
+        count = task.get("slow", 0) + 1 if repairable is None else 0
+        if count == SLOW:
+            rejected[key], count = (False, f"Too slow in {SLOW} passes in a row. {reason}"), 0
+        elif count:
+            del rejected[key]
+        for row in (task, state["tasks"][key]):  # this pass goes on to compare the two
+            changed |= row.pop("slow", 0) != count
+            row.update(dict(slow=count) if count else {})
+    return changed
 
 
 def active(folder, config, tasks):
@@ -523,7 +544,7 @@ def check_patch(folder, tree, keys):
     log = folder / "handoff-check.log"
     with log.open("wb") as output:
         result = subprocess.run([folder / "check-patch"], cwd=tree, timeout=CHECKS, stdout=output,
-                                stderr=subprocess.STDOUT, input=json.dumps(keys).encode())
+                                stderr=subprocess.STDOUT, input=json.dumps(keys).encode(), env=without_sign_in())
     if result.returncode == 0:
         return None
     shutil.copy(log, folder / "handoff-check.failed.log")  # the next check starts a new log
@@ -541,7 +562,7 @@ def trial(folder, config, policy, rows, base, tree):
         return check_patch(folder, tree, list(rows))
     finally:
         require(git(tree, "write-tree") == expected and git(tree, "rev-parse", "HEAD") == base
-                and not git(tree, "diff", "--name-only"), "Integration changed during tests")
+                and not git(tree, "diff", "--name-only", "--ignore-submodules=dirty"), "Integration changed during tests")
         subprocess.run(["git", "apply", "--index", "--reverse"], cwd=tree, input=patch, check=True)
 
 
@@ -571,9 +592,10 @@ def integrate(folder, config, policy, tasks, base):
     patch, accepted, rejected = collect(folder, config, policy, tasks)
     with locked(folder) as state:
         active(folder, config, tasks)
+        changed = put_off(state, tasks, rejected)
         for key, (repairable, reason) in rejected.items():
             reject(state, key, policy, repairable, reason)
-        if rejected:
+        if rejected or changed:
             save(folder / "state.json", state)
     if not accepted:
         return
@@ -598,7 +620,7 @@ def integrate(folder, config, policy, tasks, base):
         active(folder, config, rows)
         require(git(tree, "write-tree") == expected and git(tree, "rev-parse", "HEAD") == base
                 and git(tree, "branch", "--show-current") == config["base"]
-                and not git(tree, "diff", "--name-only"), "Integration changed during tests")
+                and not git(tree, "diff", "--name-only", "--ignore-submodules=dirty"), "Integration changed during tests")
     except Exception:
         if git(tree, "write-tree") == expected and git(tree, "rev-parse", "HEAD") == base:
             apply("--reverse")

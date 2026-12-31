@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from itertools import takewhile
 
 
 def number(config, key, default, maximum):
@@ -166,8 +167,50 @@ def start(config, folder, key, task):
     return handle
 
 
+SEARCH = 15  # seconds, because the ledger can be locked meanwhile
+
+
+class SecondRepository(ValueError):
+    """A worker left one in its checkout."""
+
+
+def one_repository(tree, base):
+    """Refuse a checkout in which a worker left a second Git repository. Git can look into it and start a program that its
+    settings name, for example a filter, and SAFE does not stop that. What the project itself has there at its base is no
+    fault: a submodule, into which this does not look either, or a bare repository among its test files."""
+    if not os.path.isdir(tree):
+        return  # nothing to look into. The first Git call after this names a missing checkout.
+    left, until = [""], time.monotonic() + SEARCH
+    while left:
+        folder = left.pop()
+        try:
+            with os.scandir(os.path.join(tree, folder)) as rows:
+                rows = {row.name: row for row in takewhile(lambda _: time.monotonic() < until, rows)}
+            if time.monotonic() >= until:
+                raise TimeoutError(f"the search took longer than {SEARCH} seconds")
+            deeper = [os.path.join(folder, name) for name, row in rows.items()
+                      if name != ".git" and row.is_dir(follow_symlinks=False)]
+        except OSError as exc:
+            raise ValueError("This checkout cannot be searched for a second Git repository. It stopped at "
+                             f"{ascii(folder or str(tree))[:200]}: {exc.strerror or exc}") from exc
+        if folder:
+            own = any(name.lower() == ".git" for name in rows)
+            bare = "HEAD" in rows and (rows.keys() >= {"objects", "refs"} or "commondir" in rows)
+
+            def known(name):
+                return git(tree, "--literal-pathspecs", "ls-tree", base, "--", name)
+
+            if (own or bare) and known(folder).startswith("160000 "):
+                continue
+            if own or bare and not known(folder + "/HEAD"):
+                raise SecondRepository(f"A worker left a second Git repository in this checkout: {ascii(folder)[:200]}. "
+                                       "Look at it before you remove it, because Git can start programs that it names")
+        left += deeper
+
+
 def verify(config, task, *, continuing=False):
     path = Path(task["worktree"])
+    one_repository(path, task["base"])
     repo = Path(config["repo"]).resolve()
     if (path.resolve() == repo or git(path, "branch", "--show-current") != task["branch"]
             or Path(git(path, "rev-parse", "--show-toplevel")).resolve() != path

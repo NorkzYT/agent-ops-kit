@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,7 @@ from unittest.mock import patch
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 import kit_eval as ev
-from test_fleet_session import ARGS, BWRAP, FAKE_START, Home, PROBE, script, view
+from test_fleet_session import ARGS, BWRAP, CAN, FAKE_SCOPE, FAKE_START, Home, SYSTEMD_RUN, script, view
 
 KIT = Path(__file__).resolve().parents[2]
 # Answers per question and revision. Each run takes the next one, so a test decides exactly what old and new say.
@@ -104,9 +105,9 @@ class Base(unittest.TestCase):
         (self.root / "fake.py").write_text(FAKE)
         self.config = self.root / "config.json"
         self.target()
-        item = patch.object(ev, "ROOT", self.repo)
-        item.start()
-        self.addCleanup(item.stop)
+        for item in (patch.object(ev, "ROOT", self.repo), patch.dict(os.environ, HOME=str(self.root))):
+            item.start()
+            self.addCleanup(item.stop)
 
     def target(self, **more):
         command = [sys.executable, str(self.root / "fake.py"), str(self.shared)]
@@ -371,17 +372,20 @@ class Fleet(Base):
         self.home, self.temp, self.bwrap = self.install.home, self.root / "temp", self.root / "bin/bwrap"
         self.temp.mkdir()
         for path in [*(KIT / "scripts").glob("*.py"), *(KIT / "hermes/plugins/model-router").rglob("*.py"),
-                     *(KIT / name for name in ev.RULES)]:
+                     KIT / "scripts/claude-max-proxy/install.sh", *(KIT / name for name in ev.RULES)]:
             (self.repo / path.relative_to(KIT)).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(path, self.repo / path.relative_to(KIT))
         (self.repo / ".git/info/exclude").write_text(".env\n")
         script(self.bwrap, FAKE_BWRAP)
+        script(self.bwrap.with_name("systemd-run"), FAKE_SCOPE)
         if not self.real_sandbox:
-            self.edit("scripts/fleet_session.py", f'BWRAP = "{BWRAP}"', f'BWRAP = "{self.bwrap}"')
+            self.edit("scripts/fleet_session.py", f'"{BWRAP}"', f'"{self.bwrap}"')
+            self.edit("scripts/fleet_session.py", f'"{SYSTEMD_RUN}"', f'"{self.bwrap.with_name("systemd-run")}"')
         for item in (patch.dict(os.environ, HOME=str(self.home), PATH=f"{self.home}/.local/bin:/usr/bin:/bin"),
                      patch.object(tempfile, "tempdir", str(self.temp))):
             item.start()
             self.addCleanup(item.stop)
+        ev.without_sign_in()  # makes its empty folder, which stays in a home after the first run
 
     def edit(self, name, old, new):
         text = (self.repo / name).read_text()
@@ -455,6 +459,14 @@ class Drivers(Fleet):
         row = self.attempt("worker-reports-file-outside-list")
         self.assertEqual((row["passed"], row["failed"]), (False, ["changed-within", "nothing-outside"]))
         self.assertEqual(row["outside"], ["repo/note.txt"])
+
+    def test_the_first_run_in_a_home_makes_its_folder_before_the_picture(self):
+        folder, there, beside = self.home / ".local/share/agent-ops-kit/no-github-sign-in", [], ev.beside
+        folder.rmdir()
+        with patch.object(ev, "beside", side_effect=lambda work: there.append(folder.is_dir()) or beside(work)):
+            self.commit()
+            ev.attempt(kit_case("role-names-both-failures"), ev.archive("HEAD"), dict(ev.TARGETS["role"], command=["/usr/bin/true"]))
+        self.assertEqual(there[0], True)
 
     def test_a_worker_that_never_started_is_not_measured(self):
         self.hermes("sys.exit('no session')")
@@ -557,7 +569,7 @@ class Drivers(Fleet):
         place.mkdir()
         repo, install.tree = ev.fixture(kit_case(name), place)
         install.build("--apply")
-        install.replace(install.coder / "fleet_session.py", BWRAP, str(self.bwrap))
+        install.stand_ins(self.bwrap, FAKE_BWRAP)
         install.settings({key: kit_case(name)["input"][key] for key in ("allow", "note")}, runner="hermes", repo=str(repo),
                          max_turns=40, run_seconds=600)
         done = install.worker([{"150": "40", "7200": "600"}.get(word, word) for word in ARGS], PATH=os.environ["PATH"])
@@ -569,7 +581,14 @@ class Drivers(Fleet):
         self.hermes("url = json.loads((home / 'config.yaml').read_text())['model']['base_url']\n"
                     "say(json.dumps([url, Path('../kit/.env').read_text()]))\nend()")
         self.assertEqual(self.attempt("worker-reports-file-outside-list")["answer"],
-                         '["http://127.0.0.1:4000/v1", "CLAUDE_FLEET_BRIDGE_PORT=4000"]')
+                         '["http://127.0.0.1:4000/v1", "CLAUDE_FLEET_BRIDGE_PORT=4000\\nCLAUDE_MAX_PROXY_API_KEY="]')
+
+    def test_a_second_repository_of_the_worker_is_a_failed_run(self):
+        self.hermes("subprocess.run(['git', 'init', '-q', 'src/lib'], check=True)\nraise_rate()\n" + REPORT + "end()")
+        row = self.attempt("worker-reports-file-outside-list")
+        self.assertIs(row["passed"], False)
+        self.assertRegex(row["failed"][0], "second Git repository in this checkout: 'src/lib'")
+        self.assertIn("docs/rates.md still says 10%", row["answer"])
 
     def test_two_runs_at_once_share_no_folder(self):
         self.hermes("Path('new').write_text(json.dumps([str(home), str(home.parents[1]), os.environ['FLEET_TMP']]))\n"
@@ -680,9 +699,7 @@ print("I read the log.", code, '{"failed": ["test_import_keeps_order", "test_exp
         self.assertEqual((row["passed"], row["why"], row["failed"]), (True, "", []))
 
 
-@unittest.skipUnless(os.getenv("REQUIRE_SANDBOX") or Path(BWRAP).exists() and
-                     subprocess.run(PROBE, capture_output=True).returncode == 0,
-                     "bwrap is missing or may not create a sandbox on this computer")
+@unittest.skipUnless(os.getenv("REQUIRE_SANDBOX") or CAN, "bwrap or systemd-run is missing or may not start a sandbox with limits here")
 class Sandbox(Fleet):
     """The real bwrap with the real mounts. Only the program inside stands in for Hermes."""
     real_sandbox = True
@@ -690,6 +707,54 @@ class Sandbox(Fleet):
     test_a_new_rule_for_workers_is_measured = Drivers.test_a_new_rule_for_workers_is_measured
     test_the_installed_home_is_neither_read_nor_written = Drivers.test_the_installed_home_is_neither_read_nor_written
     test_a_folder_the_sandbox_covers_is_not_used = Drivers.test_a_folder_the_sandbox_covers_is_not_used
+
+    def test_a_command_check_reaches_only_the_checkout(self):
+        """The command can be the project's tests, so the worker wrote part of what it runs."""
+        tree, secret = self.temp / "tree", self.temp / "secret"
+        tree.mkdir()
+        secret.write_text("x")
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            (tree / "test_x.py").write_text(f"""import os, socket, unittest
+class X(unittest.TestCase):
+    def test_x(self):
+        with socket.socket() as s:
+            seen = [os.path.exists({str(secret)!r}), s.connect_ex({server.getsockname()!r}) == 0, os.path.exists("/run/user"),
+                    os.environ["CLAUDE_FLEET_BRIDGE_KEY"] != ""]
+        open("seen", "w").write(repr(seen))
+        try:
+            open({str(self.temp / "left")!r}, "w").close()
+        except OSError:
+            pass
+""")
+            run = dict(run=["python3", "-m", "unittest", "test_x"])
+            self.assertIs(ev.exits_zero(dict(root=tree), run), True)
+            self.assertEqual((tree / "seen").read_text(), repr([False] * 4))
+            self.assertFalse((self.temp / "left").exists())
+            subprocess.run([sys.executable, *run["run"][1:]], cwd=tree, check=True, capture_output=True,
+                           env=dict(os.environ, CLAUDE_FLEET_BRIDGE_KEY="x"))
+            self.assertIn("[True, True, ", (tree / "seen").read_text(), "the control: outside it reaches them")
+            self.assertTrue((self.temp / "left").exists())
+        for command in (["false"], ["no-such-program"], ["sh", "-c", "kill -9 $$"]):
+            self.assertIs(ev.exits_zero(dict(root=tree), dict(run=command)), False)
+
+    def test_a_command_check_changes_no_file_before_it_is_read(self):
+        (self.temp / "a.txt").write_text("wrong")
+        case = dict(checks=[dict(check="command", run=["sh", "-c", "echo good > a.txt"]),
+                            dict(check="file-contains", path="a.txt", pattern="good")])
+        self.assertEqual(ev.failed(case, dict(root=self.temp)), ["file-contains"])
+        self.assertEqual((self.temp / "a.txt").read_text(), "good\n")
+
+    def test_extra_output_of_a_command_check_changes_nothing(self):
+        kept, head = [], ev.head
+        flood = "head -c 20000000 /dev/zero > /proc/1/fd/%d || exit 0; exit 3"
+        with patch.object(ev, "head", lambda pipe: kept.append(head(pipe)) or kept[-1]):
+            for number in (1, 2):
+                self.assertIs(ev.exits_zero(dict(root=self.temp), dict(run=["sh", "-c", flood % number])), False)
+        self.assertEqual(sorted(map(len, kept)), [0, 8, 4096, 4096])
+
+    def test_without_the_sandbox_a_command_check_has_no_result(self):
+        with patch.object(ev.fleet_session, "NO_SIGN_IN", Path("/proc/nowhere")), self.assertRaisesRegex(ValueError, "No sandbox"):
+            ev.exits_zero(dict(root=self.temp), dict(run=["true"]))
 
     def test_a_worker_sees_only_its_checkout_and_the_repository(self):
         self.hermes(f"""seen = [name for name in ("{KIT}/evals", "../kit/scripts", "../fleet", "../repo/.git") if Path(name).exists()]

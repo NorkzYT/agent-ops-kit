@@ -486,6 +486,7 @@ It applies to every program that uses `bwrap`, so try your Flatpak apps once aft
 **Prepare the computer once.** Repeat `fleet-coder` after each kit or Hermes update.
 
 ```bash
+make claude-bridge-check BIN=/full/path/of/claude   # then name it in .env, see proxies.md
 make fleet-bridge-install       # port 3458, a socket for the sandbox, 24 turns; your own chats keep port 3457
 make fleet-coder                # preview
 make fleet-coder APPLY=1
@@ -501,6 +502,9 @@ install -m 700 scripts/fleet_opus.py "$folder/opus-worker"
 ```json
 {"runner": "hermes", "cache_folders": ["/home/me/.cache/go-build"]}
 ```
+
+Copy the launcher again after each kit update that changes it. An older copy leaves out
+newer settings.
 
 `cache_folders` are existing folders below `~/.cache` that tests may write, none inside another. The
 workers get a cache of their own in that place, kept in `fleet-coder/caches/`, so
@@ -533,8 +537,18 @@ Every session stays in `fleet-coder/runs/<time>-<task>-<process>/` for 30 days.
 
 Limits to know:
 
-- All sessions share the kernel, the memory and the processors of this computer. The
-  sandbox does not stop an attack on the kernel, and it sets no limits of its own.
+- All sessions share the kernel and the processors of this computer. The sandbox does
+  not stop an attack on the kernel.
+- Each session may use 8192 MB of memory, no swap, and 2048 processes and threads. Set
+  other numbers with `session_memory_mb` and `session_tasks` in `config.json`. Reviewers
+  always have the numbers above. The limit is for one session, so plan for as many as you
+  run at once. A program that wants more memory is stopped, and the session goes on.
+  `/tmp` counts too, so a session that fills it ends.
+- The limits come from your own systemd (version 254 or later, `systemctl --user`). A
+  session without them does not start. While it runs, it is `fleet-session-<number>.scope`
+  in `agents.slice` ([resource limits](resource-limits.md)).
+- Lingering must be on for your account ([how](proxies.md)). Without it your systemd ends
+  when you log out, and every session ends with it.
 - Test code can read the worker's bridge key and use the model with it. That key
   opens only the workers' bridge.
 - A worker can read `.git/config`. Keep no token in the address of a remote. A socket
@@ -547,6 +561,114 @@ Limits to know:
   the worker asks for enough: without a `timeout` a command ends after 10 minutes.
 - Hermes only asks the model to finish when 80% of the time is used. The hard stop
   is the launcher's own time limit.
+
+### Runs without your GitHub sign-in
+
+Agents and test commands that the kit starts get no GitHub sign-in through `git` or
+`gh`. `scripts/git_sign_in.py` sets this for the one run and leaves your own settings alone:
+
+- Git's list of sign-in helpers is emptied, for all addresses and for github.com. Your
+  own `GIT_CONFIG_COUNT` entries stay, and these come after them.
+- Git asks nobody: `GIT_TERMINAL_PROMPT=0`, an empty `GIT_ASKPASS`, no `SSH_ASKPASS`.
+- `gh` gets an empty, read-only folder for its settings, no `GH_TOKEN`, `GITHUB_TOKEN`,
+  `GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN`, and no way to the desktop's
+  keyring. So these runs cannot use the desktop session bus at all.
+
+It covers coding workers, reviewers, specialists, company roles, `check-patch`, all steps
+of `staging-runner`, `make knowledge-learn`, `make understand-update`, `make kit-eval` and
+the model behind both Claude bridges.
+
+**Run from a read-only copy.** An agent that may change your kit checkout could also
+change what starts the next worker. So the operator can keep a clean copy that nobody
+writes to, and install from it. `KIT_CHECKOUT` names the checkout with your `.env` and
+`data/`, which the copy does not have.
+
+First make the new copy beside the place where it will run. Name the commit you reviewed by its full ID:
+
+```bash
+copy="$HOME/.local/share/agent-ops-kit/kit-copy"
+commit=0000000000000000000000000000000000000000     # the full ID of the commit you reviewed
+ready=
+git clone -q https://github.com/NorkzYT/agent-ops-kit.git "$copy.new" &&
+  git -C "$copy.new" checkout -q --detach "$commit" &&
+  [ "$(git -C "$copy.new" rev-parse HEAD)" = "$commit" ] &&
+  git -C "$copy.new" log -1 &&
+  chmod -R a-w "$copy.new" &&                       # nobody writes to it
+  ready=yes && echo "The new copy is ready."
+```
+
+Go on only if it says that the copy is ready and shows the commit you reviewed. If not, nothing has changed for the
+copy in use. Remove the new one with `chmod -R u+w "$copy.new"; rm -rf "$copy.new"`, correct `commit` and start again.
+
+Then put it in place, in the same shell. This does nothing if the new copy is not ready. The old copy, if there is one,
+is deleted only after the new one has its name:
+
+```bash
+if [ -n "$ready" ]; then
+  ready=
+  if [ -e "$copy" ]; then mv -T "$copy" "$copy.old"; fi &&
+    { mv -T "$copy.new" "$copy" || mv -T "$copy.old" "$copy"; } &&
+    if [ -e "$copy.old" ]; then chmod -R u+w "$copy.old" && rm -rf "$copy.old"; fi
+  git -C "$copy" log -1                             # the copy that runs from now on
+fi
+```
+
+Install from it:
+
+```bash
+export KIT_CHECKOUT=/full/path/of/your/checkout
+make -C "$copy" fleet-bridge-install                # the workers' bridge runs the copy's code
+make -C "$copy" fleet-coder APPLY=1                 # sandbox, guard and rules come from the copy
+install -m 700 "$copy/scripts/fleet_opus.py" "$HOME/.config/agent-ops-kit/fleet/sample/opus-worker"
+install -m 700 "$copy/scripts/fleet_review.py" "$HOME/.config/agent-ops-kit/fleet/sample/review-patch"
+PROJECT=sample make -C "$copy" fleet-handoff-install
+```
+
+Both installs refuse a folder without the kit's scripts or without a `CLAUDE_MAX_PROXY_API_KEY`
+line in its `.env`, so secrets do not go into a wrong one.
+
+`make -C "$copy" claude-proxy-install` does the same for your own bridge. The full-shell
+proxy itself stays in the checkout, because it is built there. A worker also starts
+through whatever calls `fleet-dispatch`: a schedule, a bot or your own `make`. Use the
+path of the copy there too, because the supervisor of that worker is the
+`fleet_supervisor.py` beside it.
+
+`fleet-bridge-install` says that the bridge started only after it answers. Otherwise it
+fails and names the log.
+
+**After an update of the kit** install again, or worker and reviewer sandboxes keep the old version and a
+running bridge keeps the old code. A restart of a bridge ends the answers that are being written.
+
+If you run from a read-only copy, renew the copy first. A plain `make` in your checkout would install from the
+checkout again, which agents can change. So run the three blocks of "Run from a read-only copy" above again, with the ID
+of the new commit.
+
+Without a copy, run `make fleet-coder APPLY=1`, `make fleet-bridge-install` and `make claude-proxy-restart`.
+If you use the Kanban workflow, run `make hermes-dev-workflow-apply` too: an older checkout lease
+takes these runs for possible writers and refuses.
+
+**Look at your own adapters first.** A step of `staging-runner` or `check-patch` can fail if it needs a
+private fetch over HTTPS, a user service over the session bus such as `systemd-run --user`, rootless
+containers, or a sign-in that is kept in the desktop's keyring. Do that work in a job that is
+approved to have the sign-in.
+
+**This stops mistakes, not a program that wants the sign-in.** Outside the worker sandbox, a program
+can remove these settings or read the files of your sign-in. It also does not cover:
+
+- SSH keys, `~/.netrc`, and a token in a remote's address
+- a token in `http.extraHeader` or an address rewritten by `url.<base>.insteadOf`, in any Git settings,
+  also your own `~/.gitconfig`
+- a run that unsets the `GIT_CONFIG_*` variables, for example with `unset $(git rev-parse --local-env-vars)`:
+  a `store` or `cache` helper then answers again
+- a token in a `.env` file of Hermes or in a startup file of your shell. Hermes reads `~/.hermes/.env` and
+  `~/.hermes/hermes-agent/.env` after the start, and what is in there can win. Keep none of the four tokens
+  there. The worker and reviewer sandboxes do not start when they can see one of these two files
+- agents that Orca starts: your chats, automations, manager visits and `make fleet-dispatch`
+- Claude Code sessions of the service from `make claude-proxy-install`
+- jobs that may push: `publish.py`, `work_push.py` and the company backup keep their sign-in
+
+If a start ends with `This folder must be empty`, look at what is in
+`~/.local/share/agent-ops-kit/no-github-sign-in` and remove it.
 
 ### Optional manager handoffs
 
@@ -777,6 +899,16 @@ check stays in `handoff-check.failed.log`.
 When another release has since changed the same files, Git combines edits in
 different places, and the review and all checks run on the combined change.
 Only the files on disk in the worker's checkout count, not what its commits hold.
+A checkout in which a worker left a second Git repository is refused before Git looks at its files, because that
+repository's settings can name a program and Git would start it outside the sandbox. The reason names the folder. Look
+at it yourself before you remove it. Submodules and bare repositories that the project itself has are no fault.
+Some build tools leave clones in the checkout, for example CMake in `_deps`, SwiftPM in `.build`, Terraform in
+`.terraform/modules` or pip in `src`. Such a checkout is refused too, also if Git ignores the folder. Let the tool work
+in `$FLEET_TMP`, which is on the disk, or in a folder of `cache_folders`. Not in `/tmp`: that is memory and counts
+against the limit of the session.
+A checkout that cannot be searched is refused in the same way. If the search takes more than 15 seconds, or a Git call
+takes too long, the task waits for the next pass and is refused the third time in a row. Other tasks go on.
+Changes inside a submodule of the integration checkout are not seen, because Git would start what its settings name.
 Edits that collide, and changes outside the allowed files, are never integrated
 and get the same single correction. To allow exact extra
 files for one task, list them in handoff.json as `"files": {"task-id": ["path"]}`.

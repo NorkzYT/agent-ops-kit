@@ -21,7 +21,10 @@ sys.path.insert(0, str(SCRIPTS))
 import fleet_opus
 
 BWRAP = "/usr/bin/bwrap"
-PROBE = [BWRAP, "--ro-bind", "/", "/", "--unshare-pid", "--unshare-net", "--proc", "/proc", "/usr/bin/true"]
+SYSTEMD_RUN = "/usr/bin/systemd-run"
+PROBE = [SYSTEMD_RUN, "--user", "--scope", "--quiet", "--collect", "--property=MemoryMax=64M", "--property=TasksMax=32", BWRAP, "--ro-bind", "/", "/", "--unshare-pid", "--unshare-net", "--proc", "/proc", "/usr/bin/true"]
+CAN = Path(BWRAP).exists() and Path(SYSTEMD_RUN).exists() and subprocess.run(PROBE, capture_output=True, env=dict(
+    os.environ, DBUS_SESSION_BUS_ADDRESS=f"unix:path=/run/user/{os.getuid()}/bus")).returncode == 0
 ARGS = ("chat --oneshot --query-file - --model opus --reasoning medium --max-turns 150 --run-budget 7200").split()
 # Stands in for the Python of the Hermes install: prints what it was given.
 HERMES = """#!/usr/bin/python3 -I
@@ -40,12 +43,26 @@ _, name, key, _ = os.read(int(args[args.index("--args") + 1]), 4096).decode().sp
 os.environ[name] = key
 command = Path(f"/proc/{os.getppid()}/cmdline").read_text().split("\\0")[:-1]
 """
+# Stands in for systemd-run and `limited`: no scope and no limits, and it becomes the program after them.
+FAKE_SCOPE = """#!/bin/sh
+while [ "$1" != limited ]; do shift; done
+shift 4
+exec "$@"
+"""
 # Notes its arguments and the command line of the launcher, which every user of the computer can read.
 FAKE_BWRAP = FAKE_START + """
 Path(__file__).with_name("bwrap.json").write_text(json.dumps(args))
 Path(__file__).with_name("command.json").write_text(json.dumps(command))
 os.execv(rest[0], rest)
 """
+
+
+# What a session gets in place of a GitHub sign-in. Its folder for gh is empty, and nobody inside can write to it.
+NO_SIGN_IN = dict(GIT_CONFIG_COUNT="3", GIT_CONFIG_KEY_0="credential.helper", GIT_CONFIG_VALUE_0="",
+                  GIT_CONFIG_KEY_1="credential.https://github.com.helper", GIT_CONFIG_VALUE_1="",
+                  GIT_CONFIG_KEY_2="credential.https://gist.github.com.helper", GIT_CONFIG_VALUE_2="",
+                  GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="", GH_CONFIG_DIR="/run/agent-ops-kit/no-github-sign-in",
+                  DBUS_SESSION_BUS_ADDRESS="unix:path=/dev/null")
 
 
 def script(path, text):
@@ -150,7 +167,10 @@ class Home(unittest.TestCase):
         self.home = self.root / "home"
         self.hermes = self.home / ".hermes"
         self.coder = self.home / ".local/share/agent-ops-kit/fleet-coder"
-        self.env = dict(os.environ, HOME=str(self.home), PYTHONDONTWRITEBYTECODE="1")
+        checkout = self.root / "kit"  # the operator's, because the kit under test has no .env
+        script(checkout / "scripts/claude-max-proxy/install.sh", "")
+        (checkout / ".env").write_text("CLAUDE_MAX_PROXY_API_KEY='main-secret'\n")
+        self.env = dict(os.environ, HOME=str(self.home), PYTHONDONTWRITEBYTECODE="1", KIT_CHECKOUT=str(checkout))
         for name in ("tools", "hermes-agent/hermes_cli", "profiles/software-engineering/knowledge/book",
                      "profiles/software-engineering/skills/knowledge/library"):
             (self.hermes / name).mkdir(parents=True)
@@ -213,6 +233,12 @@ class Home(unittest.TestCase):
         self.assertIn(old, text)
         path.write_text(text.replace(old, new))
 
+    def stand_ins(self, bwrap, text=FAKE_BWRAP):
+        """The installed fleet_session.py starts these instead of bwrap and systemd-run."""
+        for real, fake, body in ((BWRAP, bwrap, text), (SYSTEMD_RUN, bwrap.with_name("systemd-run"), FAKE_SCOPE)):
+            script(fake, body)
+            self.replace(self.coder / "fleet_session.py", f'"{real}"', f'"{fake}"')
+
     task = "the task"
 
     def worker(self, args=ARGS, options=None, **env):
@@ -268,6 +294,43 @@ class WorkerHome(Home):
         self.assertEqual((self.coder / "fleet_guard.py").read_bytes(), (SCRIPTS / "fleet_guard.py").read_bytes())
         self.assertEqual((self.coder / "refusals.jsonl").read_text(), "{}\n")
 
+    def test_a_read_only_copy_names_the_checkout(self):
+        """Its .env and data stay hidden from sessions, and the copy has neither."""
+        copy, checkout = self.root / "copy", self.root / "checkout"
+        for name in ("scripts", "hermes/profiles/software-engineering"):
+            shutil.copytree(SCRIPTS.parent / name, copy / name, ignore=shutil.ignore_patterns("__pycache__", "tests"))
+        shutil.copy(SCRIPTS.parent / "hermes/fleet-coder.md", copy / "hermes")
+        checkout.mkdir()
+
+        def build(**env):
+            return subprocess.run([sys.executable, "-B", str(copy / "scripts/fleet_coder.py"), "--apply"], capture_output=True, text=True,
+                                  cwd=self.root, env=dict(self.env, **{"KIT_CHECKOUT": "", **env}))
+
+        def refused(name, **env):
+            result = build(**env)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(f"{name} is not your kit checkout", result.stderr)
+            self.assertNotIn("secret", result.stdout + result.stderr)
+            self.assertFalse(self.coder.exists())
+
+        refused(copy)  # also while somebody can still write to it
+        copy.chmod(0o500)
+        self.addCleanup(copy.chmod, 0o700)
+        refused(copy)
+        key, program = "CLAUDE_MAX_PROXY_API_KEY=other-secret\n", checkout / "scripts/claude-max-proxy/install.sh"
+        refused(checkout, KIT_CHECKOUT=str(checkout))
+        (checkout / ".env").write_text(key)  # some other project
+        refused(checkout, KIT_CHECKOUT=str(checkout))
+        script(program, "")
+        (checkout / ".env").write_text("#" + key + "CLAUDE_FLEET_BRIDGE_PORT=4000\n")
+        refused(checkout, KIT_CHECKOUT=str(checkout))
+        (checkout / ".env").write_text(key + "CLAUDE_FLEET_BRIDGE_PORT=4000\n")
+        refused("checkout", KIT_CHECKOUT="checkout")
+        result = build(KIT_CHECKOUT=str(checkout))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads((self.coder / "kit.json").read_text())["root"], str(checkout))
+        self.assertIn("http://127.0.0.1:4000/v1", (self.coder / "config.yaml").read_text())
+
     def test_a_profile_someone_else_made_is_left_alone(self):
         self.coder.mkdir(parents=True)
         (self.coder / "config.yaml").write_text("model: mine\n")
@@ -281,8 +344,7 @@ class Runner(Home):
         super().setUp()
         self.build("--apply")
         self.bwrap = self.root / "bin/bwrap"
-        script(self.bwrap, FAKE_BWRAP)
-        self.replace(self.coder / "fleet_session.py", f'BWRAP = "{BWRAP}"', f'BWRAP = "{self.bwrap}"')
+        self.stand_ins(self.bwrap)
 
     def refused(self, says, **env):
         result = self.worker(**env)
@@ -341,6 +403,7 @@ class Runner(Home):
         env = seen["env"]
         self.assertEqual(env["CLAUDE_FLEET_BRIDGE_KEY"], self.session.fleet_key("main-secret"))
         self.assertNotIn("leak", env.values())
+        self.assertLessEqual(NO_SIGN_IN.items(), env.items())
         self.assertEqual(env["PATH"].split(":")[0], str(node), "the link itself is hidden in the sandbox")
         self.assertTrue(all(p.startswith("/") and p != str(self.tree) for p in env["PATH"].split(":")))
         self.assertNotIn("HERMES_SAFE_MODE", env)
@@ -438,6 +501,28 @@ class Runner(Home):
         script(self.venv / "bin/python3", "#!/usr/bin/python3 -I\nimport time\ntime.sleep(60)\n")
         self.assertEqual(self.worker(args).returncode, 124)
 
+    def test_the_limits_come_from_the_settings(self):
+        for config, expected in (({}, ["8192", "2048"]), (dict(session_memory_mb=1024, session_tasks=64), ["1024", "64"])):
+            self.settings(runner="hermes", **config)
+            result = self.worker()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            command = json.loads((self.bwrap.parent / "command.json").read_text())
+            self.assertEqual(command[command.index("attend") + 1:][:3], ["7200", *expected])
+        (self.bwrap.parent / "bwrap.json").unlink()
+        for name in ("session_memory_mb", "session_tasks"):
+            for value in (0, 10, -1, 10 ** 9, True, 4096.0, "4096", None):
+                with self.subTest(name, value=value):
+                    self.settings(runner="hermes", **{name: value})
+                    self.refused(f"{name} must be a whole number")
+
+    def test_no_session_without_its_limits(self):
+        """`limited` in the group of this test, which has other limits or none."""
+        result = subprocess.run([sys.executable, "-I", str(SCRIPTS / "fleet_session.py"), "limited", "77", "33", str(os.getpid()),
+                                 "/usr/bin/touch", str(self.root / "ran")], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertRegex(result.stderr, "limits of this session are not set|No such file")
+        self.assertFalse((self.root / "ran").exists())
+
     def test_no_start_without_sandbox_hook_or_guard(self):
         self.settings(runner="hermes")
         self.assertEqual(self.worker().returncode, 0)
@@ -466,8 +551,7 @@ class Runner(Home):
         (self.coder / "kit.json").write_text(json.dumps(kit))
         self.refused("guard does not work")
         self.build("--apply")
-        self.replace(self.coder / "fleet_session.py", f'BWRAP = "{BWRAP}"', f'BWRAP = "{self.bwrap}"')
-        script(self.bwrap, "#!/bin/sh\necho 'setting up uid map: Permission denied' >&2\nexit 1\n")
+        self.stand_ins(self.bwrap, "#!/bin/sh\necho 'setting up uid map: Permission denied' >&2\nexit 1\n")
         self.refused("uid map")
         self.bwrap.unlink()
         self.refused("No sandbox, so no worker")
@@ -498,7 +582,8 @@ class Runner(Home):
             with self.subTest(folder=folder), patch.object(Path, "resolve", lambda path, strict=False: path):
                 with self.assertRaisesRegex(ValueError, "Not allowed in the worker sandbox"):
                     self.session.visible(folder)
-        self.assertEqual(self.session.visible(kit / "scripts/fleet_opus.py"), kit / "scripts/fleet_opus.py")
+        program = kit / "scripts/claude-max-proxy/install.sh"
+        self.assertEqual(self.session.visible(program), program)
         (self.home / ".cache/a/b").mkdir(parents=True)
         self.settings(dict(allow=[], note=""), runner="hermes", cache_folders=[f"{self.home}/.cache/a", f"{self.home}/.cache/a/b"])
         self.refused("one lies in another")
@@ -534,18 +619,18 @@ class Runner(Home):
         """A program that keeps the output open after the end. The wait for the last lines is cut short here."""
         run = """import sys, threading; sys.path.insert(0, sys.argv[1]); import fleet_session as session
 join = threading.Thread.join; threading.Thread.join = lambda thread, limit=None: join(thread, 1)
-session.BWRAP = sys.argv[2]; sys.exit(session.attend(10, session.BWRAP))"""
+session.BWRAP, session.SYSTEMD_RUN = sys.argv[2:]; sys.exit(session.attend("10", "64", "32", session.BWRAP))"""
+        script(self.root / "scope", FAKE_SCOPE)
         for text, code in (("echo done", 0), ("sleep 4 &", 125)):
             with self.subTest(text=text):
                 script(self.root / "ends", f"#!/bin/sh\n{text}\n")
-                result = subprocess.run([sys.executable, "-c", run, str(SCRIPTS), str(self.root / "ends")], stdin=subprocess.DEVNULL,
+                result = subprocess.run([sys.executable, "-c", run, str(SCRIPTS), str(self.root / "ends"),
+                                         str(self.root / "scope")], stdin=subprocess.DEVNULL,
                                         env=dict(self.env, **{self.session.KEY_NAME: "synthetic"}), capture_output=True, text=True)
                 self.assertEqual(result.returncode, code, result.stderr)
 
 
-@unittest.skipUnless(os.getenv("REQUIRE_SANDBOX") or Path(BWRAP).exists() and
-                     subprocess.run(PROBE, capture_output=True).returncode == 0,
-                     "bwrap is missing or may not create a sandbox on this computer")
+@unittest.skipUnless(os.getenv("REQUIRE_SANDBOX") or CAN, "bwrap or systemd-run is missing or may not start a sandbox with limits here")
 class Sandbox(Home):
     """The real bwrap with the real mounts. The program inside is a script in place of Hermes."""
 
@@ -671,7 +756,7 @@ git status --short
                                                   "stdin", "stdout", "tty", "urandom", "zero"})
         self.assertEqual(shown["/tmp"], [top[1]] if top[0] == "tmp" else [])
         self.assertEqual([shown["/run"], shown[inside], shown[inside + "/bridge"]],
-                         [["agent-ops-kit"], ["bridge", "fleet_session.py"], ["bridge.sock"]])
+                         [["agent-ops-kit"], ["bridge", "fleet_session.py", "no-github-sign-in"], ["bridge.sock"]])
 
     def test_the_model_is_all_a_session_reaches(self):
         """A port, a socket without a file and one with a file. The same questions are answered outside."""
@@ -689,6 +774,49 @@ git status --short
         seen = self.look(reach=[*asked, (int(socket.AF_INET), ("127.0.0.1", 3458))])
         self.assertEqual(seen["reach"], ["ECONNREFUSED", "ECONNREFUSED", "ENOENT", "ENETUNREACH", "ENETUNREACH", "reached"])
         self.assertEqual((seen["networks"], seen["listening"]), (["lo"], [3458]))
+
+    def test_the_service_manager_is_out_of_reach(self):
+        """It could start a program outside. The same questions are answered outside, and these are its usual addresses."""
+        ask = f"""
+export XDG_RUNTIME_DIR=/run/user/{os.getuid()} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{os.getuid()}/bus
+for who in --system --user; do
+  systemctl $who show --property=Version > /dev/null 2>&1; echo "$who $?"
+done
+"""
+        outside = subprocess.run(["bash", "-c", ask], capture_output=True, text=True).stdout
+        self.assertEqual(outside, "--system 0\n--user 0\n")
+        result = self.inside(ask + """
+systemd-run --user --scope --quiet --collect true > /dev/null 2>&1; echo "start $?"
+ls -d /run/systemd /run/user /run/dbus /sys/fs/cgroup 2>/dev/null
+exit 0
+""")
+        self.assertEqual((result.returncode, result.stdout), (0, "--system 1\n--user 1\nstart 1\n"), result.stderr)
+
+    def test_the_socket_of_docker_is_out_of_reach(self):
+        """Real attempts at its two paths, but never at the real one: the program connects only if the path is absent or leads
+        to the made-up socket of this test. With that one in the sandbox the same program reaches it."""
+        self.listen(self.root)
+        made_up = self.root / "bridge.sock"
+        info = made_up.stat()
+        body = f"""#!/usr/bin/python3 -I
+import errno, os, socket
+
+{inspect.getsource(connect)}
+for path in ("/run/docker.sock", "/var/run/docker.sock"):
+    there = os.path.lexists(path) and os.stat(path)
+    if there and (there.st_dev, there.st_ino) != {(info.st_dev, info.st_ino)}:
+        print("another socket")
+    else:
+        print(connect(socket.AF_UNIX, path))
+"""
+        self.assertEqual(self.inside(body).stdout, "ENOENT\nENOENT\n")
+        installed = self.coder / "fleet_session.py"
+        self.replace(installed, 'return args + ["--dir",', f'return args + ["--ro-bind", "{made_up}", "/run/docker.sock", "--dir",')
+        result = self.worker()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("in reach: /run/docker.sock", result.stderr)
+        self.replace(installed, 'DOCKER = ("/run/docker.sock", "/var/run/docker.sock")', "DOCKER = ()")
+        self.assertEqual(self.worker().stdout, "reached\nENOENT\n")
 
     def test_the_way_to_the_model(self):
         """Long, parallel and slow connections, and a bridge that is started again while a session runs."""
@@ -740,12 +868,12 @@ print(ask(b"two"))
         bridge = load("test_hermes_bridge", SCRIPTS / "tests/test_hermes_bridge.py")
         self.model.close()
         (self.bridge / "bridge.sock").unlink()
-        script(self.root / "claude", bridge.FAKE)
+        bridge.native(self.root / "claude", bridge.FAKE)
         with socket.create_server(("127.0.0.1", 0)) as free:
             port = free.getsockname()[1]
         process = subprocess.Popen([sys.executable, str(bridge.BRIDGE)], cwd=self.bridge, stdout=subprocess.DEVNULL, env=dict(
-            self.env, CLAUDE_BIN=str(self.root / "claude"), CLAUDE_HERMES_BRIDGE_PORT=str(port), TMPDIR=str(self.root),
-            CLAUDE_HERMES_BRIDGE_SOCKET="bridge.sock", CLAUDE_MAX_PROXY_API_KEY=self.session.fleet_key("main-secret")))
+            self.env, CLAUDE_BIN=str(self.root / "claude"), CLAUDE_BIN_VERSION="1.2.3", CLAUDE_HERMES_BRIDGE_PORT=str(port),
+            TMPDIR=str(self.root), CLAUDE_HERMES_BRIDGE_SOCKET="bridge.sock", CLAUDE_MAX_PROXY_API_KEY=self.session.fleet_key("main-secret")))
         self.addCleanup(process.wait)
         self.addCleanup(process.kill)
         until = time.monotonic() + 30
@@ -786,11 +914,27 @@ print(libc.unshare(0x10000000), errno.errorcode[ctypes.get_errno()])
         self.assertLessEqual(set(seen["env"]), {
             "LANG", "LC_ALL", "TZ", "USER", "LOGNAME", "PATH", "HOME", "HERMES_HOME", "PYTHONPATH", "CLAUDE_FLEET_BRIDGE_KEY", "PWD",
             "HERMES_INSTALL_STATE_DIR", "HERMES_DISABLE_LAZY_INSTALLS", "GIT_OPTIONAL_LOCKS", "GIT_PAGER", "PAGER", "NO_COLOR",
-            "TERMINAL_MAX_FOREGROUND_TIMEOUT", "FLEET_TMP"})
+            "TERMINAL_MAX_FOREGROUND_TIMEOUT", "FLEET_TMP", *NO_SIGN_IN})
         self.assertEqual(seen["env"]["CLAUDE_FLEET_BRIDGE_KEY"], self.session.fleet_key("main-secret"))
         first, relay, own = seen["handles"]
         self.assertEqual((relay, own), (["pipe"] * 3 + ["socket"], ["pipe"] * 3))
         self.assertLessEqual(set(first), {"pipe", "anon_inode"})
+
+    def test_git_finds_no_sign_in(self):
+        """Plain Git with a made-up helper, for every address and for github.com. The second question is the control."""
+        result = self.inside(r"""
+export GIT_CONFIG_GLOBAL="$FLEET_TMP/settings" GIT_CONFIG_NOSYSTEM=1
+printf '#!/bin/sh\necho called >> "$FLEET_TMP/called"\necho username=made-up\necho password=made-up\n' > "$FLEET_TMP/helper"
+chmod +x "$FLEET_TMP/helper"
+git config --file "$GIT_CONFIG_GLOBAL" credential.helper "$FLEET_TMP/helper"
+git config --file "$GIT_CONFIG_GLOBAL" credential.https://github.com.helper "$FLEET_TMP/helper"
+ask() { printf 'protocol=https\nhost=github.com\n\n' | "$@" git credential fill 2>/dev/null | grep -c made-up; }
+ask env; test -e "$FLEET_TMP/called"; echo "called $?"
+ask env -u GIT_CONFIG_COUNT; test -e "$FLEET_TMP/called"; echo "called $?"
+ls -A "$GH_CONFIG_DIR"; touch "$GH_CONFIG_DIR/hosts.yml" 2>/dev/null; chmod 700 "$GH_CONFIG_DIR" 2>/dev/null; echo "folder $?"
+""")
+        self.assertEqual((result.returncode, result.stdout.split("\n")),
+                         (0, ["0", "called 1", "2", "called 0", "folder 1", ""]), result.stderr)
 
     def test_a_session_cannot_read_or_cut_the_log_of_its_caller(self):
         log = self.root / "log"
@@ -852,6 +996,92 @@ for n in range(1000):
                     self.assertEqual(peer.recv(1), b"")
                 self.assertEqual(launcher.wait(20), code)
 
+    def test_the_limits_of_a_session(self):
+        """The programs here want little more than they may have. One that is stopped does not end the session."""
+        result = self.inside("""
+/usr/bin/python3 -c 'print(len(bytes(b"x") * 100_000_000))'; echo "memory $?"
+/usr/bin/python3 - <<'EOF'
+import subprocess
+started = []
+try:
+    for n in range(40):
+        started.append(subprocess.Popen(["/usr/bin/sleep", "20"]))
+except BlockingIOError:
+    print("processes", 5 < len(started) < 32)
+for process in started:
+    process.kill()
+EOF
+exit 6
+""", session_memory_mb=64, session_tasks=32)
+        self.assertEqual((result.returncode, result.stdout), (6, "memory 137\nprocesses True\n"), result.stderr)
+
+    def test_a_full_tmp_ends_the_session(self):
+        """It is memory that no stopped program gives back."""
+        result = self.inside("while true; do head -c 10000000 /dev/zero >> /tmp/x; done", session_memory_mb=64)
+        self.assertEqual(result.returncode, 137, result.stderr)
+
+    def test_a_scope_of_its_own_that_ends_with_the_session(self):
+        self.build("--apply")
+        script(self.venv / "bin/python3", "#!/bin/bash\nexec 3<>/dev/tcp/127.0.0.1/3458\necho up >&3\nsleep 60\n")
+        self.settings(runner="hermes", session_memory_mb=300, session_tasks=100)
+        self.model.settimeout(60)
+        launcher = subprocess.Popen(["/usr/bin/python3", "-I", str(self.project / "opus-worker"), *ARGS], cwd=self.tree, env=self.env,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        self.addCleanup(launcher.wait)
+        self.addCleanup(launcher.kill)
+        self.model.accept()[0].close()
+        group = lambda pid: Path("/sys/fs/cgroup" + Path(f"/proc/{pid}/cgroup").read_text().strip().removeprefix("0::"))
+        sandbox, = Path(f"/proc/{launcher.pid}/task/{launcher.pid}/children").read_text().split()
+        scope = group(sandbox)
+        self.assertRegex(str(scope), r"/agents\.slice/fleet-session-[0-9a-f]{16}\.scope$")
+        self.assertNotEqual(group(launcher.pid), scope, "the launcher keeps the time, so it is not in there")
+        self.assertEqual([(scope / name).read_text().strip() for name in ("memory.max", "memory.swap.max", "pids.max")],
+                         [str(300 * 1024 * 1024), "0", "100"])
+        launcher.kill()
+        until = time.monotonic() + 20
+        while scope.exists() and time.monotonic() < until:
+            time.sleep(0.05)
+        self.assertFalse(scope.exists())
+
+    def test_before_bwrap_starts_the_launcher_must_live(self):
+        """`limited` in a real scope with small limits, and `sleep` in place of bwrap, which would end with its parent anyway."""
+        env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=f"unix:path=/run/user/{os.getuid()}/bus")
+        name = f"fleet-session-test-{os.getpid()}-"
+
+        def scope(parent, *program):
+            return [SYSTEMD_RUN, "--user", "--scope", "--quiet", "--collect", f"--unit={name}{Path(program[0]).name}{parent}", "--property=MemoryMax=64M",
+                    "--property=MemorySwapMax=0", "--property=TasksMax=32", "/usr/bin/python3", "-I", str(SCRIPTS / "fleet_session.py"),
+                    "limited", "64", "32", parent, *program]
+
+        ran = self.root / "ran"
+        for parent, code in ((str(os.getpid()), 0), ("1", 1)):  # an orphan has another parent than it was told
+            result = subprocess.run(scope(parent, "/usr/bin/touch", str(ran)), env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual((result.returncode, ran.exists()), (code, not code), result.stderr)
+            ran.unlink(missing_ok=True)
+        self.assertIn("The launcher of this session has ended", result.stderr)
+        launcher = subprocess.Popen([sys.executable, "-c", "import os, subprocess, sys\n"
+                                     "subprocess.run([str(os.getpid()) if word == 'PARENT' else word for word in sys.argv[1:]])",
+                                     *scope("PARENT", "/usr/bin/sleep", "60")], env=env)
+        self.addCleanup(subprocess.run, ["systemctl", "--user", "stop", name + "sleepPARENT.scope"], env=env, capture_output=True)
+        self.addCleanup(launcher.wait)
+        self.addCleanup(launcher.kill)
+        children = Path(f"/proc/{launcher.pid}/task/{launcher.pid}/children")
+
+        def wait(done):
+            until = time.monotonic() + 20
+            while not done() and time.monotonic() < until:
+                time.sleep(0.05)
+            self.assertTrue(done())
+
+        def command(pid):
+            with contextlib.suppress(OSError):
+                return Path(f"/proc/{pid}/cmdline").read_text().split("\0")[0]
+
+        wait(lambda: command(children.read_text().strip() or "none") == "/usr/bin/sleep")
+        sleeper = children.read_text().strip()
+        launcher.kill()
+        wait(lambda: command(sleeper) != "/usr/bin/sleep")
+
     def test_a_reviewer_sees_less(self):
         """review-patch itself: no checkout, no tools and no box, and the model as its only way out."""
         box, inside = self.home / ".local/share/agent-ops-kit/box", "/run/agent-ops-kit"
@@ -867,7 +1097,9 @@ for n in range(1000):
         self.assertEqual(result.returncode, 0, result.stderr)
         seen = json.loads(json.loads(result.stdout)["reason"])
         self.assertEqual((seen["there"], seen["planted"], seen["networks"], seen["reach"]), ([], [], ["lo"], ["reached"]))
-        self.assertEqual(seen["folders"], {str(self.home): [".hermes"], "/run": ["agent-ops-kit"], inside: ["bridge", "fleet_session.py"]})
+        self.assertEqual(seen["folders"], {str(self.home): [".hermes"], "/run": ["agent-ops-kit"],
+                                           inside: ["bridge", "fleet_session.py", "no-github-sign-in"]})
+        self.assertLessEqual(NO_SIGN_IN.items(), seen["env"].items())
         self.assertEqual((seen["rights"], seen["host"], "FLEET_TMP" in seen["env"]), (["1", 0], "localhost", False))
 
     def test_a_worker_gets_the_box_when_it_is_installed(self):
@@ -912,6 +1144,18 @@ print({name: code for name, code in seen.items() if code != 1})
 """)
         self.assertEqual((result.returncode, result.stdout), (0, "{}\n"), result.stderr)
 
+    def test_an_env_file_in_the_program_folder_ends_the_start(self):
+        """Hermes reads it like the one in its home, after the start, and the sandbox shows that folder."""
+        self.build("--apply")
+        self.settings(runner="hermes")
+        script(self.venv / "bin/python3", "#!/bin/sh\nexit 0\n")
+        self.assertEqual(self.worker().returncode, 0)
+        env = self.hermes / "hermes-agent/.env"
+        env.write_text("GITHUB_TOKEN=made-up\n")
+        result = self.worker()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"in reach: {env}", result.stderr)
+
     def test_a_hole_in_the_sandbox_ends_the_start(self):
         """The start asks the sandbox of this very session. Each change stands for a mistake in a later version."""
         self.build("--apply")
@@ -923,7 +1167,12 @@ print({name: code for name, code in seen.items() if code != 1})
                                ('"/usr/bin/env", "-i"', '"/usr/bin/env"', "a variable of the caller"),
                                ('"/run/docker.sock"', '"/run/agent-ops-kit/bridge/bridge.sock"', "bridge/bridge.sock"),
                                ('"--unshare-ipc"', '"--no-such-flag"', "--no-such-flag"),
-                               ('"/usr/bin/bwrap"', '"/nowhere/bwrap"', "/nowhere/bwrap")):
+                               ('"/usr/bin/bwrap"', '"/nowhere/bwrap"', "/nowhere/bwrap"),
+                               ('"/usr/bin/systemd-run"', '"/nowhere/systemd-run"', "/nowhere/systemd-run"),
+                               ("/run/user/{os.getuid()}/bus", "/nowhere/bus", "Failed to"),
+                               ('"--property=MemorySwapMax=0", ', "", "The limits of this session are not set"),
+                               ("--property=TasksMax={tasks}", "--property=TasksMax=99", "The limits of this session are not set"),
+                               ("MemoryMax={memory_mb}M", "MemoryHigh={memory_mb}M", "The limits of this session are not set")):
             with self.subTest(says):
                 self.replace(installed, old, new)
                 result = self.worker()

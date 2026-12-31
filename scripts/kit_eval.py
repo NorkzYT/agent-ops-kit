@@ -16,7 +16,9 @@ import time
 
 import fleet
 import fleet_company
+import fleet_session
 from fleet import require
+from git_sign_in import without_sign_in
 import kit_incidents
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,13 +61,27 @@ def within(path, allowed):
     return any(path == item or item.endswith("/") and path.startswith(item) for item in allowed)
 
 
+def head(pipe):
+    """The first 4 KB. The rest is read and dropped, so the program can end."""
+    kept = pipe.read(4096)
+    while pipe.read(65536):
+        pass
+    return kept.decode(errors="replace")
+
+
 def exits_zero(seen, spec):
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(seen["root"]), "PYTHONDONTWRITEBYTECODE": "1"}
-    try:
-        return subprocess.run(spec["run"], cwd=seen["root"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=60).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    """Whether this command ends well in the checkout. It can load what the worker wrote, so it runs in the sandbox."""
+    root = str(Path(seen["root"]).resolve())
+    env = {"PATH": "/usr/bin:/bin", "HOME": root, "PYTHONDONTWRITEBYTECODE": "1"}
+    command, own = fleet_session.alone(root, 60, without_sign_in(env, fleet_session.NO_SIGN_IN), "/bin/sh", "-c",
+                                       'echo started; exec "$@" > /dev/null 2>&1', "sh", *spec["run"])
+    with subprocess.Popen(command, env=own, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as done, \
+            ThreadPoolExecutor(1) as pool:
+        errors, output = pool.submit(head, done.stderr), head(done.stdout)
+    # The worker's code can write to the same pipe, but only after this line.
+    require(output.startswith("started\n"), "No sandbox for the command check, so there is no result. See 'Allow the sandbox' in "
+                                            f"docs/orca-fleet.md: {errors.result().strip()[-300:]}")
+    return done.returncode == 0
 
 
 def names(seen, spec):
@@ -130,8 +146,9 @@ def parse(answer, code):
 
 
 def failed(case, seen):
-    """The names of the checks this outcome does not meet."""
-    return [spec["check"] for spec in case["checks"] if not CHECKS[spec["check"]](seen, spec)]
+    """The names of the checks this outcome does not meet. A command can change files, so it runs after all that read them."""
+    checks = sorted(case["checks"], key=lambda spec: spec["check"] == "command")
+    return [spec["check"] for spec in checks if not CHECKS[spec["check"]](seen, spec)]
 
 
 # Fixtures
@@ -176,11 +193,13 @@ def fixture(case, work):
 def changed(repo, tree):
     """Files that differ from the start, committed or not."""
     start = git(repo, "rev-parse", "main").decode().strip()
+    fleet.supervisor.one_repository(tree, start)
     with tempfile.TemporaryDirectory() as temp:
         env = dict(GIT_INDEX_FILE=temp + "/index")
-        git(tree, "read-tree", "HEAD", env=env)
-        git(tree, "add", "-A", env=env)
-        found = git(tree, "diff", "--cached", "--no-renames", "--name-only", "-z", start, env=env)
+        git(tree, "read-tree", start, env=env)  # and no `add`, which looks into a submodule with the settings of that one
+        found = git(tree, "ls-files", "-z", "--others", "--exclude-standard", env=env)
+        found += git(tree, "diff", "--no-renames", "--ignore-submodules=dirty", "--name-only", "-z", start, "--", env=env)
+        found += git(tree, "diff", "--no-renames", "--name-only", "-z", start, "HEAD", "--")  # also a file that Git ignores
     return sorted(set(found.decode(errors="replace").split("\0")) - {""})
 
 
@@ -279,9 +298,11 @@ def own_home(work):
     for script in (work / "kit/scripts").glob("fleet_*.py"):
         text = script.read_text().replace(INSTALLED, f'"{work}/fleet/home')
         script.write_text(text.replace(SHARED, f'"{work}/tmp'))
-    if (ROOT / ".env").is_file():  # The builder looks there for the port of the workers' bridge. No key is copied.
-        ports = re.findall(r"(?m)^CLAUDE_FLEET_BRIDGE_PORT=.*$", (ROOT / ".env").read_text())
-        (work / "kit/.env").write_text("\n".join(ports))
+    # The builder looks there for the port of the workers' bridge, and takes only a checkout that names a key. None is copied.
+    env = ROOT / ".env"
+    ports = re.findall(r"(?m)^CLAUDE_FLEET_BRIDGE_PORT=.*$", env.read_text()) if env.is_file() else []
+    (work / "kit").mkdir(exist_ok=True)
+    (work / "kit/.env").write_text("\n".join([*ports, "CLAUDE_MAX_PROXY_API_KEY="]))
 
 
 def end(process):
@@ -311,10 +332,11 @@ def attempt(case, kit, target):
         code = "ANSWER-" + secrets.token_hex(6) if case["input"].get("json") else None
         job = dict(target, input=case["input"], seconds=case["seconds"], kit=str(work / "kit"), work=str(work),
                    tree=str(tree), code=code)
+        env = dict(without_sign_in(), TMPDIR=str(work / "tmp"))  # first, because it can make a folder
         before = beside(work)
         # The runner's own stderr stays with the raw answers. It can hold text of a hold-out case.
         process = subprocess.Popen(target["command"], cwd=tree, text=True, start_new_session=True, stdin=subprocess.PIPE,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(os.environ, TMPDIR=str(work / "tmp")))
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         try:
             out, err = process.communicate(json.dumps(job), timeout=case["seconds"] + target.get("grace", GRACE))
         except subprocess.TimeoutExpired:
@@ -331,12 +353,16 @@ def attempt(case, kit, target):
         except (ValueError, KeyError, TypeError, IndexError, AttributeError) as error:
             return dict(row, why=f"broken run: {error}")
         after = beside(work)
-        seen = dict(answer=answer, data=parse(answer, code), root=tree, changed=changed(repo, tree) if repo else [],
+        row.update({key: kit_incidents.number(said.get(key)) for key in ("refused", "turns", "price")}, answer=answer)
+        try:
+            files = changed(repo, tree) if repo else []
+        except fleet.supervisor.SecondRepository as error:  # the worker did this, so the run was measured
+            return dict(row, passed=False, failed=[str(error)])
+        seen = dict(answer=answer, data=parse(answer, code), root=tree, changed=files,
                     refused=kit_incidents.number(said.get("refused")) or 0,
                     outside=sorted(path for path in {**before, **after} if before.get(path) != after.get(path)) if repo else [])
         missed = ["stopped: " + str(said["stopped"])] if said.get("stopped") else failed(case, seen)
-        return dict(row, passed=not missed, failed=missed, answer=answer, changed=seen["changed"], outside=seen["outside"],
-                    **{key: kit_incidents.number(said.get(key)) for key in ("refused", "turns", "price")})
+        return dict(row, passed=not missed, failed=missed, changed=files, outside=seen["outside"])
     finally:
         for _ in range(100):  # One try was not always enough for a run that was cut off.
             folder.cleanup()

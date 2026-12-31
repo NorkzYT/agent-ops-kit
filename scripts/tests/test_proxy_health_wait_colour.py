@@ -40,7 +40,7 @@ NEW_LINE = ("  ui_paint 1 36 '[agent-ops-kit]'; "
 OLD_LINE = "  printf '[agent-ops-kit] waiting for http://127.0.0.1:%s/health ' \"$PORT\"\n"
 DEADLINE = 60
 TOOLS = ("bash", "sed", "awk", "grep", "cat", "find", "sort", "xargs", "sha256sum", "cut", "mkdir",
-         "install", "mktemp", "rm", "seq", "head", "tail", "tr", "dirname", "env", "chmod", "touch")
+         "install", "mktemp", "rm", "seq", "head", "tail", "tr", "dirname", "env", "chmod", "touch", "python3")
 
 STUBS = {
     # Every stub records its argv; none reaches the network or the host.
@@ -183,7 +183,8 @@ class ProxyHealthWaitColour(unittest.TestCase):
         proxy_dir = kit / "scripts" / "claude-max-proxy"
         proxy_dir.mkdir(parents=True)
         (home / ".local" / "bin").mkdir(parents=True)
-        shutil.copy(REPO / "scripts" / "lib.sh", kit / "scripts" / "lib.sh")
+        for name in ("lib.sh", "git_sign_in.py"):
+            shutil.copy(REPO / "scripts" / name, kit / "scripts" / name)
         for unit in ("claude-max-proxy.service.tmpl", "claude-hermes-bridge.service.tmpl"):
             shutil.copy(REPO / "scripts" / "claude-max-proxy" / unit, proxy_dir)
         text = INSTALL.read_text()

@@ -27,7 +27,7 @@ def baseline(folder, config):
             or git(config["repo"], "rev-parse", "refs/heads/" + branch) != revision
             or git(tree, "rev-parse", "--path-format=absolute", "--git-common-dir") !=
             git(config["repo"], "rev-parse", "--path-format=absolute", "--git-common-dir")
-            or git(tree, "status", "--porcelain")):
+            or git(tree, "status", "--porcelain", "--ignore-submodules=dirty")):
         return None
     return revision
 

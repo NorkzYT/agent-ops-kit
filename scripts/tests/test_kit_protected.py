@@ -1,3 +1,4 @@
+import ast
 import contextlib
 import io
 from pathlib import Path
@@ -45,6 +46,10 @@ class Protected(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             code = kit.main(["main", *args])
         return code, out.getvalue()
+
+    def test_the_sign_in_block_and_what_carries_it(self):
+        names = ["scripts/git_sign_in.py", "scripts/honcho_env.py", "scripts/tests/test_fleet_git_block.py"]
+        self.assertEqual(kit.protected([*names, "scripts/tests/test_honcho.py"]), names)
 
     def test_ordinary_change(self):
         self.write("docs/a.md", "new")
@@ -97,8 +102,42 @@ class Protected(unittest.TestCase):
                      "scripts/git-hooks/commit-msg-no-coauthors.sh", "scripts/fleet_session.py", "scripts/fleet_coder.py",
                      "scripts/fleet_opus.py", "scripts/fleet_review.py",
                      "scripts/fleet_supervisor.py", "scripts/fleet_quota.py", "hermes/SOUL.md", "AGENTS.md",
-                     "examples/orca-fleet/company/DECIDE.md", ".github/workflows/ci.yml", "scripts/fleet.py"):
+                     "examples/orca-fleet/company/DECIDE.md", ".github/workflows/ci.yml", "scripts/fleet.py",
+                     *(f"scripts/claude-max-proxy/{name}" for name in (
+                         "hermes_bridge.py", "bridge_check.py", "install.sh", "claude-hermes-bridge.service.tmpl", "run.sh",
+                         "sync-upstream.sh", "claude-max-proxy.service.tmpl")),
+                     "vendor/claude-max-api-proxy/package.json", "Makefile", "scripts/envval.sh", "scripts/lib.sh",
+                     "scripts/fleet_hints.py", "scripts/fleet_candidate.py", "scripts/fleet_ci.py", "scripts/fleet_roadmap.py",
+                     "scripts/work_push.py", "scripts/fleet-handoff-install.sh", "scripts/git_sign_in.py", "scripts/disk_care.py",
+                     "scripts/tests/test_fleet_session.py", "scripts/tests/test_fleet_nested.py", ".github/sandbox.sh"):
             self.assertEqual(kit.protected([path]), [path])
+            self.assertTrue(path.startswith("evals/") or (REPO / path).exists(), "a renamed file leaves the list without a word")
+
+    def test_the_setup_of_a_runner_stops_at_a_failed_step(self):
+        """Read only, because it needs root. `set -e` does not stop at a step that stands before && or ||."""
+        text = (REPO / ".github/sandbox.sh").read_text()
+        self.assertIn("\nset -euo pipefail\n", text)
+        self.assertNotRegex(text, r"&&|\|\|")
+
+    def test_what_a_protected_program_imports_is_protected_too(self):
+        router = REPO / "hermes/plugins/model-router"  # fleet_mission.py loads its catalogue by name
+        folders = (REPO / "scripts", REPO / "scripts/lib", REPO / "scripts/claude-max-proxy", router)
+        paths = [path for folder in folders for path in folder.glob("*.py")]
+        self.assertIn('import_module("model_router.specialists")', (REPO / "scripts/fleet_mission.py").read_text())
+        left, seen = [path for path in paths if kit.protected([str(path.relative_to(REPO))])] + [router / "specialists.py"], set()
+        while left:
+            path = left.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            names = set()
+            for node in ast.walk(ast.parse(path.read_text())):
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    names |= {alias.name for alias in node.names} | {getattr(node, "module", None)}
+            left += [other for other in paths if other.stem in names and (path.parent == router) == (other.parent == router)]
+        self.assertGreater(len(seen), 20)
+        seen = sorted(str(path.relative_to(REPO)) for path in seen)
+        self.assertEqual([path for path in seen if not kit.protected([path])], [])
 
 
 if __name__ == "__main__":

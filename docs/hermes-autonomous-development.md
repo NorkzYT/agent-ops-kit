@@ -169,7 +169,10 @@ invocation (allowed by the scanner without any config change), the in-process
   `ls-remote --upload-pack`, `--exec-path=`, `--config-env`, and `-c` (or
   `GIT_CONFIG_PARAMETERS`/`GIT_CONFIG_COUNT` in the process environment) other than the
   display keys in `UNGRANTED_GIT_CONFIG_KEYS` (so `-c core.pager=...`, `-c diff.external=...`
-  block; `-c core.quotepath=false -c color.ui=false status` does not). Dev servers pass
+  block; `-c core.quotepath=false -c color.ui=false status` does not). An entry
+  `credential.helper` or `credential.<address>.helper` passes only with an exactly empty value,
+  which runs nothing: the kit's own runs without a GitHub sign-in have three. Any other value,
+  a space or a key without a value blocks, also beside an empty one. Dev servers pass
   only in serve/watch mode: `vite|next|nuxt|astro|parcel build` (and the other
   `DEV_SERVER_WRITE_COMMANDS`), `tsc`/`rollup`/`swc`/`esbuild`/`webpack` without a
   watch/serve flag (`tsc --noEmit` passes) and `turbo` tasks other than dev/start/serve

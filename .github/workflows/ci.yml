@@ -40,7 +40,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - run: python3 -m unittest discover -s scripts/tests -p 'test_kit_*.py' -v
+      - name: Allow the fleet sandbox
+        run: bash .github/sandbox.sh
+      - run: REQUIRE_SANDBOX=1 python3 -m unittest discover -s scripts/tests -p 'test_kit_*.py' -v
       - name: Name the files that only the owner may change
         if: github.event_name == 'pull_request'
         env:
@@ -193,18 +195,10 @@ jobs:
       - run: python3 -m unittest discover -s scripts/tests -p 'test_local_route.py' -v
       - run: python3 -m unittest discover -s scripts/tests -p 'test_orca*.py' -v
       - run: python3 -m unittest discover -s scripts/tests -p 'test_notion_*.py' -v
-      - run: python3 -m unittest discover -s scripts/tests -p 'test_fleet*.py' -v
+      - name: Allow the fleet sandbox
+        run: bash .github/sandbox.sh
+      - run: REQUIRE_SANDBOX=1 python3 -m unittest discover -s scripts/tests -p 'test_fleet*.py' -v
       - run: python3 -m unittest discover -s scripts/tests -p 'test_hermes_bridge.py' -v
-      - name: Fleet sandbox with the real bwrap
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap apparmor-profiles
-          # Ubuntu 24.04 ships the profile as an extra. Later versions may not, and the test below decides.
-          extra=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
-          if test -f "$extra"; then
-            sudo install -m 0644 "$extra" /etc/apparmor.d/
-            sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
-          fi
-          REQUIRE_SANDBOX=1 python3 -m unittest discover -s scripts/tests -p 'test_fleet_session.py' -k Sandbox -v
       - run: python3 -m unittest discover -s scripts/tests -p 'test_profile_fallbacks.py' -v
       - run: python3 -m unittest discover -s scripts/tests -p 'test_work_push.py' -v
       - run: python3 -m unittest discover -s scripts/tests -p 'test_company_backup.py' -v
