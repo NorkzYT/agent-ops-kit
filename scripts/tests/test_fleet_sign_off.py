@@ -1,5 +1,5 @@
 """The chief executive signs held changes off. Real Git and handoff service, no model and no board."""
-from contextlib import redirect_stderr
+from contextlib import contextmanager, redirect_stderr
 import fcntl
 import hashlib
 import io
@@ -502,18 +502,24 @@ class SignOff(unittest.TestCase):
         self.assertEqual(fired(), set())
         self.assertEqual((self.row()["approved"], self.row()["by"]), (self.row()["digest"], "ceo"))
 
-    def test_a_sign_off_needs_neither_git_nor_the_worktree(self):
+    @contextmanager
+    def no_git(self):
+        """A fake Git comes first on PATH and writes down each call. There must be none."""
         calls, tools = self.p / "calls", self.p / "tools"
-        calls.touch()
         tools.mkdir()
         (tools / "git").write_text(f"#!/bin/sh\necho \"$@\" >> '{calls}'\nexit 1\n")
         (tools / "git").chmod(0o700)
-        shutil.rmtree(self.u)
-        held = self.row()
         with patch.dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}"):
             subprocess.run(["git", "recorded"])
             self.assertEqual(calls.read_text(), "recorded\n")  # the fake one is found, so this test can fail
             calls.write_text("")
+            yield
+        self.assertEqual(calls.read_text(), "")
+
+    def test_a_sign_off_needs_neither_git_nor_the_worktree(self):
+        shutil.rmtree(self.u)
+        held = self.row()
+        with self.no_git():
             for mark, answer in (("approved", dict(decision="approve", reason="Fine")),
                                  ("refused", dict(decision="return", reason="Keep the name")),
                                  ("owner", dict(decision="owner", kind="data-loss", reason="It drops a column",
@@ -522,10 +528,9 @@ class SignOff(unittest.TestCase):
                 self.answers["ceo"] = answer
                 self.assertEqual(company.run(self.p)["settled"], ["test"])
                 self.assertEqual(self.row()[mark], held["digest"])
-        self.assertEqual(calls.read_text(), "")
 
-    def saved(self):
-        return self.p / "reviews" / (self.row()["digest"] + ".payload")
+    def saved(self, key="test"):
+        return self.p / "reviews" / (self.row(key)["digest"] + ".payload")
 
     def held_back(self, why):
         """Nobody is asked, no try counts, nothing is decided, and stderr says why."""
@@ -533,7 +538,8 @@ class SignOff(unittest.TestCase):
         with redirect_stderr(io.StringIO()) as said:
             self.assertEqual(company.run(self.p), dict(answered=[], reviewed=False))
         self.assertIn(f"company: change test: {why}\n", said.getvalue())
-        self.assertEqual((self.asked, self.row(), self.memory()["changes"]), ([], before, {}))
+        company.mission.ask.assert_not_called()
+        self.assertEqual((self.row(), self.memory()["changes"]), (before, {}))
 
     def test_the_merge_service_saves_the_exact_text_for_its_owner_only(self):
         path = self.saved()
@@ -543,11 +549,33 @@ class SignOff(unittest.TestCase):
 
     def test_a_change_without_its_saved_text_waits_for_the_merge_service(self):
         self.saved().unlink()  # as after an update of the kit: reviewed and held, but not saved yet
-        for _ in range(company.ATTEMPTS + 1):
-            self.held_back("The merge service has to save the text of this change first")
+        self.assertIs(h.read(self.saved().with_suffix(".json"))["accept"], True)
+        self.assertEqual(set(self.row()) & {"approved", "refused", "owner"}, set())
+        with self.no_git():
+            for _ in range(company.ATTEMPTS + 1):
+                self.held_back("The merge service has to save the text of this change first")
         self.script("review-patch", "exit 1")  # its review is known, so nobody reviews it again
         self.handoff()
         self.assertEqual(company.run(self.p)["settled"], ["test"])
+
+    def test_a_change_without_its_saved_text_does_not_stop_the_next_one(self):
+        state = h.read(self.p / "state.json")
+        self.reviewed(state, "blue-label", "d", {"src/b.py": "b = 1\n"})
+        h.save(self.p / "state.json", state)
+        h.save(self.p / "handoff.json", dict(h.read(self.p / "handoff.json"), approval=["src/"]))
+        self.handoff()
+        self.saved("blue-label").unlink()
+        before = self.row("blue-label")
+        self.assertEqual(list(company.unsigned(self.p)), ["blue-label", "test"])  # it comes first
+        with self.no_git(), redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(company.run(self.p)["settled"], ["test"])
+        self.assertEqual(said.getvalue(), "company: change blue-label: The merge service has to save the text of this "
+                                          "change first\n")
+        self.assertEqual((self.row()["by"], self.row()["approved"]), ("ceo", self.row()["digest"]))
+        self.assertEqual((self.row("blue-label"), list(self.memory()["changes"])), (before, ["test"]))
+        self.assertEqual(len(self.asked), 3)
+        for _, prompt in self.asked:
+            self.assertNotIn("blue-label", prompt)
 
     def test_a_text_that_is_not_the_reviewed_one_is_refused(self):
         path = self.saved()
