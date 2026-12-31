@@ -201,13 +201,24 @@ def main(action):
         if project == Path.home() or project == Path("/"):
             raise SystemExit("Choose a specific project")
         sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from git_sign_in import env_files_keep_block
         from honcho_env import automated_env
+        # Without a profile Hermes takes the one of HERMES_HOME, or the one that `hermes profile use` keeps, or the main folder.
+        home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes").expanduser()
+        active = home / "active_profile"
+        if home.parent.name != "profiles" and active.exists():
+            name = active.read_text(encoding="utf-8-sig").strip().lower()
+            home = home / "profiles" / name if name not in ("", "default") else home
+        try:
+            env_files_keep_block(home)
+        except (OSError, ValueError) as error:
+            raise SystemExit(str(error)) from None
         # Single-query mode sends slash commands literally. Request the skill explicitly.
         subprocess.run(["hermes", "chat", "--oneshot", "-q",
                         "Load the understand skill and run its incremental analysis of the current "
                         "directory with --no-auto-update. Keep graph files local. Do not publish, "
                         "install hooks, or edit source. Report freshness and incomplete coverage."],
-                       cwd=project, check=True, env=automated_env())
+                       cwd=project, check=True, env=dict(automated_env(), HERMES_HOME=str(home)))
         graph(UA, project, "architecture")
     elif op in ("benchmark", "enable"):
         benchmark(ENGINE)

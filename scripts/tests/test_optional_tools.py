@@ -47,6 +47,11 @@ class OptionalTools(unittest.TestCase):
         self.tools["UA"].mkdir(parents=True)
         self.run_tool("understand-install")
         with patch.dict(os.environ, PROJECT=str(self.home), APPLY="1"), patch("subprocess.run") as run:
+            os.environ.pop("HERMES_HOME", None)  # the made-up home counts, also in the shell of a Hermes chat
+            with self.assertRaisesRegex(SystemExit, "folder of Hermes is missing"):
+                self.run_tool("understand-update")
+            run.assert_not_called()
+            (self.home / "own/.hermes").mkdir(parents=True)
             self.run_tool("understand-update")
         chat = run.call_args_list[0]
         self.assertEqual(chat.args[0][:2], ["hermes", "chat"])

@@ -12,6 +12,9 @@ PROTECTED = (
     "scripts/fleet_handoff.py", "scripts/fleet_company.py",  # approval and sign-off
     "scripts/claude_guard.py", "scripts/fleet_guard.py", "scripts/git_sign_in.py", "scripts/git-hooks/",  # guards
     "scripts/honcho_env.py", "scripts/tests/test_fleet_git_block.py",  # what carries the block of the sign-in
+    "scripts/knowledge-learn.py", "scripts/knowledge_plan.py", "scripts/optional-tools.py",  # this too
+    "hermes/skills/kanban-workflow/scripts/repo_lease.py", "scripts/tests/test_repo_lease.py",  # the guard that lets a run with the block pass
+    "hermes/skills/kanban-workflow/scripts/build_runner.py",  # the environment of tests on the build computers
     "scripts/fleet_session.py", "scripts/fleet_coder.py",  # the sandbox and the locked worker home
     "scripts/tests/test_fleet_session.py", "scripts/tests/test_fleet_nested.py",  # what proves the sandbox and the search
     "scripts/fleet_opus.py", "scripts/fleet_review.py",  # adapters
