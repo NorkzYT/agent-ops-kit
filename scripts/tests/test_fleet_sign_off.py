@@ -1,8 +1,13 @@
 """The chief executive signs held changes off. Real Git and handoff service, no model and no board."""
+from contextlib import redirect_stderr
 import fcntl
+import hashlib
+import io
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import unittest
@@ -446,11 +451,135 @@ class SignOff(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "moved on"):  # settled once
             h.pass_on(self.p, "test", self.row()["digest"], "refused", reason="x")
 
-    def test_a_change_that_differs_from_the_held_one_is_not_judged(self):
+    def test_a_worktree_changed_after_its_review_is_not_merged_on_that_approval(self):
+        digest = self.row()["digest"]
         (self.u / "src/a.py").write_text("a = 3\n")
         company.run(self.p)
-        self.assertEqual((self.asked, self.memory()["changes"]), ([], {}))
+        self.assertEqual(len(self.asked), 3)
+        for _, prompt in self.asked:  # the held change, and nothing of the new one
+            self.assertIn("-a = 1\\n+a = 2", prompt)
+            self.assertNotIn("a = 3", prompt)
+        self.assertEqual(self.row()["approved"], digest)
+        self.handoff()
+        self.assertEqual((self.status(), self.git(self.w, "rev-parse", "HEAD")), ("review", self.base))
+        self.assertNotEqual(self.row()["digest"], digest)
         self.assertNotIn("approved", self.row())
+
+    def plant(self):
+        """Programs in the settings of the worker's repository. Each one only leaves a file. Return who ran since."""
+        ran = self.p / "ran"
+        ran.mkdir()
+        # The answer of a long-running filter that can do nothing, so Git takes the file as it is.
+        ready = r"printf '0016git-filter-server\n000eversion=2\n00000000'; cat > /dev/null"
+        for key, name, rest in (("filter.once.clean", "clean", "cat"), ("filter.once.smudge", "smudge", "cat"),
+                                ("filter.long.process", "process", ready), ("core.fsmonitor", "fsmonitor", "true"),
+                                ("diff.external", "external", "true"), ("diff.own.textconv", "textconv", "cat")):
+            self.git(self.repo, "config", key, f"touch '{ran}/{name}'; {rest}")
+        (self.repo / ".git/info").mkdir(exist_ok=True)
+        (self.repo / ".git/info/attributes").write_text("src/a.py filter=once diff=own\nsrc/test.py filter=long\n")
+        hook = self.repo / ".git/hooks/post-checkout"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text(f"#!/bin/sh\ntouch '{ran}/hook'\n")
+        hook.chmod(0o700)
+
+        def fired():
+            names = {path.name for path in ran.iterdir()}
+            for name in names:
+                (ran / name).unlink()
+            return names
+        return fired
+
+    def test_a_sign_off_starts_no_program_of_the_workers_repository(self):
+        fired = self.plant()
+        for expected, args in (({"fsmonitor"}, ("status",)), ({"external"}, ("diff",)),
+                               ({"textconv"}, ("diff", "--no-ext-diff")), ({"clean"}, ("hash-object", "src/a.py")),
+                               ({"process"}, ("hash-object", "src/test.py")),
+                               ({"smudge", "hook"}, ("checkout", "--", "src/a.py"))):
+            self.git(self.u, *args)
+            self.assertLessEqual(expected, fired(), args)  # plain Git starts it, so this test can fail
+        (self.u / "src/a.py").write_text("a = 2\n")
+        self.assertEqual(company.run(self.p)["settled"], ["test"])
+        self.assertEqual(fired(), set())
+        self.assertEqual((self.row()["approved"], self.row()["by"]), (self.row()["digest"], "ceo"))
+
+    def test_a_sign_off_needs_neither_git_nor_the_worktree(self):
+        calls, tools = self.p / "calls", self.p / "tools"
+        calls.touch()
+        tools.mkdir()
+        (tools / "git").write_text(f"#!/bin/sh\necho \"$@\" >> '{calls}'\nexit 1\n")
+        (tools / "git").chmod(0o700)
+        shutil.rmtree(self.u)
+        held = self.row()
+        with patch.dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}"):
+            subprocess.run(["git", "recorded"])
+            self.assertEqual(calls.read_text(), "recorded\n")  # the fake one is found, so this test can fail
+            calls.write_text("")
+            for mark, answer in (("approved", dict(decision="approve", reason="Fine")),
+                                 ("refused", dict(decision="return", reason="Keep the name")),
+                                 ("owner", dict(decision="owner", kind="data-loss", reason="It drops a column",
+                                                options=["Drop it", "Keep it"]))):
+                h.save(self.p / "approvals.json", dict(test=held))
+                self.answers["ceo"] = answer
+                self.assertEqual(company.run(self.p)["settled"], ["test"])
+                self.assertEqual(self.row()[mark], held["digest"])
+        self.assertEqual(calls.read_text(), "")
+
+    def saved(self):
+        return self.p / "reviews" / (self.row()["digest"] + ".payload")
+
+    def held_back(self, why):
+        """Nobody is asked, no try counts, nothing is decided, and stderr says why."""
+        before = self.row()
+        with redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(company.run(self.p), dict(answered=[], reviewed=False))
+        self.assertIn(f"company: change test: {why}\n", said.getvalue())
+        self.assertEqual((self.asked, self.row(), self.memory()["changes"]), ([], before, {}))
+
+    def test_the_merge_service_saves_the_exact_text_for_its_owner_only(self):
+        path = self.saved()
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), self.row()["digest"])
+        self.assertEqual((path.stat().st_mode & 0o777, path.parent.stat().st_mode & 0o777), (0o600, 0o700))
+        self.assertNotIn(path.suffix, h.work.FOLDER_FILES)  # neither a receipt nor a note that work-push copies
+
+    def test_a_change_without_its_saved_text_waits_for_the_merge_service(self):
+        self.saved().unlink()  # as after an update of the kit: reviewed and held, but not saved yet
+        for _ in range(company.ATTEMPTS + 1):
+            self.held_back("The merge service has to save the text of this change first")
+        self.script("review-patch", "exit 1")  # its review is known, so nobody reviews it again
+        self.handoff()
+        self.assertEqual(company.run(self.p)["settled"], ["test"])
+
+    def test_a_text_that_is_not_the_reviewed_one_is_refused(self):
+        path = self.saved()
+        text = path.read_bytes()
+        path.write_bytes(text.replace(b"a = 2", b"a = 3"))
+        self.held_back("This is not the held change")
+        path.unlink()
+        (self.p / "elsewhere").write_bytes(text)
+        path.symlink_to(self.p / "elsewhere")
+        self.held_back("Unexpected link")
+        self.handoff()  # puts the right text back
+        self.assertEqual((path.is_symlink(), path.read_bytes()), (False, text))
+        self.assertEqual(company.run(self.p)["settled"], ["test"])
+
+    def test_a_digest_that_names_another_text_is_refused(self):
+        rows, other = h.read(self.p / "approvals.json"), "0" * 64
+        text, receipt = self.saved().read_bytes(), h.read(self.saved().with_suffix(".json"))
+        rows["test"]["digest"] = other
+        h.save(self.p / "approvals.json", rows)
+        self.note("Digest " + other)
+        self.saved().write_bytes(text)
+        h.save(self.saved().with_suffix(".json"), dict(receipt, digest=other))
+        self.held_back("This is not the held change")
+
+    def test_a_change_needs_the_accepted_review_of_exactly_its_text(self):
+        path = self.saved().with_suffix(".json")
+        receipt = h.read(path)
+        for wrong in (dict(accept=False), dict(accept="true"), dict(digest="0" * 64)):
+            h.save(path, dict(receipt, **wrong))
+            self.held_back("This is not the held change")
+        path.unlink()
+        self.held_back("This is not the held change")
 
     def test_one_refusing_role_blocks_the_approval(self):
         for role, state in (("cto", "ready"), ("security", "blocked")):  # one repair, then it stops

@@ -520,14 +520,17 @@ def signature(row):
 
 
 def material(folder, key, digest):
-    """The exact held change as its reviewer saw it. Any other version is left to the handoff service."""
-    task = ledger(folder)["tasks"][key]
-    paths, patch = handoff.snapshot(read(folder / "config.json"), key, task, read(folder / "handoff.json"))
-    payload, current = handoff.assignment(folder, key, task, patch)
-    review = read(folder / "reviews" / (digest + ".json"))
-    require(current == digest == review["digest"] and review["accept"] is True, "This is not the held change")
-    return dict(json.loads(payload), digest=digest, paths=paths, independent_review=review["reason"],
-                worker_report=handoff.report(folder, key, task),
+    """The exact held change as its reviewer saw it, from the text the handoff service saved. Nothing here may start
+    Git: a worker can write the settings of its repository, and those can name programs. The handoff service reads the
+    worktree again before it merges, so a later version never uses this approval."""
+    path, row = handoff.reviewed(folder, digest), read(folder / "approvals.json")[key]
+    require(not path.is_symlink(), "Unexpected link")
+    require(path.is_file(), "The merge service has to save the text of this change first")
+    payload, review = path.read_bytes(), read(path.with_suffix(".json"), {})
+    require(hashlib.sha256(payload).hexdigest() == digest == row["digest"] == review.get("digest")
+            and review["accept"] is True, "This is not the held change")
+    return dict(json.loads(payload), digest=digest, paths=row["paths"], independent_review=review["reason"],
+                worker_report=handoff.report(folder, key, ledger(folder)["tasks"][key]),
                 engineering_evidence=handoff.evidence(folder, key, digest)[1])
 
 
