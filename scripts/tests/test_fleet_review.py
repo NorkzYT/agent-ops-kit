@@ -107,7 +107,8 @@ class Reviewer(Home):
         (self.project / "review.json").write_text('{"after_quota": "gpt-6.2-sol"}')
         self.assertIn("Connection refused", self.review(error="HTTP 429: usage limit").stderr)
 
-    def proxy(self, reply, status=200, finish=dict(finish_reason="stop"), served=dict(model="gpt-6.2-sol"), **options):
+    def proxy(self, reply, status=200, finish=dict(finish_reason="stop"), served=dict(model="gpt-6.2-sol"),
+              refusal=None, **options):
         """A mock CLIProxyAPI and review.json. Returns the list of requests it gets."""
         asked = []
 
@@ -119,7 +120,8 @@ class Reviewer(Home):
                 content = reply.replace("CODE", "VERDICT-" + code)
                 self.send_response(status)
                 self.end_headers()
-                self.wfile.write(json.dumps(dict(served, choices=[dict(finish, message=dict(content=content))])).encode())
+                message = dict(content=content, refusal=refusal)
+                self.wfile.write(json.dumps(dict(served, choices=[dict(finish, message=message)])).encode())
 
             def log_message(self, *args):
                 pass
@@ -162,10 +164,14 @@ class Reviewer(Home):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual((result.stdout, len(asked)), ("", 1))
                 self.assertIn(message, result.stderr)
+                self.assertNotIn("Cannot help", result.stderr)
 
     def test_unfinished_gpt_answer_is_an_error(self):
         for finish in (dict(finish_reason="length"), {}):
             self.refused("the answer ended with", finish=finish)
+
+    def test_refusal_beside_an_acceptance_is_an_error(self):
+        self.refused("gpt-6.2-sol refused", refusal="Cannot help")
 
     def test_answer_of_another_model_is_an_error(self):
         for served in (dict(model="gpt-6.1-terra"), dict(model="gpt-6.2-sol-mini"), {}):

@@ -92,6 +92,8 @@ def ask_gpt(model, prompt):
     choice = answer["choices"][0]
     if choice.get("finish_reason") != "stop":
         raise ValueError(f"No review: the answer ended with {choice.get('finish_reason')}")
+    if choice["message"].get("refusal"):
+        raise ValueError(f"No review: {model} refused")
     return choice["message"]["content"]
 
 
