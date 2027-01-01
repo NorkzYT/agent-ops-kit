@@ -146,12 +146,15 @@ on the board changes nothing. If the board or Orca does not answer, a later pass
 ## Settings
 
 `managers/company.json` holds `enabled`, `provider`, `model`, `timezone`,
-`approves` and `check_hosts`. The default is `claude-hermes` with `claude-sonnet-5-6`, and `approves` is off.
+`approves`, `check_hosts` and the optional `daily_answers`.
+The default is `claude-hermes` with `claude-sonnet-5-6`, and `approves` is off.
 `claude-hermes` gives a role only the tools Hermes offers it, `claude-max` a full shell. A company made before
 this default still names `claude-max`, so change it there. Also take the claude-max proxy (port 3456) out of
 `fallback_providers` in the Hermes profiles of all roles and specialists, or Hermes uses it when
 `claude-hermes` is busy.
-The service gives at most 150 answers per project and day. When that stops one, your page says so and how many
+The service gives at most 150 answers per project and day. Set `daily_answers` to a whole number from 1 to 1000
+to change that for one project: a higher number counts as 1000, any other value as 150.
+When the limit stops an answer, your page says so and how many
 notes wait, until midnight in `timezone`. With [kit watch](owner-messages.md) you also get this once a day in Orca.
 Sign-offs of held changes do not count, each exact change gets three tries instead. Reports and task text
 go to that provider, with `approves` also the full diff, worker's report and evidence
