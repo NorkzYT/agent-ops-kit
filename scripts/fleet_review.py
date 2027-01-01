@@ -86,7 +86,13 @@ def ask_gpt(model, prompt):
                           {"Authorization": "Bearer " + keys["CLIPROXY_API_KEY"].strip().strip("\"'"),
                            "Content-Type": "application/json"})
     with client.open(req, timeout=SECONDS) as response:
-        return json.load(response)["choices"][0]["message"]["content"]
+        answer = json.load(response)
+    if not re.fullmatch(re.escape(model) + r"(-\d{4}-\d\d-\d\d)?", str(answer.get("model"))):
+        raise ValueError(f"No review: {answer.get('model')} answered instead of {model}")
+    choice = answer["choices"][0]
+    if choice.get("finish_reason") != "stop":
+        raise ValueError(f"No review: the answer ended with {choice.get('finish_reason')}")
+    return choice["message"]["content"]
 
 
 def main():

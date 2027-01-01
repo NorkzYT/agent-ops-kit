@@ -107,7 +107,7 @@ class Reviewer(Home):
         (self.project / "review.json").write_text('{"after_quota": "gpt-6.2-sol"}')
         self.assertIn("Connection refused", self.review(error="HTTP 429: usage limit").stderr)
 
-    def proxy(self, reply, status=200, **options):
+    def proxy(self, reply, status=200, finish=dict(finish_reason="stop"), served=dict(model="gpt-6.2-sol"), **options):
         """A mock CLIProxyAPI and review.json. Returns the list of requests it gets."""
         asked = []
 
@@ -119,7 +119,7 @@ class Reviewer(Home):
                 content = reply.replace("CODE", "VERDICT-" + code)
                 self.send_response(status)
                 self.end_headers()
-                self.wfile.write(json.dumps(dict(choices=[dict(message=dict(content=content))])).encode())
+                self.wfile.write(json.dumps(dict(served, choices=[dict(finish, message=dict(content=content))])).encode())
 
             def log_message(self, *args):
                 pass
@@ -153,6 +153,28 @@ class Reviewer(Home):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual((result.stdout, len(asked)), ("", 1))
         self.assertFalse((self.root / "seen.json").exists())
+
+    def refused(self, message, **answer):
+        for route in ("judge", "after_quota"):
+            with self.subTest(route=route, **answer):
+                asked = self.proxy(f"CODE {YES}", **answer, **{route: "gpt-6.2-sol"})
+                result = self.review(error="HTTP 429: usage limit")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((result.stdout, len(asked)), ("", 1))
+                self.assertIn(message, result.stderr)
+
+    def test_unfinished_gpt_answer_is_an_error(self):
+        for finish in (dict(finish_reason="length"), {}):
+            self.refused("the answer ended with", finish=finish)
+
+    def test_answer_of_another_model_is_an_error(self):
+        for served in (dict(model="gpt-6.1-terra"), dict(model="gpt-6.2-sol-mini"), {}):
+            self.refused("answered instead of gpt-6.2-sol", served=served)
+
+    def test_dated_name_of_the_judge_passes(self):
+        self.proxy(f"CODE {YES}", served=dict(model="gpt-6.2-sol-2026-11-01"), judge="gpt-6.2-sol")
+        result = self.review()
+        self.assertEqual(json.loads(result.stdout), dict(accept=True, reason="Fine.", model="gpt-6.2-sol"), result.stderr)
 
     def test_judge_must_be_a_gpt_model(self):
         for name in ("opus", "", None):
