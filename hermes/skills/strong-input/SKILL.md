@@ -113,8 +113,14 @@ to the builder's own family.
 
 When a program calls the judge instead of you, each of these must end as an error with no verdict: an answer cut off
 by length (`finish_reason` other than `stop`), a missing or different `model` name in the response, a filled `refusal`
-field, a timeout, and text that does not parse. Otherwise a broken answer can count as approval. Test each with a mock,
-then make one real call through the same code, because a proxy can return another model name than you asked for.
+field, a filled top-level `error` beside a normal answer, a timeout, and text that does not parse. Otherwise a broken
+answer can count as approval. A settings file of the wrong shape (a list instead of an object) must also stop with an
+error before any model is asked, because a missed `judge` key silently brings the builder's own family back. Test each
+with a mock, then make one real call through the same code, because a proxy can return another model name than you asked
+for.
+
+For a second or later review, give the judge its earlier findings to mark as fixed or not fixed, list what was accepted
+by design, and ask only for new flaws. Otherwise it repeats settled points and the rounds do not end.
 
 ## 6. Climb the autonomy ladder
 
