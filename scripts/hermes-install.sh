@@ -189,6 +189,7 @@ if [[ "$AUX_COMPRESSION_ROUTE" == "cliproxy" ]]; then
   AUX_COMPRESSION_API_KEY='${CLIPROXY_API_KEY}'
   AUX_COMPRESSION_MODEL="$(getenv AUX_COMPRESSION_MODEL gpt-6.1-terra)"
   AUX_GOAL_JUDGE_MODEL="$(getenv AUX_GOAL_JUDGE_MODEL gpt-6.2-sol)"
+  [[ "$AUX_GOAL_JUDGE_MODEL" == gpt-* ]] || die "AUX_GOAL_JUDGE_MODEL=$AUX_GOAL_JUDGE_MODEL must name a GPT model (gpt-...)"
   aux_comp_fb="$(getenv AUX_COMPRESSION_FALLBACK_MODEL none)"
   if [[ "$aux_comp_fb" != "none" && "$aux_comp_fb" != "$AUX_COMPRESSION_MODEL" ]]; then
     AUX_COMPRESSION_FALLBACK_CHAIN="$(printf '[{provider: custom, model: "%s", base_url: "%s", key_env: CLIPROXY_API_KEY}]' \

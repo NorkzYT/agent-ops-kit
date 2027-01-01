@@ -244,7 +244,7 @@ ck "default model is not luna"            "! grep -qE '^  default: gpt-5.6-luna'
 # --- model-floor scenario: a stale explicit GPT override below 6.1/Terra in
 # .env (each key the installer renders or forwards) is refused before anything
 # is written; the error names the key and the migration planner, never a secret.
-floor_case() {  # label, KEY=VALUE line
+floor_case() {  # label, KEY=VALUE line, expected hint (default: the migration planner)
   local hhf="$tmp/hermes-floor-$1" envff="$tmp/fixture-floor-$1.env" key="${2%%=*}"
   grep -v "^$key=" "$envf" | sed "s#^HERMES_HOME=.*#HERMES_HOME=$hhf#" > "$envff"
   printf '%s\n' "$2" >> "$envff"
@@ -254,7 +254,7 @@ floor_case() {  # label, KEY=VALUE line
   local rcf=$?
   ck "floor $1: refused (rc=$rcf)"          "[[ $rcf -ne 0 ]]"
   ck "floor $1: no config written"          "[[ ! -e '$hhf/config.yaml' ]]"
-  ck "floor $1: names key + migration"      "grep -q '$key=' '$tmp/out-floor-$1.log' && grep -q 'model-floor-migrate.py' '$tmp/out-floor-$1.log'"
+  ck "floor $1: names key + hint"           "grep -q '$key=' '$tmp/out-floor-$1.log' && grep -q '${3:-model-floor-migrate.py}' '$tmp/out-floor-$1.log'"
   ck "floor $1: no secret in output"        "! grep -qE 'cptest|secrettoken123' '$tmp/out-floor-$1.log'"
 }
 floor_case hermes-luna    "HERMES_MODEL=gpt-5.6-luna"
@@ -262,6 +262,7 @@ floor_case hermes-typo    "HERMES_MODEL=gpt-6-1-terra"
 floor_case aux-comp       "AUX_COMPRESSION_MODEL=gpt-5.6-terra"
 floor_case aux-comp-fb    "AUX_COMPRESSION_FALLBACK_MODEL=gpt-5.6-luna"
 floor_case aux-judge      "AUX_GOAL_JUDGE_MODEL=gpt-5.6-sol"
+floor_case judge-claude   "AUX_GOAL_JUDGE_MODEL=claude-sonnet-4-6" "must name a GPT model"
 floor_case honcho         "HONCHO_MODEL=gpt-5.6-terra"
 floor_case classifier     "MODEL_ROUTER_SPECIALIST_CLASSIFIER_MODEL=gpt-5.6-sol"
 floor_case gpt-list       "MODEL_ROUTER_GPT_MODELS=gpt-6.1-terra,gpt-6-astra"
