@@ -371,7 +371,8 @@ It reads `config.yaml` structurally (PyYAML node graph; PyYAML is required) and
 `model.default`/`model.model`, `auxiliary.<task>.model`, `delegation.model`,
 the legacy `compression.summary_model` and `smart_model_routing.cheap_model.model`
 and the router's `specialist_classifier_model` become `gpt-6.1-terra` (never Sol
-or Astra); below-floor entries are removed from `fallback_providers`, legacy
+or Astra), except the goal judge (`auxiliary.goal_judge.model`, `AUX_GOAL_JUDGE_MODEL`),
+which becomes its default `gpt-6.2-sol`; below-floor entries are removed from `fallback_providers`, legacy
 `fallback_model` (becomes `{}`), `auxiliary.<task>.fallback_chain` and
 `delegation.fallback_providers` (an emptied list becomes `[]`), and from
 `available_gpt_models`/`MODEL_ROUTER_GPT_MODELS`; in `.env`
