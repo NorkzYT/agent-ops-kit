@@ -103,6 +103,9 @@ auxiliary:
     api_key: "{SECRET}"
     reasoning_effort: low
     fallback_chain: [{{provider: custom, model: "gpt-5.6-luna", base_url: "http://127.0.0.1:8317/v1", key_env: CLIPROXY_API_KEY}}]
+  goal_judge:
+    provider: custom
+    model: gpt-5.6-sol
 
 plugins:
   enabled:
@@ -136,6 +139,7 @@ export HERMES_MODEL="gpt-5.6-luna"
 HONCHO_MODEL=gpt-5.6-terra
 AUX_COMPRESSION_MODEL=gpt-5.6-terra # pre-floor
 AUX_COMPRESSION_FALLBACK_MODEL=gpt-5.6-luna
+AUX_GOAL_JUDGE_MODEL=gpt-5.6-sol
 MODEL_ROUTER_SPECIALIST_CLASSIFIER_MODEL=gpt-5.6-sol
 MODEL_ROUTER_GPT_MODELS=gpt-5.6-luna,gpt-6.1-terra,gpt-6.2-sol
 HERMES_CODING_MODEL=opus
@@ -316,6 +320,7 @@ class Migration(unittest.TestCase):
         env = self.kit_env.read_text()
         for want in ('export HERMES_MODEL="gpt-6.1-terra"\n', "HONCHO_MODEL=gpt-6.1-terra\n",
                      "AUX_COMPRESSION_MODEL=gpt-6.1-terra # pre-floor\n", "AUX_COMPRESSION_FALLBACK_MODEL=none\n",
+                     "AUX_GOAL_JUDGE_MODEL=gpt-6.1-terra\n",
                      "MODEL_ROUTER_SPECIALIST_CLASSIFIER_MODEL=gpt-6.1-terra\n",
                      "MODEL_ROUTER_GPT_MODELS=gpt-6.1-terra,gpt-6.2-sol\n", "HERMES_CODING_MODEL=opus\n",
                      "PRIVATE_HONCHO_MODEL=qwen3.5:27b\n", f"CLIPROXY_API_KEY={SECRET}\n"):

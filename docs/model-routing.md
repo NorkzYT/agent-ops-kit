@@ -334,7 +334,7 @@ router never upgrades a task to Astra on its own.
   (historical benchmark results still re-score).
 - **Install time.** `make hermes-install` refuses a below-floor
   `HERMES_MODEL`, `AUX_MODEL`, `AUX_FALLBACK_MODEL`, `AUX_COMPRESSION_MODEL`,
-  `AUX_COMPRESSION_FALLBACK_MODEL`, `HONCHO_MODEL`,
+  `AUX_COMPRESSION_FALLBACK_MODEL`, `AUX_GOAL_JUDGE_MODEL`, `HONCHO_MODEL`,
   `MODEL_ROUTER_SPECIALIST_CLASSIFIER_MODEL`, `MODEL_ROUTER_GPT_MODELS` or
   `KNOWLEDGE_CLASSIFY_MODEL` before writing anything; `make init` refuses a
   below-floor `HONCHO_MODEL`.
@@ -576,6 +576,11 @@ Cheap, high-volume helper calls (`auxiliary.title_generation` /
   while the main model points at the configured CLIProxyAPI.
 - **Compression** uses CLIProxyAPI `gpt-6.1-terra` with no fallback
   ([below](#compression-on-cliproxyapi-default)).
+- **Goal judge** (`auxiliary.goal_judge`, decides whether a `/goal` is done) uses
+  CLIProxyAPI `gpt-6.2-sol` (`AUX_GOAL_JUDGE_MODEL`) at `medium` effort, 180 s and
+  no fallback. Claude writes the code, and a model favours work of its own family.
+  `AUX_COMPRESSION_ROUTE=aux` moves it to the title-generation route with
+  compression: with `AUX_BASE_URL` set it is the local `AUX_MODEL`, thinking off.
 
 The installer still reads `AUX_BASE_URL` / `AUX_MODEL` / `AUX_FALLBACK_MODEL` /
 `AUX_PROVIDER` as an optional override that moves title generation to a local

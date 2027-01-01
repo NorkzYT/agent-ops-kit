@@ -656,6 +656,25 @@ class InstallerRenderTest(_InstallerFixture):
         self.assertEqual(self.get(cfg, "auxiliary.compression.model"), "gpt-6.1-terra")
         self.assertEqual(self.get(cfg, "auxiliary.title_generation.provider"), "auto")
 
+    def test_goal_judge_is_sol_on_cliproxy_and_local_on_a_local_route(self):
+        import yaml
+        ollama = "AUX_BASE_URL=http://100.64.0.10:11434/v1\n"
+
+        def judge(extra):
+            r = self.install(extra, "--force")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return yaml.safe_load((self.home / "config.yaml").read_text())["auxiliary"]["goal_judge"]
+
+        cloud = dict(provider="custom", model="gpt-6.2-sol", base_url="http://127.0.0.1:8317/v1",
+                     api_key="${CLIPROXY_API_KEY}", reasoning_effort="medium", extra_body={}, timeout=180, fallback_chain=[])
+        self.assertEqual(judge(""), cloud)
+        self.assertEqual(judge(ollama), cloud)
+        self.assertEqual(judge("AUX_GOAL_JUDGE_MODEL=gpt-6.1-sol\n"), dict(cloud, model="gpt-6.1-sol"))
+        # The local compression route keeps the judge local too, whatever model is set.
+        self.assertEqual(judge(ollama + "AUX_COMPRESSION_ROUTE=aux\nAUX_GOAL_JUDGE_MODEL=gpt-6.2-sol\n"),
+                         dict(cloud, model="qwen3.5:27b", base_url="http://100.64.0.10:11434/v1", api_key="",
+                              reasoning_effort="", extra_body={"reasoning_effort": "none"}))
+
     def test_compression_model_overrides_and_invalid_route(self):
         cfg = self.home / "config.yaml"
         r = self.install("AUX_COMPRESSION_MODEL=gpt-6.2-sol\nAUX_COMPRESSION_FALLBACK_MODEL=gpt-6.2-sol\n", "--force")

@@ -23,7 +23,7 @@ rewritten, byte-for-byte:
   ``auxiliary.<task>.model``, ``delegation.model``, the legacy
   ``compression.summary_model`` and ``smart_model_routing.cheap_model.model``,
   model-router ``specialist_classifier_model``; ``.env`` HERMES_MODEL,
-  HONCHO_MODEL, AUX_MODEL, AUX_COMPRESSION_MODEL,
+  HONCHO_MODEL, AUX_MODEL, AUX_COMPRESSION_MODEL, AUX_GOAL_JUDGE_MODEL,
   MODEL_ROUTER_SPECIALIST_CLASSIFIER_MODEL, KNOWLEDGE_CLASSIFY_MODEL.
 * fallbacks: a below-floor GPT entry is removed, never replaced
   (``fallback_providers``, legacy ``fallback_model``,
@@ -88,7 +88,7 @@ except ImportError:  # refused below: no regex fallback for config.yaml
     yaml = None
 
 TERRA = mf.DEFAULT_MODEL
-ENV_SINGLE = ("HERMES_MODEL", "HONCHO_MODEL", "AUX_MODEL", "AUX_COMPRESSION_MODEL",
+ENV_SINGLE = ("HERMES_MODEL", "HONCHO_MODEL", "AUX_MODEL", "AUX_COMPRESSION_MODEL", "AUX_GOAL_JUDGE_MODEL",
               "MODEL_ROUTER_SPECIALIST_CLASSIFIER_MODEL", "KNOWLEDGE_CLASSIFY_MODEL")
 ENV_FALLBACK = {"AUX_COMPRESSION_FALLBACK_MODEL": "none", "AUX_FALLBACK_MODEL": ""}
 ENV_LIST = ("MODEL_ROUTER_GPT_MODELS",)
