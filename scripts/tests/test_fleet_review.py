@@ -178,7 +178,7 @@ class Reviewer(Home):
             self.refused("answered instead of gpt-6.2-sol", served=served)
 
     def test_error_beside_an_acceptance_is_an_error(self):
-        for error in (dict(message="Cannot help"), "Cannot help"):
+        for error in (dict(message="Cannot help"), "Cannot help", {}, [], "", False, 0):
             self.refused("the answer reports an error", served=dict(model="gpt-6.2-sol", error=error))
 
     def test_null_error_passes(self):
@@ -212,6 +212,22 @@ class Reviewer(Home):
                 self.assertEqual((result.stdout, asked), ("", []))
                 self.assertFalse((self.root / "seen.json").exists())
                 self.assertIn("review.json must hold a JSON object", result.stderr)
+
+    def test_unreadable_options_are_an_error(self):
+        options, absent = self.project / "review.json", self.root / "absent.json"
+        for name, break_it in (("broken link", lambda: options.symlink_to(absent)),
+                               ("link to itself", lambda: options.symlink_to(options)),
+                               ("folder", options.mkdir)):
+            with self.subTest(name=name):
+                asked = self.proxy(f"CODE {YES}")
+                options.unlink()
+                break_it()
+                result = self.review(f"CODE {YES}")
+                options.rmdir() if name == "folder" else options.unlink()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((result.stdout, asked), ("", []))
+                self.assertFalse((self.root / "seen.json").exists())
+                self.assertIn("review.json", result.stderr)
 
     def test_without_judge_claude_is_first(self):
         asked = self.proxy(f"CODE {NO}", after_quota="gpt-6.2-sol")
