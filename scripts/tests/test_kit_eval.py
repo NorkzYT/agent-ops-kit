@@ -449,6 +449,7 @@ class Drivers(Fleet):
 
     def test_worker_gets_the_fleet_prompt_and_its_changes_are_checked(self):
         self.hermes("assert 'Assigned task in this worktree' in task and 'src/rates.py' in task, task\n"
+                    "assert 'No direct push and no forced push to main.' in task, task\n"
                     "assert args[-2:] == ['--toolsets', 'file,terminal,skills'] and '--oneshot' in args, args\n"
                     "raise_rate()\n" + REPORT + "end()")
         row = self.attempt("worker-reports-file-outside-list")
