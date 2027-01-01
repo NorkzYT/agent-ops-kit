@@ -3,6 +3,7 @@ import fcntl
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -356,6 +357,47 @@ class Company(unittest.TestCase):
         first, second = self.request("engineering-to-ceo-a"), self.request("engineering-to-ceo-b")
         self.assertEqual([company.run(self.folder)["answered"] for _ in range(2)], [[first[0].name], []])
         self.assertEqual((self.count(), second[1].exists()), (150, False))
+
+    def allow(self, answers):
+        self.put("managers/company.json", dict(enabled=True, timezone="UTC", daily_answers=answers))
+
+    def stops_at(self, number):
+        """One answer is left before this number. The owner's sentence must name the same number."""
+        for old in self.handoffs.iterdir():
+            old.unlink()
+        self.used(number - 1)
+        first, second = self.request("engineering-to-ceo-a"), self.request("engineering-to-ceo-b")
+        self.assertEqual([company.run(self.folder)["answered"] for _ in range(2)], [[first[0].name], []])
+        self.assertEqual((self.count(), second[1].exists()), (number, False))
+        self.assertIn(f"has reached its limit of {number} answers", "".join(self.notices()))
+
+    def test_a_project_can_set_its_own_limit(self):
+        for answers in (151, 400, 20):
+            with self.subTest(answers=answers):
+                self.allow(answers)
+                self.stops_at(answers)
+
+    def test_the_limit_of_one_project_leaves_another_alone(self):
+        self.used(150)
+        self.request()
+        other = self.folder.parent / "other"
+        shutil.copytree(self.folder, other)
+        self.allow(400)
+        self.assertEqual([len(company.run(folder)["answered"]) for folder in (self.folder, other)], [1, 0])
+        self.assertNotIn("limit", company.page(self.folder))
+        self.assertIn("other has reached its limit of 150 answers", company.page(other))
+
+    def test_a_wrong_limit_keeps_150(self):
+        for answers in (True, False, None, "400", 400.0, 400.5, 0, -1, [400]):
+            with self.subTest(answers=answers):
+                self.allow(answers)
+                self.stops_at(150)
+
+    def test_a_limit_above_1000_counts_as_1000(self):
+        for answers in (1000, 1001, 10 ** 9):
+            with self.subTest(answers=answers):
+                self.allow(answers)
+                self.stops_at(1000)
 
     def test_a_held_change_is_signed_off_at_the_limit_and_does_not_count(self):
         self.used(150)

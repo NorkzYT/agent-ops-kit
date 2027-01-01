@@ -124,7 +124,7 @@ there is something to do.
 
 | When | What happens | Model | Switch it on |
 |------|--------------|-------|--------------|
-| Every 3 minutes | The roles of a company answer each other's open questions, at most 150 a day per project | when a question is open | `make company` |
+| Every 3 minutes | The roles of a company answer each other's open questions, at most 150 a day per project unless its `daily_answers` says otherwise | when a question is open | `make company` |
 | Every 3 minutes | Finished changes are reviewed, tested, combined and pushed to the draft pull request, GitHub's checks are read, waiting tasks start | for reviews and workers | `make fleet-handoff-install` |
 | Every minute | The load is noted, and test machines get fewer CPUs while the computer is overloaded | no | [`make resource-limits-install`](docs/resource-limits.md) |
 | Every 5 minutes | A plain check looks at Docker, your sites, timers and projects. One of your Orca bots tells you when something needs you | only to pass on a message | [`make kit-watch-install`](docs/owner-messages.md) |
