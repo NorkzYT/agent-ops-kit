@@ -337,7 +337,8 @@ router never upgrades a task to Astra on its own.
   `AUX_COMPRESSION_FALLBACK_MODEL`, `AUX_GOAL_JUDGE_MODEL`, `HONCHO_MODEL`,
   `MODEL_ROUTER_SPECIALIST_CLASSIFIER_MODEL`, `MODEL_ROUTER_GPT_MODELS` or
   `KNOWLEDGE_CLASSIFY_MODEL` before writing anything; `make init` refuses a
-  below-floor `HONCHO_MODEL`.
+  below-floor `HONCHO_MODEL`. With `AUX_COMPRESSION_ROUTE=aux` the compression
+  and goal judge values are unused and not checked; `AUX_MODEL` is.
 - **Restart preflight (auxiliary paths).** Auxiliary calls (compression,
   title generation, vision, side questions), their `fallback_chain`, and the
   iteration-limit summary do not pass through the router's
