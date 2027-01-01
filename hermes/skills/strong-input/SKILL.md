@@ -111,6 +111,11 @@ write one sentence for what does not, and judge the changed version again. If th
 judged" and do not accept the work. Undoable work may stay on its branch; a one-way door waits. Never fall back silently
 to the builder's own family.
 
+When a program calls the judge instead of you, each of these must end as an error with no verdict: an answer cut off
+by length (`finish_reason` other than `stop`), a missing or different `model` name in the response, a filled `refusal`
+field, a timeout, and text that does not parse. Otherwise a broken answer can count as approval. Test each with a mock,
+then make one real call through the same code, because a proxy can return another model name than you asked for.
+
 ## 6. Climb the autonomy ladder
 
 First sort each action. A two-way door can be undone with a checkout or snapshot. A one-way door sends something to a
