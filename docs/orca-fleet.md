@@ -861,7 +861,9 @@ Provide three reviewed operator adapters in the same folder. Give them mode 0700
   [this setup](#run-coding-workers-as-hermes-sessions). A busy bridge or an
   unclear answer is an error, and the change is not accepted. To ask GPT when the
   Claude limit is reached, add `review.json` with `{"after_quota": "gpt-6.2-sol"}`,
-  only where both cloud providers are authorized. Keep the previous
+  only where both cloud providers are authorized. A model favours work of its own family, so
+  `{"judge": "gpt-6.2-sol"}` makes that GPT model the reviewer from the start, at medium effort through
+  CLIProxyAPI. Claude is then never asked, and a failed judge is an error. Keep the previous
   `review-patch` under another name to go back.
 - `check-patch` reads a JSON list of task IDs and runs focused tests against
   the staged integration tree. Require a nonzero exit on failure. The service's
