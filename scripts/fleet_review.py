@@ -87,6 +87,8 @@ def ask_gpt(model, prompt):
                            "Content-Type": "application/json"})
     with client.open(req, timeout=SECONDS) as response:
         answer = json.load(response)
+    if answer.get("error"):
+        raise ValueError("No review: the answer reports an error")
     if not re.fullmatch(re.escape(model) + r"(-\d{4}-\d\d-\d\d)?", str(answer.get("model"))):
         raise ValueError(f"No review: {answer.get('model')} answered instead of {model}")
     choice = answer["choices"][0]
@@ -105,6 +107,8 @@ def main():
     prompt = f"{PROMPT}\n\n{data}\n\n{END.format(code=code)}"
     options = Path(__file__).resolve().with_name("review.json")
     options = json.loads(options.read_text()) if options.exists() else {}
+    if not isinstance(options, dict):
+        raise ValueError("review.json must hold a JSON object")
     if "judge" in options:
         model = options["judge"]
         if not str(model).startswith("gpt-"):

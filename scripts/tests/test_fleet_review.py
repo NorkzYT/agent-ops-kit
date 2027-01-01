@@ -177,6 +177,17 @@ class Reviewer(Home):
         for served in (dict(model="gpt-6.1-terra"), dict(model="gpt-6.2-sol-mini"), {}):
             self.refused("answered instead of gpt-6.2-sol", served=served)
 
+    def test_error_beside_an_acceptance_is_an_error(self):
+        for error in (dict(message="Cannot help"), "Cannot help"):
+            self.refused("the answer reports an error", served=dict(model="gpt-6.2-sol", error=error))
+
+    def test_null_error_passes(self):
+        for route in ("judge", "after_quota"):
+            with self.subTest(route=route):
+                self.proxy(f"CODE {YES}", served=dict(model="gpt-6.2-sol", error=None), **{route: "gpt-6.2-sol"})
+                result = self.review(error="HTTP 429: usage limit")
+                self.assertEqual(json.loads(result.stdout), dict(accept=True, reason="Fine.", model="gpt-6.2-sol"), result.stderr)
+
     def test_dated_name_of_the_judge_passes(self):
         self.proxy(f"CODE {YES}", served=dict(model="gpt-6.2-sol-2026-11-01"), judge="gpt-6.2-sol")
         result = self.review()
@@ -190,6 +201,17 @@ class Reviewer(Home):
                 self.assertIn("judge must name a GPT model", result.stderr)
                 self.assertEqual((result.stdout, asked), ("", []))
         self.assertFalse((self.root / "seen.json").exists())
+
+    def test_options_must_be_an_object(self):
+        for options in ([dict(judge="gpt-6.2-sol")], [], "gpt-6.2-sol", None):
+            with self.subTest(options=options):
+                asked = self.proxy(f"CODE {YES}")
+                (self.project / "review.json").write_text(json.dumps(options))
+                result = self.review(f"CODE {YES}")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((result.stdout, asked), ("", []))
+                self.assertFalse((self.root / "seen.json").exists())
+                self.assertIn("review.json must hold a JSON object", result.stderr)
 
     def test_without_judge_claude_is_first(self):
         asked = self.proxy(f"CODE {NO}", after_quota="gpt-6.2-sol")
