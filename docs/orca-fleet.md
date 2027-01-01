@@ -564,19 +564,23 @@ Limits to know:
 
 ### Runs without your GitHub sign-in
 
-Agents and test commands that the kit starts get no GitHub sign-in through `git` or
+The runs listed below get no GitHub sign-in through `git` or
 `gh`. `scripts/git_sign_in.py` sets this for the one run and leaves your own settings alone:
 
 - Git's list of sign-in helpers is emptied, for all addresses and for github.com. Your
   own `GIT_CONFIG_COUNT` entries stay, and these come after them.
 - Git asks nobody: `GIT_TERMINAL_PROMPT=0`, an empty `GIT_ASKPASS`, no `SSH_ASKPASS`.
+- Git over SSH fails, for every address: `GIT_SSH_COMMAND=false`. It wins over `GIT_SSH` and `core.sshCommand`.
+  `SSH_AUTH_SOCK` is removed, so no program finds your SSH agent through it.
 - `gh` gets an empty, read-only folder for its settings, no `GH_TOKEN`, `GITHUB_TOKEN`,
   `GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN`, and no way to the desktop's
-  keyring. So these runs cannot use the desktop session bus at all.
+  keyring. These runs do not find the desktop's session bus by its address, so `systemctl --user` and
+  `systemd-run --user` fail in them.
 
-It covers coding workers, reviewers, specialists, company roles, `check-patch`, all steps
+It covers coding workers, reviewers that use `fleet_review.py`, specialists, company roles, `check-patch`, all steps
 of `staging-runner`, `make knowledge-learn`, `make understand-update`, `make kit-eval` and
-the model behind both Claude bridges.
+the `claude` program that each of the two Claude bridges starts. `staging-runner` keeps the block that was built before its first step, also if
+somebody fills the empty folder of `gh` meanwhile, so that the way back always runs.
 
 **Run from a read-only copy.** An agent that may change your kit checkout could also
 change what starts the next worker. So the operator can keep a clean copy that nobody
@@ -636,6 +640,21 @@ path of the copy there too, because the supervisor of that worker is the
 `fleet-bridge-install` says that the bridge started only after it answers. Otherwise it
 fails and names the log.
 
+**Before an update of the checkout** look for variables of the block in the `.env` files of Hermes, because jobs that
+run from the checkout get the new code with the update, and specialists, company roles, `make knowledge-learn` and
+`make understand-update` do not start with one of them. In the checkout, with the full ID of the new commit:
+
+```bash
+commit=0000000000000000000000000000000000000000     # the full ID of the commit you reviewed
+git fetch -q origin
+GIT_NO_REPLACE_OBJECTS=1 git show "$commit:scripts/git_sign_in.py" | python3 -I - --env-files
+```
+
+It looks at `.env` and `.op.env` in `~/.hermes` and in each profile, at `~/.hermes/hermes-agent/.env`, and at the `.env`
+in `HERMES_AGENT_DIR` if that is set. It changes nothing and prints each file with the names it sets, never a value.
+Only the line `No .env file of Hermes sets a variable of the block` counts as clean. No output or any other output,
+for example because Git did not find the commit, is not a clean result. Remove the lines it names before you update.
+
 **After an update of the kit** install again, or worker and reviewer sandboxes keep the old version and a
 running bridge keeps the old code. A restart of a bridge ends the answers that are being written.
 
@@ -647,22 +666,35 @@ Without a copy, run `make fleet-coder APPLY=1`, `make fleet-bridge-install` and 
 If you use the Kanban workflow, run `make hermes-dev-workflow-apply` too: an older checkout lease
 takes these runs for possible writers and refuses.
 
+Before that, put `CLAUDE_BIN` and `CLAUDE_BIN_VERSION` into `.env` ([how](proxies.md)): without them the workers' bridge
+does not start, also after a mere restart. Run `make fleet-pause` for each project and wait until no worker or reviewer
+runs, because a session that starts while `fleet-coder` writes its files can fail. `make fleet-resume` ends the pause.
+
 **Look at your own adapters first.** A step of `staging-runner` or `check-patch` can fail if it needs a
-private fetch over HTTPS, a user service over the session bus such as `systemd-run --user`, rootless
-containers, or a sign-in that is kept in the desktop's keyring. Do that work in a job that is
+private fetch over HTTPS or any fetch over SSH, a user service over the session bus such as
+`systemd-run --user`, rootless containers, or a sign-in that is kept in the desktop's keyring. Do that work in a job that is
 approved to have the sign-in.
 
-**This stops mistakes, not a program that wants the sign-in.** Outside the worker sandbox, a program
+**This stops mistakes, not a program that wants the sign-in.**
+This block is not a security boundary. Other sign-in routes stay open.
+Agents can still sign in to GitHub by other ways. Outside the worker sandbox, a program
 can remove these settings or read the files of your sign-in. It also does not cover:
 
-- SSH keys, `~/.netrc`, and a token in a remote's address
+- `~/.netrc`, a token in a remote's address, and SSH keys that a program other than `git` uses
 - a token in `http.extraHeader` or an address rewritten by `url.<base>.insteadOf`, in any Git settings,
   also your own `~/.gitconfig`
 - a run that unsets the `GIT_CONFIG_*` variables, for example with `unset $(git rev-parse --local-env-vars)`:
   a `store` or `cache` helper then answers again
 - a token in a `.env` file of Hermes or in a startup file of your shell. Hermes reads `~/.hermes/.env` and
-  `~/.hermes/hermes-agent/.env` after the start, and what is in there can win. Keep none of the four tokens
-  there. The worker and reviewer sandboxes do not start when they can see one of these two files
+  `~/.hermes/hermes-agent/.env` after the start, and what is in there can win. With a profile it reads the `.env`
+  in the folder of that profile in place of the first. Keep none of the four tokens in any of them. The worker and
+  reviewer sandboxes do not start when they can see one of the first two, and they do not show the profiles.
+  Specialists, company roles, `make knowledge-learn` and `make understand-update` do not start when a `.env` or
+  `.op.env` that Hermes would read sets a variable of the block, also an empty one. The error has the name and no value.
+  Specialists and company roles use only the
+  profiles below `~/.hermes`, also if `HERMES_HOME` names another folder
+- other files and variables with a sign-in, programs that do not use `git` or `gh`, and everything outside the
+  runs listed above
 - agents that Orca starts: your chats, automations, manager visits and `make fleet-dispatch`
 - Claude Code sessions of the service from `make claude-proxy-install`
 - jobs that may push: `publish.py`, `work_push.py` and the company backup keep their sign-in

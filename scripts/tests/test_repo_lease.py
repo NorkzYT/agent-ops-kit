@@ -14,6 +14,7 @@ Run: python3 -m unittest discover -s scripts/tests -p 'test_repo_lease.py'
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import pwd
@@ -669,6 +670,55 @@ class ManifestTest(TempRepo):
         rl.register_scanner(self.co, ["sudo", "-n", "/bin/true"])
         return rl.adopt_manifest(task, self.identity(), git or rl.default_git, str(src), owner=owner or self.owner(task=task),
                                  scan_runner=runner or self.passing_runner())
+
+    def test_the_command_line_writes_nothing_after_a_fault_in_the_reading_of_a_process(self):
+        """adopt, preflight and checkpoint as the workflow calls them, each with a fault first and then without. The process
+        is a real git read that is no child of this run. Only the scanner is made up."""
+        rl.register_scanner(self.co, ["sudo", "-n", "/bin/true"])
+        adaptor = mock.patch.object(rl, "is_managed_worker", lambda cmd: cmd == rl.proc_cmdline(os.getppid()))
+        adaptor.start()
+        self.addCleanup(adaptor.stop)
+        fifo = self.tmp / "in"
+        os.mkfifo(fifo)
+        self.addCleanup(os.close, os.open(fifo, os.O_RDWR))  # git reads from it and stays
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k not in ("PAGER", "LESS", "LESSOPEN")}
+        out = subprocess.run(["sh", "-c", 'git cat-file --batch > /dev/null 2>&1 < "$1" & echo $!', "x", str(fifo)],
+                             cwd=self.co, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
+        pid = int(out.stdout)
+        self.addCleanup(VSCodeServerTest._kill_pid, pid)
+        time.sleep(0.5)
+        self.assertEqual(Path(rl.proc_exe(pid)).name, "git")
+        hits = scan_runner(1, f"MATCH: PID={pid} CWD={self.co}\nBLOCKED: 1 matching processes.\n")
+        self.dirty_fixture()
+        src, _ = self.inventory()
+        where = ["--task", "t_1", "--checkout", self.co]
+        commands = {"adopt": (["adopt", *where, "--manifest", str(src)], rl.manifest_path("t_1")),
+                    "preflight": (["preflight", *where, "--repo", self.url, "--branch", "feat/x", "--owner-pid", str(os.getppid())],
+                                  rl.baseline_path("t_1")),
+                    "checkpoint": (["checkpoint", *where], rl.manifest_path("t_1"))}
+
+        def run(argv):
+            with mock.patch("sys.stdout", new_callable=io.StringIO) as said, mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
+                code = rl.main(argv, scan_runner=hits, hermes=show_runner(bound_show()))
+            return code, said.getvalue() + errors.getvalue()
+
+        def kept(path):
+            return path.read_bytes() if path.exists() else None
+        for name, (argv, written) in commands.items():
+            if name == "checkpoint":
+                Path(self.co, "later.go").write_text("package y\n")  # so that a checkpoint has something to record
+            before = kept(written)
+            for fault in (RuntimeError, OSError, KeyError, ValueError):
+                with self.subTest(name, fault=fault.__name__), mock.patch.object(rl, "git_environ_refusal", side_effect=fault("made-up-value")):
+                    code, text = run(argv)
+                    self.assertIn(code, (2, 3), text)
+                    self.assertIn(f"pid {pid}: unknown", text)
+                    self.assertNotIn("made-up-value", text)
+                    self.assertEqual(kept(written), before, "nothing is written")
+            with self.subTest(name, fault=None):
+                code, text = run(argv)
+                self.assertEqual(code, 0, text)
+                self.assertNotEqual(kept(written), before, "the control: without the fault it is written")
 
     def dirty_fixture(self):
         Path(self.co, "a.txt").write_text("2\n")                     # modified
@@ -3027,13 +3077,15 @@ class UngrantedEnvironmentAndScriptTest(TempRepo):
 
     # An empty credential helper runs nothing and only clears the list. Any other value is a program.
     EMPTY = [("credential.helper", ""), ("credential.https://github.com.helper", ""),
-             ("credential.https://gist.github.com.helper", "")]
+             ("credential.https://gist.github.com.helper", ""), ("Credential.https://GitHub.com.HELPER", "")]
     HELPERS = {"a helper": [("credential.helper", "x")], "empty, then a helper": [*EMPTY, ("credential.helper", "!x")],
                "a helper, then empty": [("credential.helper", "store"), *EMPTY],
                "a helper for one address": [("credential.https://github.com.helper", "x"), *EMPTY],
                "no value": [*EMPTY, ("credential.helper", None)], "a space": [("credential.helper", " ")],
                "a line end": [("credential.helper", "\n")], "another key": [("credential.username", "")],
-               "a longer key": [("credential.helperx", "")], "another section": [("xcredential.helper", "")]}
+               "a longer key": [("credential.helperx", "")], "another section": [("xcredential.helper", "")],
+               "mixed case": [("Credential.Helper", "x")], "empty, then mixed case": [*EMPTY, ("CREDENTIAL.HELPER", "x")],
+               "mixed case for one address": [("Credential.https://GitHub.com.HELPER", "x"), *EMPTY]}
 
     @staticmethod
     def counted(entries):
@@ -3083,6 +3135,65 @@ class UngrantedEnvironmentAndScriptTest(TempRepo):
             with self.subTest(count):
                 self.assertEqual(self.environ_refusal([("GIT_CONFIG_COUNT", count), *list(self.counted([("color.ui", "a")]).items())[1:]]),
                                  "unparseable GIT_CONFIG_COUNT")
+
+    def test_a_count_that_is_too_long_or_too_large_blocks(self):
+        rest = list(self.counted([("color.ui", "a")]).items())[1:]
+        for count in ("0" * 5000 + "1", "9" * 5000, "99999999999", "00001", "1001", "+1", "-1", " 1", "1 ", "1\n", "\t1", "0x1", "1e0",
+                      "1_0", "1.0", "\uff11", "one"):
+            with self.subTest(count=count[-12:], length=len(count)):
+                self.assertEqual(self.environ_refusal([("GIT_CONFIG_COUNT", count), *rest]), "unparseable GIT_CONFIG_COUNT")
+        for count in ("1", "01", "1000"):
+            with self.subTest(count=count):
+                rest = list(self.counted([("color.ui", "a")] * int(count)).items())[1:]
+                self.assertIsNone(self.environ_refusal([("GIT_CONFIG_COUNT", count), *rest]))
+
+    def test_a_fault_in_the_reading_of_a_process_blocks(self):
+        """Not only the faults that are known today."""
+        cat = subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, cwd=self.co, env=self.clean_env())
+        self.procs.append(cat)
+        self.addCleanup(cat.stdin.close)
+        self.wait_alive(cat, 0.3)
+        self.assertEqual(self.classify(cat.pid)["blocking"], False, "the control")
+        for fault in (ValueError, RuntimeError, OSError, KeyError, TypeError, RecursionError, MemoryError):
+            for place in ("git_environ_refusal", "ungranted_image_mismatch", "classify_cmdline_ungranted", "ancestors"):
+                with self.subTest(fault.__name__, place=place), mock.patch.object(rl, place, side_effect=fault("made-up-value")):
+                    row = self.classify(cat.pid)
+                    self.assertEqual((row["kind"], row["blocking"]), ("unknown", True), row)
+                    self.assertNotIn("made-up-value", row["detail"])
+
+    def test_the_command_line_blocks_on_a_count_that_python_cannot_read(self):
+        """`preflight` as the workflow calls it, with a real git that is no child of this run. Only the scanner is made up."""
+        rl.register_scanner(self.co, ["sudo", "-n", "/bin/true"])
+        adaptor = mock.patch.object(rl, "is_managed_worker", lambda cmd: cmd == rl.proc_cmdline(os.getppid()))
+        adaptor.start()
+        self.addCleanup(adaptor.stop)
+        argv = ["preflight", "--task", "t_1", "--checkout", self.co, "--repo", self.url, "--branch", "feat/x",
+                "--owner-pid", str(os.getppid())]
+        # Git itself reads each of these counts and goes on: it takes the first two for 1.
+        cases = {"0" * 5000 + "1": 3, "00001": 3, "1001": 3, "1000": 0, "1": 0}
+        for number, (count, code) in enumerate(cases.items()):
+            with self.subTest(count=count[-12:], length=len(count)):
+                fifo = self.tmp / f"in-{number}"
+                os.mkfifo(fifo)
+                self.addCleanup(os.close, os.open(fifo, os.O_RDWR))  # git reads from it and stays
+                env = self.clean_env(**{**self.counted([("color.ui", "auto")] * int(count[-4:])), "GIT_CONFIG_COUNT": count})
+                out = subprocess.run(["sh", "-c", 'git cat-file --batch > /dev/null 2>&1 < "$1" & echo $!', "x", str(fifo)],
+                                     cwd=self.co, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
+                pid = int(out.stdout)
+                self.addCleanup(VSCodeServerTest._kill_pid, pid)
+                time.sleep(0.5)
+                self.assertEqual(Path(rl.proc_exe(pid)).name, "git")
+                hits = scan_runner(1, f"MATCH: PID={pid} CWD={self.co}\nBLOCKED: 1 matching processes.\n")
+                with mock.patch("sys.stdout", new_callable=io.StringIO) as said:
+                    self.assertEqual(rl.main(argv, scan_runner=hits, hermes=show_runner(bound_show())), code)
+                result = json.loads(said.getvalue())
+                row, = result["scan"]["processes"]
+                self.assertEqual((result["ok"], row["kind"], row["blocking"]),
+                                 (False, "unknown", True) if code else (True, "git-readonly", False), row)
+                if code:
+                    self.assertIn("unparseable GIT_CONFIG_COUNT", row["detail"])
+                VSCodeServerTest._kill_pid(pid)
 
     def test_a_read_without_a_github_sign_in_stays_passive(self):
         """What scripts/git_sign_in.py gives to the runs of the kit, in the environment of a real git."""

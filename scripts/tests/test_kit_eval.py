@@ -753,6 +753,38 @@ class X(unittest.TestCase):
                 self.assertIs(ev.exits_zero(dict(root=self.temp), dict(run=["sh", "-c", flood % number])), False)
         self.assertEqual(sorted(map(len, kept)), [0, 8, 4096, 4096])
 
+    def test_a_command_check_leaves_the_empty_folder_of_gh_out_of_the_checkout(self):
+        """HOME is the checkout there. A worker can leave links in it, also where the folder is in a real home."""
+        tree, other = self.temp / "tree", self.temp / "other"
+        (tree / ".local/share").mkdir(parents=True)
+        other.mkdir()
+        (other / "hosts.yml").write_text("made-up")
+        for link in (tree / ".local/share/agent-ops-kit", tree / "run"):
+            link.symlink_to(other)
+        before = sorted(tree.rglob("*"))
+        run = ["sh", "-c", 'test "$HOME" = "$PWD" && cd "$GH_CONFIG_DIR" && test "$(pwd -P)" = /run/agent-ops-kit/no-github-sign-in'
+               ' && test -z "$(ls -A)" && ! touch hosts.yml']
+        self.assertIs(ev.exits_zero(dict(root=tree), dict(run=run)), True)
+        self.assertEqual((sorted(tree.rglob("*")), [path.name for path in other.iterdir()]), (before, ["hosts.yml"]))
+        with patch.object(ev.fleet_session, "NO_SIGN_IN", tree / "gh"):  # the control: the same command sees a folder in the checkout
+            self.assertIs(ev.exits_zero(dict(root=tree), dict(run=run)), False)
+        # Two more controls at the same path: a folder that takes a file, and one that has a file.
+        real = ev.fleet_session.alone
+
+        def changed(*mount):
+            def alone(*args):
+                command, own = real(*args)
+                at = command.index("--chdir")
+                return [*command[:at], *mount, *command[at:]], own
+            return patch.object(ev.fleet_session, "alone", alone)
+        folder = str(ev.fleet_session.NO_SIGN_IN)
+        for mount, lines in ((("--tmpfs", folder), (-1,)), (("--ro-bind", str(other), folder), (-2,))):
+            with self.subTest(mount=mount[0]), changed(*mount):
+                self.assertIs(ev.exits_zero(dict(root=tree), dict(run=run)), False)
+                rest = run[2].split(" && ")
+                del rest[lines[0]]  # without the one line that sees it, the same command ends well
+                self.assertIs(ev.exits_zero(dict(root=tree), dict(run=[*run[:2], " && ".join(rest)])), True)
+
     def test_without_the_sandbox_a_command_check_has_no_result(self):
         with patch.object(ev.fleet_session, "NO_SIGN_IN", Path("/proc/nowhere")), self.assertRaisesRegex(ValueError, "No sandbox"):
             ev.exits_zero(dict(root=self.temp), dict(run=["true"]))

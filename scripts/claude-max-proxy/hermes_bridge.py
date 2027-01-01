@@ -182,11 +182,9 @@ class Turn:
         if notes:
             system += "\n\n# Tool notes\n" + "\n\n".join(notes)
         effort = body.get("reasoning_effort") or (body.get("reasoning") or {}).get("effort")
+        if not isinstance(body.get("model"), str):  # before the folder is there, for a caller that did not look
+            raise ValueError("The model must be text")
         self.dir = Path(tempfile.mkdtemp(prefix="claude-hermes-"))
-        (self.dir / "system.txt").write_text(system or "You are a helpful assistant.")
-        servers = {"hermes": {"type": "http", "url": f"http://127.0.0.1:{PORT}/mcp/{self.token}"}}
-        (self.dir / "mcp.json").write_text(json.dumps({"mcpServers": servers if self.tools else {}}))
-        (self.dir / "cwd").mkdir()
         args = [CLAUDE, "-p", "--model", body["model"],
                 "--system-prompt-file", str(self.dir / "system.txt"),
                 "--mcp-config", str(self.dir / "mcp.json"), "--strict-mcp-config",
@@ -203,6 +201,10 @@ class Turn:
         if prompt.startswith("/"):  # or the CLI takes it for a command of its own, asks no model and answers nothing
             prompt = " " + prompt
         try:
+            (self.dir / "system.txt").write_text(system or "You are a helpful assistant.")
+            servers = {"hermes": {"type": "http", "url": f"http://127.0.0.1:{PORT}/mcp/{self.token}"}}
+            (self.dir / "mcp.json").write_text(json.dumps({"mcpServers": servers if self.tools else {}}))
+            (self.dir / "cwd").mkdir()
             with tested_claude() as options:
                 self.proc = subprocess.Popen(args, **options, cwd=self.dir / "cwd", env=own_env(), stdin=subprocess.PIPE,
                                              stdout=subprocess.PIPE, stderr=(self.dir / "stderr").open("wb"))
@@ -211,7 +213,7 @@ class Turn:
             self.proc.stdin.write(json.dumps(
                 {"type": "user", "message": {"role": "user", "content": content}}).encode() + b"\n")
             self.proc.stdin.flush()
-        except OSError:
+        except (OSError, ValueError):  # ValueError is a fault in the block of the sign-in, or text that is not valid UTF-8
             if hasattr(self, "proc"):
                 self.proc.kill()  # it may be a version that nobody tried, so it gets no time to end by itself
             self.close()
@@ -446,7 +448,7 @@ class Handler(BaseHTTPRequestHandler):
                 turn = Turn(body, system, prompt, images)
             except BusyError as exc:
                 return self.fail(503, str(exc))
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 return self.fail(502, f"Could not start claude: {exc}")
         keep = False
         try:

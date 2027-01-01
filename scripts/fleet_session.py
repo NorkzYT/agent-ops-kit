@@ -241,7 +241,8 @@ def mounts(run, venv, tree=None, repo=None, allow=(), read=(), caches=(), temp=N
         show(path)
     show(BRIDGE, INSIDE / "bridge")
     show(Path(__file__).resolve(), INSIDE / "fleet_session.py")
-    return args + ["--dir", str(NO_SIGN_IN), "--remount-ro", "/", "--chdir", str(tree or "/tmp")]
+    # A mount of its own, so that it stays closed if a folder above it becomes one too.
+    return args + ["--tmpfs", str(NO_SIGN_IN), "--remount-ro", str(NO_SIGN_IN), "--remount-ro", "/", "--chdir", str(tree or "/tmp")]
 
 
 def start(turns, seconds, toolsets, effort="medium", tree=None, repo=None, allow=(), note="", read=(), caches=(),

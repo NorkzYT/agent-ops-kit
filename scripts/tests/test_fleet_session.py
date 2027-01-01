@@ -61,7 +61,7 @@ os.execv(rest[0], rest)
 NO_SIGN_IN = dict(GIT_CONFIG_COUNT="3", GIT_CONFIG_KEY_0="credential.helper", GIT_CONFIG_VALUE_0="",
                   GIT_CONFIG_KEY_1="credential.https://github.com.helper", GIT_CONFIG_VALUE_1="",
                   GIT_CONFIG_KEY_2="credential.https://gist.github.com.helper", GIT_CONFIG_VALUE_2="",
-                  GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="", GH_CONFIG_DIR="/run/agent-ops-kit/no-github-sign-in",
+                  GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="", GIT_SSH_COMMAND="false", GH_CONFIG_DIR="/run/agent-ops-kit/no-github-sign-in",
                   DBUS_SESSION_BUS_ADDRESS="unix:path=/dev/null")
 
 
@@ -401,9 +401,9 @@ class Runner(Home):
         self.assertEqual(seen["args"][3:], ["chat", "--oneshot", "--query-file", "-", "--reasoning", "medium",
                                             "--max-turns", "150", "--run-budget", "7200", "--toolsets", "file,terminal,skills"])
         env = seen["env"]
-        self.assertEqual(env["CLAUDE_FLEET_BRIDGE_KEY"], self.session.fleet_key("main-secret"))
-        self.assertNotIn("leak", env.values())
-        self.assertLessEqual(NO_SIGN_IN.items(), env.items())
+        self.assertTrue(env.get("CLAUDE_FLEET_BRIDGE_KEY") == self.session.fleet_key("main-secret"), "the key of the workers' bridge")
+        self.assertEqual([name for name, value in env.items() if value == "leak"], [])  # names only, here and below
+        self.assertEqual([name for name, value in NO_SIGN_IN.items() if env.get(name) != value], [])
         self.assertEqual(env["PATH"].split(":")[0], str(node), "the link itself is hidden in the sandbox")
         self.assertTrue(all(p.startswith("/") and p != str(self.tree) for p in env["PATH"].split(":")))
         self.assertNotIn("HERMES_SAFE_MODE", env)
@@ -557,6 +557,19 @@ class Runner(Home):
         self.refused("No sandbox, so no worker")
         shutil.rmtree(self.coder)
         self.refused("make fleet-coder APPLY=1")
+
+    def test_no_start_without_the_block_of_the_sign_in(self):
+        self.settings(runner="hermes")
+        self.assertEqual(self.worker().returncode, 0)
+        (self.bwrap.parent / "bwrap.json").unlink()
+        block = self.coder / "git_sign_in.py"
+        for text in (None, "no python", "", "def without_sign_in(env, folder):\n    raise ValueError('a fault in git_sign_in')\n"):
+            with self.subTest(text=text):
+                block.unlink()
+                if text is not None:
+                    block.write_text(text)
+                self.refused("sign_in")
+                block.write_text("")
 
     def test_no_start_without_key_or_bridge(self):
         self.settings(runner="hermes")
@@ -811,7 +824,7 @@ for path in ("/run/docker.sock", "/var/run/docker.sock"):
 """
         self.assertEqual(self.inside(body).stdout, "ENOENT\nENOENT\n")
         installed = self.coder / "fleet_session.py"
-        self.replace(installed, 'return args + ["--dir",', f'return args + ["--ro-bind", "{made_up}", "/run/docker.sock", "--dir",')
+        self.replace(installed, 'return args + ["--tmpfs",', f'return args + ["--ro-bind", "{made_up}", "/run/docker.sock", "--tmpfs",')
         result = self.worker()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("in reach: /run/docker.sock", result.stderr)
@@ -915,7 +928,7 @@ print(libc.unshare(0x10000000), errno.errorcode[ctypes.get_errno()])
             "LANG", "LC_ALL", "TZ", "USER", "LOGNAME", "PATH", "HOME", "HERMES_HOME", "PYTHONPATH", "CLAUDE_FLEET_BRIDGE_KEY", "PWD",
             "HERMES_INSTALL_STATE_DIR", "HERMES_DISABLE_LAZY_INSTALLS", "GIT_OPTIONAL_LOCKS", "GIT_PAGER", "PAGER", "NO_COLOR",
             "TERMINAL_MAX_FOREGROUND_TIMEOUT", "FLEET_TMP", *NO_SIGN_IN})
-        self.assertEqual(seen["env"]["CLAUDE_FLEET_BRIDGE_KEY"], self.session.fleet_key("main-secret"))
+        self.assertTrue(seen["env"].get("CLAUDE_FLEET_BRIDGE_KEY") == self.session.fleet_key("main-secret"), "the key of the workers' bridge")
         first, relay, own = seen["handles"]
         self.assertEqual((relay, own), (["pipe"] * 3 + ["socket"], ["pipe"] * 3))
         self.assertLessEqual(set(first), {"pipe", "anon_inode"})
@@ -931,10 +944,20 @@ git config --file "$GIT_CONFIG_GLOBAL" credential.https://github.com.helper "$FL
 ask() { printf 'protocol=https\nhost=github.com\n\n' | "$@" git credential fill 2>/dev/null | grep -c made-up; }
 ask env; test -e "$FLEET_TMP/called"; echo "called $?"
 ask env -u GIT_CONFIG_COUNT; test -e "$FLEET_TMP/called"; echo "called $?"
-ls -A "$GH_CONFIG_DIR"; touch "$GH_CONFIG_DIR/hosts.yml" 2>/dev/null; chmod 700 "$GH_CONFIG_DIR" 2>/dev/null; echo "folder $?"
+chmod 700 "$GH_CONFIG_DIR" 2>/dev/null; echo "folder $?"
+touch "$GH_CONFIG_DIR/hosts.yml" 2>/dev/null; echo "file $?"; ls -A "$GH_CONFIG_DIR"
 """)
         self.assertEqual((result.returncode, result.stdout.split("\n")),
-                         (0, ["0", "called 1", "2", "called 0", "folder 1", ""]), result.stderr)
+                         (0, ["0", "called 1", "2", "called 0", "folder 1", "file 1", ""]), result.stderr)
+
+    def test_the_empty_folder_stays_empty_when_run_is_a_mount(self):
+        """--remount-ro / closes only the root. A later version could mount something at /run, as this change does."""
+        ask = 'echo > /run/x; echo "run $?"; chmod 700 "$GH_CONFIG_DIR"; echo > "$GH_CONFIG_DIR/hosts.yml"; echo "file $?"; ls -A "$GH_CONFIG_DIR"'
+        result = self.inside(ask)
+        self.assertEqual((result.returncode, result.stdout), (0, "run 1\nfile 1\n"), result.stderr)
+        self.replace(self.coder / "fleet_session.py", 'show(run, HERMES, "--bind")', 'args += ["--tmpfs", "/run"]; show(run, HERMES, "--bind")')
+        result = self.worker()
+        self.assertEqual((result.returncode, result.stdout), (0, "run 0\nfile 1\n"), result.stderr)
 
     def test_a_session_cannot_read_or_cut_the_log_of_its_caller(self):
         log = self.root / "log"
@@ -1099,7 +1122,7 @@ exit 6
         self.assertEqual((seen["there"], seen["planted"], seen["networks"], seen["reach"]), ([], [], ["lo"], ["reached"]))
         self.assertEqual(seen["folders"], {str(self.home): [".hermes"], "/run": ["agent-ops-kit"],
                                            inside: ["bridge", "fleet_session.py", "no-github-sign-in"]})
-        self.assertLessEqual(NO_SIGN_IN.items(), seen["env"].items())
+        self.assertEqual([name for name, value in NO_SIGN_IN.items() if seen["env"].get(name) != value], [])
         self.assertEqual((seen["rights"], seen["host"], "FLEET_TMP" in seen["env"]), (["1", 0], "localhost", False))
 
     def test_a_worker_gets_the_box_when_it_is_installed(self):
@@ -1145,16 +1168,29 @@ print({name: code for name, code in seen.items() if code != 1})
         self.assertEqual((result.returncode, result.stdout), (0, "{}\n"), result.stderr)
 
     def test_an_env_file_in_the_program_folder_ends_the_start(self):
-        """Hermes reads it like the one in its home, after the start, and the sandbox shows that folder."""
+        """Hermes reads it like the one in its home, after the start, and the sandbox shows that folder. For a worker and
+        for a reviewer."""
         self.build("--apply")
         self.settings(runner="hermes")
-        script(self.venv / "bin/python3", "#!/bin/sh\nexit 0\n")
-        self.assertEqual(self.worker().returncode, 0)
+        script(self.venv / "bin/python3", """#!/bin/sh\necho '{"accept": true, "reason": "made-up"}'\n""")
+        shutil.copy(SCRIPTS / "fleet_review.py", self.project / "review-patch")
+
+        def review():
+            return subprocess.run(["/usr/bin/python3", "-I", str(self.project / "review-patch")], input='{"diff": "+ x"}', text=True,
+                                  env=self.env, capture_output=True, timeout=300)
+        starts = dict(worker=self.worker, reviewer=review)
+        for name, start in starts.items():
+            with self.subTest(name, file=False):
+                result = start()
+                self.assertEqual(result.returncode, 0, result.stderr)
         env = self.hermes / "hermes-agent/.env"
         env.write_text("GITHUB_TOKEN=made-up\n")
-        result = self.worker()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(f"in reach: {env}", result.stderr)
+        for name, start in starts.items():
+            with self.subTest(name, file=True):
+                result = start()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"in reach: {env}", result.stderr)
+                self.assertNotIn("made-up", result.stdout)
 
     def test_a_hole_in_the_sandbox_ends_the_start(self):
         """The start asks the sandbox of this very session. Each change stands for a mistake in a later version."""

@@ -54,8 +54,10 @@ def run(folder, revision, apply=False):
             save(receipt, row)
             return row
 
+        env = without_sign_in()  # once and before the first record: a fault later must not stop the way back
+
         def step(name):
-            subprocess.run([runner, name, revision], cwd=tree, stdin=subprocess.DEVNULL, check=True, env=without_sign_in())
+            subprocess.run([runner, name, revision], cwd=tree, stdin=subprocess.DEVNULL, check=True, env=env)
 
         record("preparing")
         try:

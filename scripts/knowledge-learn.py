@@ -57,6 +57,7 @@ from typing import Dict, List, Optional, Tuple
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import knowledge_plan as kp  # noqa: E402  (canonical reference files)
+from git_sign_in import env_files_keep_block  # noqa: E402
 from honcho_env import automated_env  # noqa: E402
 
 SEEDS = REPO / "hermes" / "profiles"
@@ -622,8 +623,9 @@ def learn_unit(p: Profile, u: dict, total: int, args, tag: str) -> str:
         rec.pop("blocked", None)
 
     try:
+        env_files_keep_block(p.home)
         prompt_path.write_text(build_prompt(learn_request(p, u, total)), encoding="utf-8")
-    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
         say(f"{tag} {style(sys.stderr).fail(str(exc))}", sys.stderr)
         return "prompt-error"
 

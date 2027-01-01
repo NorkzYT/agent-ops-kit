@@ -2042,7 +2042,8 @@ def git_environ_refusal(pid: int) -> Optional[str]:
                 return f"{why} (GIT_CONFIG_PARAMETERS)"
     count = env.get("GIT_CONFIG_COUNT")
     if count:
-        if not (count.isascii() and count.isdigit()):
+        # At most four digits and 1000 entries. Python refuses to read a very long number, and a huge one is never done.
+        if not (count.isascii() and count.isdigit() and len(count) <= 4 and int(count) <= 1000):
             return "unparseable GIT_CONFIG_COUNT"
         for n in range(int(count)):
             why = git_config_refusal(env.get(f"GIT_CONFIG_KEY_{n}", ""), env.get(f"GIT_CONFIG_VALUE_{n}"))
@@ -2102,6 +2103,8 @@ def classify_process(pid: int, self_pid: int, anchors: Iterable[int], self_chain
         return {"pid": pid, "kind": kind, "blocking": blocking, "detail": detail}
     except ProcVisibilityError as exc:
         return {"pid": pid, "kind": "unknown", "blocking": True, "detail": f"not inspectable: {exc}"}
+    except Exception as exc:  # any other fault while this guard reads the process. Its text can quote the process, so only its kind
+        return {"pid": pid, "kind": "unknown", "blocking": True, "detail": f"not inspectable: {type(exc).__name__} while reading it"}
 
 
 def classify_scan(scan: dict, self_pid: Optional[int] = None, anchors: Iterable[int] = (),

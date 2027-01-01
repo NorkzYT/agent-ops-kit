@@ -13,6 +13,7 @@ import types
 
 import fleet
 from fleet import require, slug, words
+from git_sign_in import env_files_keep_block
 from honcho_env import automated_env
 import paperclip_bridge as board
 
@@ -30,12 +31,16 @@ SHAPE = """{"goals": [{"title": "project goal", "agents": [{"title": "agent goal
 def ask(profile, prompt, provider=None, model=None, timeout=600):
     """One answer from a Hermes profile, with its own rules and knowledge skills. The model can be set by the caller."""
     route = ["--provider", provider, "--model", model] if provider and model else []
+    home = Path.home() / ".hermes/profiles" / profile
+    # Hermes takes ~/.hermes for "default" and writes each name small, so it would read other files than the ones checked.
+    require(profile == profile.lower() != "default" and home.is_dir(), f"No Hermes profile for this start: {home}")
+    env_files_keep_block(home)
     with tempfile.NamedTemporaryFile("w", suffix=".md") as query:
         query.write(prompt)
         query.flush()
         result = subprocess.run(["hermes", "-p", profile, "chat", "-Q", "--toolsets", "skills", "--max-turns", "12",
                                  "--query-file", query.name, *route], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, timeout=timeout, env=automated_env())
+                                text=True, timeout=timeout, env=dict(automated_env(), HERMES_HOME=str(home)))
     require(result.returncode == 0 and result.stdout.strip(), f"No answer from the {profile} profile")
     return result.stdout.strip()
 

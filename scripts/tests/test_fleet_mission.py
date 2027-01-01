@@ -45,15 +45,20 @@ class AskTest(unittest.TestCase):
     def test_a_question_names_a_program_as_its_author(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        home = patch.dict(os.environ, HOME=temp.name)
+        profile = Path(temp.name) / ".hermes/profiles/alpha"
+        home = patch.dict(os.environ, HOME=temp.name, HERMES_HOME=str(Path(temp.name) / "of-the-caller"))  # as in a Hermes chat
         home.start()
         self.addCleanup(home.stop)
+        profile.mkdir(parents=True)
         done = mission.subprocess.CompletedProcess([], 0, "Answer\n", "")
         with patch.object(mission.subprocess, "run", return_value=done) as run:
             self.assertEqual(mission.ask("alpha", "Question"), "Answer")
         env = run.call_args.kwargs.get("env") or {}
         self.assertIn('"is_bot":true', env.get("HERMES_TURN_AUTHOR", ""))
-        self.assertLessEqual(without_sign_in().items(), env.items(), "The rest of the environment stays")
+        expected = dict(without_sign_in(), HERMES_HOME=str(profile))  # the profile that was checked
+        # Names only: a failed test must not print an environment.
+        self.assertEqual(sorted(name for name, value in expected.items() if env.get(name) != value), [],
+                         "The rest of the environment stays")
 
 
 class MissionTest(unittest.TestCase):

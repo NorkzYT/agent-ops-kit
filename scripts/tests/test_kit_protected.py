@@ -48,7 +48,10 @@ class Protected(unittest.TestCase):
         return code, out.getvalue()
 
     def test_the_sign_in_block_and_what_carries_it(self):
-        names = ["scripts/git_sign_in.py", "scripts/honcho_env.py", "scripts/tests/test_fleet_git_block.py"]
+        names = ["scripts/git_sign_in.py", "scripts/honcho_env.py", "scripts/tests/test_fleet_git_block.py",
+                 "scripts/fleet_candidate.py", "scripts/claude-max-proxy/hermes_bridge.py",
+                 "scripts/knowledge-learn.py", "scripts/optional-tools.py", "hermes/skills/kanban-workflow/scripts/repo_lease.py",
+                 "scripts/tests/test_repo_lease.py", "hermes/skills/kanban-workflow/scripts/build_runner.py"]
         self.assertEqual(kit.protected([*names, "scripts/tests/test_honcho.py"]), names)
 
     def test_ordinary_change(self):
