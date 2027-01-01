@@ -1,9 +1,11 @@
 """The reviewer: one locked session, a one-time code before the verdict, and no silent change of route."""
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import threading
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -104,6 +106,136 @@ class Reviewer(Home):
         (self.hermes / ".env").write_text("CLIPROXY_API_KEY=x\nCLAUDE_MAX_PROXY_API_KEY=main-secret\n")
         (self.project / "review.json").write_text('{"after_quota": "gpt-6.2-sol"}')
         self.assertIn("Connection refused", self.review(error="HTTP 429: usage limit").stderr)
+
+    def proxy(self, reply, status=200, finish=dict(finish_reason="stop"), served=dict(model="gpt-6.2-sol"),
+              refusal=None, **options):
+        """A mock CLIProxyAPI and review.json. Returns the list of requests it gets."""
+        asked = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                asked.append(dict(body, path=self.path, key=self.headers["Authorization"]))
+                code = body["messages"][0]["content"].rsplit("as VERDICT-", 1)[1][:16]
+                content = reply.replace("CODE", "VERDICT-" + code)
+                self.send_response(status)
+                self.end_headers()
+                message = dict(content=content, refusal=refusal)
+                self.wfile.write(json.dumps(dict(served, choices=[dict(finish, message=message)])).encode())
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        shutil.copy(SCRIPTS / "fleet_review.py", self.project / "review-patch")
+        self.replace(self.project / "review-patch", "http://127.0.0.1:8317", f"http://127.0.0.1:{server.server_port}")
+        (self.hermes / ".env").write_text("CLIPROXY_API_KEY=x\nCLAUDE_MAX_PROXY_API_KEY=main-secret\n")
+        (self.project / "review.json").write_text(json.dumps(options))
+        return asked
+
+    def test_judge_reviews_from_the_start_and_claude_never_runs(self):
+        asked = self.proxy(f"Checked.\nCODE {NO}", judge="gpt-6.2-sol", after_quota="gpt-6.1-sol")
+        result = self.review(f"CODE {YES}", data='{"diff": "+ x"}')
+        self.assertEqual(json.loads(result.stdout), dict(accept=False, reason="Breaks a.", model="gpt-6.2-sol"), result.stderr)
+        self.assertEqual([(a["path"], a["key"], a["model"], a["reasoning_effort"]) for a in asked],
+                         [("/v1/chat/completions", "Bearer x", "gpt-6.2-sol", "medium")])
+        self.assertIn('{"diff": "+ x"}', asked[0]["messages"][0]["content"])
+        self.assertIn("Potential secret", self.review(data="ghp_" + "a" * 20).stderr)
+        self.assertEqual(len(asked), 1)
+        self.assertFalse((self.root / "seen.json").exists())
+
+    def test_failed_judge_is_an_error_and_never_claude(self):
+        for reply, status in ((f"CODE {YES}", 500), (f"CODE {YES}", 429), (f"Looks good. {YES}", 200)):
+            with self.subTest(reply=reply, status=status):
+                asked = self.proxy(reply, status, judge="gpt-6.2-sol")
+                result = self.review(f"CODE {YES}")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((result.stdout, len(asked)), ("", 1))
+        self.assertFalse((self.root / "seen.json").exists())
+
+    def refused(self, message, **answer):
+        for route in ("judge", "after_quota"):
+            with self.subTest(route=route, **answer):
+                asked = self.proxy(f"CODE {YES}", **answer, **{route: "gpt-6.2-sol"})
+                result = self.review(error="HTTP 429: usage limit")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((result.stdout, len(asked)), ("", 1))
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("Cannot help", result.stderr)
+
+    def test_unfinished_gpt_answer_is_an_error(self):
+        for finish in (dict(finish_reason="length"), {}):
+            self.refused("the answer ended with", finish=finish)
+
+    def test_refusal_beside_an_acceptance_is_an_error(self):
+        self.refused("gpt-6.2-sol refused", refusal="Cannot help")
+
+    def test_answer_of_another_model_is_an_error(self):
+        for served in (dict(model="gpt-6.1-terra"), dict(model="gpt-6.2-sol-mini"), {}):
+            self.refused("answered instead of gpt-6.2-sol", served=served)
+
+    def test_error_beside_an_acceptance_is_an_error(self):
+        for error in (dict(message="Cannot help"), "Cannot help", {}, [], "", False, 0):
+            self.refused("the answer reports an error", served=dict(model="gpt-6.2-sol", error=error))
+
+    def test_null_error_passes(self):
+        for route in ("judge", "after_quota"):
+            with self.subTest(route=route):
+                self.proxy(f"CODE {YES}", served=dict(model="gpt-6.2-sol", error=None), **{route: "gpt-6.2-sol"})
+                result = self.review(error="HTTP 429: usage limit")
+                self.assertEqual(json.loads(result.stdout), dict(accept=True, reason="Fine.", model="gpt-6.2-sol"), result.stderr)
+
+    def test_dated_name_of_the_judge_passes(self):
+        self.proxy(f"CODE {YES}", served=dict(model="gpt-6.2-sol-2026-11-01"), judge="gpt-6.2-sol")
+        result = self.review()
+        self.assertEqual(json.loads(result.stdout), dict(accept=True, reason="Fine.", model="gpt-6.2-sol"), result.stderr)
+
+    def test_judge_must_be_a_gpt_model(self):
+        for name in ("opus", "", None):
+            with self.subTest(name=name):
+                asked = self.proxy(f"CODE {YES}", judge=name)
+                result = self.review(f"CODE {YES}")
+                self.assertIn("judge must name a GPT model", result.stderr)
+                self.assertEqual((result.stdout, asked), ("", []))
+        self.assertFalse((self.root / "seen.json").exists())
+
+    def test_options_must_be_an_object(self):
+        for options in ([dict(judge="gpt-6.2-sol")], [], "gpt-6.2-sol", None):
+            with self.subTest(options=options):
+                asked = self.proxy(f"CODE {YES}")
+                (self.project / "review.json").write_text(json.dumps(options))
+                result = self.review(f"CODE {YES}")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((result.stdout, asked), ("", []))
+                self.assertFalse((self.root / "seen.json").exists())
+                self.assertIn("review.json must hold a JSON object", result.stderr)
+
+    def test_unreadable_options_are_an_error(self):
+        options, absent = self.project / "review.json", self.root / "absent.json"
+        for name, break_it in (("broken link", lambda: options.symlink_to(absent)),
+                               ("link to itself", lambda: options.symlink_to(options)),
+                               ("folder", options.mkdir)):
+            with self.subTest(name=name):
+                asked = self.proxy(f"CODE {YES}")
+                options.unlink()
+                break_it()
+                result = self.review(f"CODE {YES}")
+                options.rmdir() if name == "folder" else options.unlink()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((result.stdout, asked), ("", []))
+                self.assertFalse((self.root / "seen.json").exists())
+                self.assertIn("review.json", result.stderr)
+
+    def test_without_judge_claude_is_first(self):
+        asked = self.proxy(f"CODE {NO}", after_quota="gpt-6.2-sol")
+        self.assertEqual(json.loads(self.review(f"CODE {YES}").stdout)["model"], "opus")
+        self.assertEqual(asked, [])
+        answer = json.loads(self.review(error="HTTP 429: usage limit").stdout)
+        self.assertEqual(answer, dict(accept=False, reason="Breaks a.", model="gpt-6.2-sol"))
+        self.assertEqual([a["reasoning_effort"] for a in asked], ["medium"])
 
     def test_same_input_checks(self):
         for secret in ("ghp_" + "a" * 20, "-----BEGIN X PRIVATE KEY"):

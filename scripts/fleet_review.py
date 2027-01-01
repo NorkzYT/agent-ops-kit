@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """Independent code review by the software-engineering profile: one fresh, locked Hermes session with no shell.
 
+With `judge` in review.json, that GPT model reviews instead, in one tool-free answer.
 Copy beside a trusted project config.json as review-patch. Runs in the worker home from `make fleet-coder`.
 """
 import importlib.util
@@ -76,16 +77,26 @@ def ask_hermes(prompt):
 
 
 def ask_gpt(model, prompt):
-    """The optional second route: one tool-free answer through CLIProxyAPI."""
+    """The judge or the optional second route: one tool-free answer through CLIProxyAPI."""
     keys = dict(line.split("=", 1) for line in (Path.home() / ".hermes/.env").read_text().splitlines()
                 if "=" in line and not line.startswith("#"))
     client = request.build_opener(request.ProxyHandler({}), NoRedirect())
-    body = dict(model=model, stream=False, messages=[dict(role="user", content=prompt)])
+    body = dict(model=model, reasoning_effort="medium", stream=False, messages=[dict(role="user", content=prompt)])
     req = request.Request("http://127.0.0.1:8317/v1/chat/completions", json.dumps(body).encode(),
                           {"Authorization": "Bearer " + keys["CLIPROXY_API_KEY"].strip().strip("\"'"),
                            "Content-Type": "application/json"})
-    with client.open(req, timeout=160) as response:
-        return json.load(response)["choices"][0]["message"]["content"]
+    with client.open(req, timeout=SECONDS) as response:
+        answer = json.load(response)
+    if answer.get("error") is not None:
+        raise ValueError("No review: the answer reports an error")
+    if not re.fullmatch(re.escape(model) + r"(-\d{4}-\d\d-\d\d)?", str(answer.get("model"))):
+        raise ValueError(f"No review: {answer.get('model')} answered instead of {model}")
+    choice = answer["choices"][0]
+    if choice.get("finish_reason") != "stop":
+        raise ValueError(f"No review: the answer ended with {choice.get('finish_reason')}")
+    if choice["message"].get("refusal"):
+        raise ValueError(f"No review: {model} refused")
+    return choice["message"]["content"]
 
 
 def main():
@@ -95,13 +106,22 @@ def main():
     code = "VERDICT-" + secrets.token_hex(8)
     prompt = f"{PROMPT}\n\n{data}\n\n{END.format(code=code)}"
     options = Path(__file__).resolve().with_name("review.json")
-    second = json.loads(options.read_text()).get("after_quota") if options.exists() else None
-    model = "opus"
-    reply, used_up = ask_hermes(prompt)
-    if used_up:
-        if not second:
-            raise RuntimeError("No review: the Claude subscription limit is reached")
-        model, reply = second, ask_gpt(second, prompt)
+    options = json.loads(options.read_text()) if options.exists() or options.is_symlink() else {}
+    if not isinstance(options, dict):
+        raise ValueError("review.json must hold a JSON object")
+    if "judge" in options:
+        model = options["judge"]
+        if not str(model).startswith("gpt-"):
+            raise ValueError("judge must name a GPT model")
+        reply = ask_gpt(model, prompt)
+    else:
+        model = "opus"
+        reply, used_up = ask_hermes(prompt)
+        if used_up:
+            model = options.get("after_quota")
+            if not model:
+                raise RuntimeError("No review: the Claude subscription limit is reached")
+            reply = ask_gpt(model, prompt)
     print(json.dumps(dict(verdict(reply, code), model=model)))
 
 

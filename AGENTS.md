@@ -116,6 +116,7 @@ the job id. If scheduling fails, say so and ask to be pinged.
   claude-max-proxy → Ollama agent → Ollama fallback.
 - Compression: CLIProxyAPI `gpt-6.1-terra`, no fallback
   (`AUX_COMPRESSION_*`; `AUX_COMPRESSION_ROUTE=aux` pins it to the title route).
+- Goal judge: CLIProxyAPI `gpt-6.2-sol` at medium effort, no fallback (`AUX_GOAL_JUDGE_MODEL`); it follows `AUX_COMPRESSION_ROUTE=aux`.
 - Session titles: the main route (CLIProxyAPI, `HERMES_MODEL`); no `AUX_*` title vars.
 - Honcho reasoning: CLIProxyAPI. Embeddings: local Ollama.
 - No vendor API keys anywhere in the stack.

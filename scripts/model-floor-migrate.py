@@ -18,12 +18,13 @@ Scope: known settings only, parsed structurally (PyYAML node graph for
 ``config.yaml``, a strict dotenv reader for ``.env``). Nothing else is
 rewritten, byte-for-byte:
 
-* single model values -> ``gpt-6.1-terra`` (the Terra default; never Sol or
-  Astra, no automatic upgrade): ``model.default``/``model.model``,
+* single model values -> ``gpt-6.1-terra`` (the Terra default; no automatic
+  upgrade to Sol or Astra), except the goal judge (AUX_GOAL_JUDGE_MODEL,
+  ``auxiliary.goal_judge.model``) -> ``gpt-6.2-sol``, its default: ``model.default``/``model.model``,
   ``auxiliary.<task>.model``, ``delegation.model``, the legacy
   ``compression.summary_model`` and ``smart_model_routing.cheap_model.model``,
   model-router ``specialist_classifier_model``; ``.env`` HERMES_MODEL,
-  HONCHO_MODEL, AUX_MODEL, AUX_COMPRESSION_MODEL,
+  HONCHO_MODEL, AUX_MODEL, AUX_COMPRESSION_MODEL, AUX_GOAL_JUDGE_MODEL,
   MODEL_ROUTER_SPECIALIST_CLASSIFIER_MODEL, KNOWLEDGE_CLASSIFY_MODEL.
 * fallbacks: a below-floor GPT entry is removed, never replaced
   (``fallback_providers``, legacy ``fallback_model``,
@@ -88,7 +89,8 @@ except ImportError:  # refused below: no regex fallback for config.yaml
     yaml = None
 
 TERRA = mf.DEFAULT_MODEL
-ENV_SINGLE = ("HERMES_MODEL", "HONCHO_MODEL", "AUX_MODEL", "AUX_COMPRESSION_MODEL",
+OWN_DEFAULT = dict.fromkeys(("AUX_GOAL_JUDGE_MODEL", "auxiliary.goal_judge.model"), mf.STATIC_SOL)  # others: TERRA
+ENV_SINGLE = ("HERMES_MODEL", "HONCHO_MODEL", "AUX_MODEL", "AUX_COMPRESSION_MODEL", "AUX_GOAL_JUDGE_MODEL",
               "MODEL_ROUTER_SPECIALIST_CLASSIFIER_MODEL", "KNOWLEDGE_CLASSIFY_MODEL")
 ENV_FALLBACK = {"AUX_COMPRESSION_FALLBACK_MODEL": "none", "AUX_FALLBACK_MODEL": ""}
 ENV_LIST = ("MODEL_ROUTER_GPT_MODELS",)
@@ -203,7 +205,7 @@ def plan_env(text: str, label: str) -> Tuple[List[Change], List[Unresolved], str
                 unresolved.append(Unresolved(label, key, value, "provider-prefixed id: choose an eligible "
                                                                 "id that provider serves"))
             elif status == "below":
-                new, action = TERRA, "replace"
+                new, action = OWN_DEFAULT.get(key, TERRA), "replace"
         if new is None:
             out.append(line)
             continue
@@ -318,8 +320,8 @@ class _YamlPlan:
             self.unresolve(path, node.value, "not a recognised GPT model id")
         elif status == "below" and mf.provider_split(node.value)[0]:
             self.unresolve(path, node.value, "provider-prefixed id: choose an eligible id that provider serves")
-        elif status == "below" and self.replace_scalar(node, TERRA, path):
-            self.changes.append(Change(self.label, ".".join(path), node.value, TERRA, "replace"))
+        elif status == "below" and self.replace_scalar(node, new := OWN_DEFAULT.get(".".join(path), TERRA), path):
+            self.changes.append(Change(self.label, ".".join(path), node.value, new, "replace"))
 
     def _entry_model(self, item) -> Optional[Any]:
         if isinstance(item, yaml.ScalarNode):

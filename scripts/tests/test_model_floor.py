@@ -103,6 +103,9 @@ auxiliary:
     api_key: "{SECRET}"
     reasoning_effort: low
     fallback_chain: [{{provider: custom, model: "gpt-5.6-luna", base_url: "http://127.0.0.1:8317/v1", key_env: CLIPROXY_API_KEY}}]
+  goal_judge:
+    provider: custom
+    model: gpt-5.6-sol
 
 plugins:
   enabled:
@@ -136,6 +139,7 @@ export HERMES_MODEL="gpt-5.6-luna"
 HONCHO_MODEL=gpt-5.6-terra
 AUX_COMPRESSION_MODEL=gpt-5.6-terra # pre-floor
 AUX_COMPRESSION_FALLBACK_MODEL=gpt-5.6-luna
+AUX_GOAL_JUDGE_MODEL=gpt-5.6-sol
 MODEL_ROUTER_SPECIALIST_CLASSIFIER_MODEL=gpt-5.6-sol
 MODEL_ROUTER_GPT_MODELS=gpt-5.6-luna,gpt-6.1-terra,gpt-6.2-sol
 HERMES_CODING_MODEL=opus
@@ -296,6 +300,7 @@ class Migration(unittest.TestCase):
         self.assertIn("    model: opus\n", cfg)
         self.assertIn("    model: qwen3.8:27b\n", cfg)
         self.assertIn("    fallback_chain: []\n", cfg)
+        self.assertIn("  goal_judge:\n    provider: custom\n    model: gpt-6.2-sol\n", cfg)
         self.assertIn("        specialist_classifier_model: gpt-6.1-terra\n", cfg)
         self.assertIn("        available_gpt_models: [gpt-6.1-terra, gpt-6.2-sol]\n", cfg)
         self.assertIn(f'    api_key: "{SECRET}"\n', cfg)
@@ -316,6 +321,7 @@ class Migration(unittest.TestCase):
         env = self.kit_env.read_text()
         for want in ('export HERMES_MODEL="gpt-6.1-terra"\n', "HONCHO_MODEL=gpt-6.1-terra\n",
                      "AUX_COMPRESSION_MODEL=gpt-6.1-terra # pre-floor\n", "AUX_COMPRESSION_FALLBACK_MODEL=none\n",
+                     "AUX_GOAL_JUDGE_MODEL=gpt-6.2-sol\n",
                      "MODEL_ROUTER_SPECIALIST_CLASSIFIER_MODEL=gpt-6.1-terra\n",
                      "MODEL_ROUTER_GPT_MODELS=gpt-6.1-terra,gpt-6.2-sol\n", "HERMES_CODING_MODEL=opus\n",
                      "PRIVATE_HONCHO_MODEL=qwen3.5:27b\n", f"CLIPROXY_API_KEY={SECRET}\n"):

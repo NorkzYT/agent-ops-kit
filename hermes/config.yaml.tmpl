@@ -254,6 +254,18 @@ auxiliary:
     extra_body: __AUX_COMPRESSION_EXTRA_BODY__
     timeout: __AUX_COMPRESSION_TIMEOUT__
     fallback_chain: __AUX_COMPRESSION_FALLBACK_CHAIN__
+  # Judge of /goal and /loop --until (AUX_GOAL_JUDGE_MODEL). GPT, because Claude
+  # writes the code and a model favours work of its own family. It shares the
+  # compression route, so AUX_COMPRESSION_ROUTE=aux keeps it local as well.
+  goal_judge:
+    provider: __AUX_COMPRESSION_PROVIDER__
+    model: "__AUX_GOAL_JUDGE_MODEL__"
+    base_url: "__AUX_COMPRESSION_BASE_URL__"
+    api_key: "__AUX_COMPRESSION_API_KEY__"
+    reasoning_effort: __AUX_GOAL_JUDGE_EFFORT__
+    extra_body: __AUX_COMPRESSION_EXTRA_BODY__
+    timeout: 180
+    fallback_chain: []
 
 # Compression wait budgets. context_timeout_seconds is a NO-PROGRESS window: a
 # local 27B model emits nothing while it prefills a ~50k-token summary prompt
